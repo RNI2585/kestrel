@@ -1,5 +1,16 @@
-import { useId, useRef, useState, type PointerEvent } from 'react'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type WheelEvent,
+} from 'react'
 import { candlesFromSeries } from '../candles'
+import { exponentialMovingAverage, simpleMovingAverage, studyPath } from '../chartStudies'
+import { panWindow, zoomWindow, type ChartWindow } from '../chartViewport'
 import type { PlanLevel } from '../chartPlan'
 import { price as fmtPrice, signedPct } from '../format'
 
@@ -9,10 +20,22 @@ const TONE: Record<PlanLevel['tone'], string> = {
   target: '#00c46a',
 }
 
+const SMA_COLOR = '#f5c451'
+const EMA_COLOR = '#8ec2ff'
 const W = 1000
 const H = 320
 const PAD = 10
 const PLOT_H = H - PAD * 2
+
+interface Props {
+  data: number[]
+  color: string
+  label: string
+  levels?: PlanLevel[]
+  mode?: 'line' | 'candles'
+  dp?: number
+  studies?: { sma?: boolean; ema?: boolean }
+}
 
 export default function PriceChart({
   data,
@@ -21,62 +44,148 @@ export default function PriceChart({
   levels,
   mode = 'line',
   dp = 2,
-}: {
-  data: number[]
-  color: string
-  label: string
-  levels?: PlanLevel[]
-  mode?: 'line' | 'candles'
-  dp?: number
-}) {
+  studies = {},
+}: Props) {
   const gradientId = useId().replace(/:/g, '')
+  const helpId = useId().replace(/:/g, '')
   const plotRef = useRef<HTMLDivElement | null>(null)
+  const dragRef = useRef<{ pointerId: number; x: number; start: number; end: number } | null>(null)
   const [hover, setHover] = useState<number | null>(null)
+  const [viewport, setViewport] = useState<ChartWindow | null>(null)
+  const [tableOpen, setTableOpen] = useState(false)
 
-  const clean = data.filter((value) => Number.isFinite(value))
+  const clean = useMemo(() => data.filter((value) => Number.isFinite(value)), [data])
+
+  useEffect(() => {
+    setViewport(null)
+    setHover(null)
+  }, [label, mode])
+
   if (clean.length < 2) {
     return <p className="empty chart__empty">Waiting for the first ticks to draw this chart.</p>
   }
 
-  const candles = mode === 'candles' ? candlesFromSeries(clean, 48) : []
+  const total = clean.length
+  const base = viewport ?? { start: 0, end: total - 1 }
+  const start = Math.min(base.start, total - 1)
+  const end = Math.max(start + 1, Math.min(base.end, total - 1))
+  const view = clean.slice(start, end + 1)
+  const candles = mode === 'candles' ? candlesFromSeries(view, 48) : []
   const prices =
-    levels && levels.length > 0 ? [...clean, ...levels.map((l) => l.price)] : clean
+    levels && levels.length > 0 ? [...view, ...levels.map((l) => l.price)] : view
   const rangePrices = candles.length
     ? [...prices, ...candles.map((c) => c.high), ...candles.map((c) => c.low)]
     : prices
   const min = Math.min(...rangePrices)
   const max = Math.max(...rangePrices)
   const span = max - min || Math.abs(max) * 0.002 || 1
-  const x = (i: number) => (i / Math.max(clean.length - 1, 1)) * W
+  const x = (i: number) => (i / Math.max(view.length - 1, 1)) * W
   const y = (p: number) => PAD + (1 - (p - min) / span) * PLOT_H
   const candleX = (candle: { from: number; to: number }) =>
-    ((candle.from + candle.to) / 2 / Math.max(clean.length - 1, 1)) * W
+    ((candle.from + candle.to) / 2 / Math.max(view.length - 1, 1)) * W
   const candleWidth = Math.max(2, Math.min(11, (W / Math.max(candles.length, 1)) * 0.58))
-  const line = clean
+  const line = view
     .map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(2)},${y(p).toFixed(2)}`)
     .join(' ')
   const area = `${line} L${W},${H} L0,${H} Z`
-  const first = clean[0]
-  const last = clean[clean.length - 1]
+  const first = view[0]
+  const last = view[view.length - 1]
   const change = first > 0 ? ((last - first) / first) * 100 : 0
-  const hoverIndex = hover === null ? null : Math.min(clean.length - 1, Math.max(0, hover))
-  const hoverPrice = hoverIndex === null ? null : clean[hoverIndex]
+  const hoverIndex = hover === null ? null : Math.min(view.length - 1, Math.max(0, hover))
+  const hoverPrice = hoverIndex === null ? null : view[hoverIndex]
   const hoverCandle =
     hoverIndex === null || candles.length === 0
       ? null
       : candles[
           Math.min(
             candles.length - 1,
-            Math.floor((hoverIndex / Math.max(clean.length, 1)) * candles.length),
+            Math.floor((hoverIndex / Math.max(view.length, 1)) * candles.length),
           )
         ]
   const crossX = hoverIndex === null ? null : hoverCandle ? candleX(hoverCandle) : x(hoverIndex)
+
+  const sma = studies.sma ? simpleMovingAverage(view, 20) : []
+  const ema = studies.ema ? exponentialMovingAverage(view, 50) : []
+  const smaPath = sma.length > 0 ? studyPath(sma, x, y) : ''
+  const emaPath = ema.length > 0 ? studyPath(ema, x, y) : ''
+  const smaLast = sma.length > 0 ? sma[sma.length - 1] : null
+  const emaLast = ema.length > 0 ? ema[ema.length - 1] : null
+
+  const applyWindow = (next: ChartWindow | null) => {
+    if (!next || (next.start === 0 && next.end === total - 1)) setViewport(null)
+    else setViewport(next)
+  }
+
+  const zoom = (factor: number, anchor = 0.5) => {
+    applyWindow(zoomWindow({ start, end }, total, anchor, factor))
+  }
 
   const onMove = (event: PointerEvent<HTMLDivElement>) => {
     const rect = plotRef.current?.getBoundingClientRect()
     if (!rect || rect.width === 0) return
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-    setHover(Math.round(ratio * (clean.length - 1)))
+    setHover(Math.round(ratio * (view.length - 1)))
+  }
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    onMove(event)
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    dragRef.current = { pointerId: event.pointerId, x: event.clientX, start, end }
+  }
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      onMove(event)
+      return
+    }
+    const rect = plotRef.current?.getBoundingClientRect()
+    if (!rect || rect.width === 0) return
+    const fraction = (event.clientX - drag.x) / rect.width
+    applyWindow(panWindow({ start: drag.start, end: drag.end }, total, fraction))
+  }
+
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return
+    dragRef.current = null
+    event.currentTarget.releasePointerCapture?.(event.pointerId)
+  }
+
+  const onWheel = (event: WheelEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const rect = plotRef.current?.getBoundingClientRect()
+    if (!rect || rect.width === 0) return
+    const anchor = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+    zoom(event.deltaY > 0 ? 1.25 : 0.8, anchor)
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const current = hover ?? Math.floor(view.length / 2)
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      setHover(Math.max(0, current - 1))
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      setHover(Math.min(view.length - 1, current + 1))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      setHover(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      setHover(view.length - 1)
+    } else if (event.key === '+' || event.key === '=') {
+      event.preventDefault()
+      zoom(0.8)
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault()
+      zoom(1.25)
+    } else if (event.key === '0') {
+      event.preventDefault()
+      applyWindow(null)
+      setHover(null)
+    } else if (event.key === 'Escape') {
+      setHover(null)
+    }
   }
 
   const gridValues = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
@@ -84,14 +193,80 @@ export default function PriceChart({
     value: max - frac * span,
   }))
 
+  const tableStep = Math.max(1, Math.ceil(view.length / 40))
+  const tableRows = view
+    .map((value, index) => ({ value, index }))
+    .filter(({ index }) => index % tableStep === 0 || index === view.length - 1)
+
   return (
     <div className="chart">
+      <div className="chart__toolbar">
+        <div className="chart__legend" aria-live="polite">
+          {studies.sma && (
+            <span>
+              <i style={{ background: SMA_COLOR }} aria-hidden="true" />
+              SMA 20 {smaLast === null ? 'warming up' : fmtPrice(smaLast, dp)}
+            </span>
+          )}
+          {studies.ema && (
+            <span>
+              <i style={{ background: EMA_COLOR }} aria-hidden="true" />
+              EMA 50 {emaLast === null ? 'warming up' : fmtPrice(emaLast, dp)}
+            </span>
+          )}
+          {!studies.sma && !studies.ema && (
+            <span className="chart__legend-hint">Wheel to zoom · drag to pan</span>
+          )}
+        </div>
+        <div className="chart__tools" role="group" aria-label="Chart zoom and data">
+          <button type="button" onClick={() => zoom(1.25)} aria-label="Zoom out">
+            −
+          </button>
+          <button type="button" onClick={() => zoom(0.8)} aria-label="Zoom in">
+            +
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              applyWindow(null)
+              setHover(null)
+            }}
+            disabled={viewport === null}
+            aria-label="Reset zoom"
+          >
+            Reset
+          </button>
+          <button
+            type="button"
+            onClick={() => setTableOpen((open) => !open)}
+            aria-expanded={tableOpen}
+            aria-controls={`${helpId}-table`}
+          >
+            {tableOpen ? 'Hide table' : 'Table'}
+          </button>
+        </div>
+      </div>
+
       <div
         className="chart__plot"
         ref={plotRef}
-        onPointerMove={onMove}
-        onPointerDown={onMove}
-        onPointerLeave={() => setHover(null)}
+        role="group"
+        aria-label="Interactive price chart"
+        aria-describedby={helpId}
+        tabIndex={0}
+        onPointerMove={onPointerMove}
+        onPointerDown={onPointerDown}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onPointerLeave={() => {
+          if (!dragRef.current) setHover(null)
+        }}
+        onWheel={onWheel}
+        onKeyDown={onKeyDown}
+        onDoubleClick={() => {
+          applyWindow(null)
+          setHover(null)
+        }}
       >
         <svg
           viewBox={`0 0 ${W} ${H}`}
@@ -99,12 +274,12 @@ export default function PriceChart({
           role="img"
           aria-label={`${label} ${
             mode === 'candles' ? `${candles.length} candle` : 'line'
-          } chart for the selected market: ${clean.length} points, ${fmtPrice(
+          } chart for the selected market: ${view.length} visible points, ${fmtPrice(
             first,
             dp,
           )} at the open, ${fmtPrice(last, dp)} now, ${signedPct(change)} on the range.${
             levels?.length ? ` ${levels.length} planned levels marked.` : ''
-          }`}
+          }${studies.sma ? ' SMA 20 shown.' : ''}${studies.ema ? ' EMA 50 shown.' : ''}`}
           className="chart__svg"
         >
           <defs>
@@ -198,6 +373,28 @@ export default function PriceChart({
             </>
           )}
 
+          {smaPath && (
+            <path
+              d={smaPath}
+              fill="none"
+              stroke={SMA_COLOR}
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {emaPath && (
+            <path
+              d={emaPath}
+              fill="none"
+              stroke={EMA_COLOR}
+              strokeWidth="1.35"
+              strokeDasharray="5 4"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+
           {crossX !== null ? (
             <line
               x1={crossX}
@@ -226,7 +423,7 @@ export default function PriceChart({
           {hoverIndex !== null && !hoverCandle ? (
             <circle
               cx={x(hoverIndex)}
-              cy={y(clean[hoverIndex])}
+              cy={y(view[hoverIndex])}
               r="4"
               fill="#e8eaee"
               stroke="#141415"
@@ -269,7 +466,7 @@ export default function PriceChart({
             }}
           >
             <span className="chart__tip-time">
-              {Math.round((hoverIndex / Math.max(clean.length - 1, 1)) * 100)}% of {label}
+              {Math.round((hoverIndex / Math.max(view.length - 1, 1)) * 100)}% of {label}
             </span>
             {hoverCandle ? (
               <span className="chart__tip-ohlc">
@@ -287,6 +484,40 @@ export default function PriceChart({
           </div>
         ) : null}
       </div>
+
+      <p id={helpId} className="sr-only">
+        Price chart. Drag to pan, use the wheel or plus and minus keys to zoom, arrow keys to move
+        the crosshair, zero to reset, and the Table button to read the visible prices.
+      </p>
+
+      {tableOpen && (
+        <div className="chart__table-wrap" id={`${helpId}-table`}>
+          <table className="chart__table">
+            <caption>
+              Visible {label} samples from {fmtPrice(first, dp)} to {fmtPrice(last, dp)}
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Price</th>
+                <th scope="col">Change</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tableRows.map(({ value, index }) => {
+                const rowChange = first > 0 ? ((value - first) / first) * 100 : 0
+                return (
+                  <tr key={start + index}>
+                    <td>{start + index + 1}</td>
+                    <td>{fmtPrice(value, dp)}</td>
+                    <td className={rowChange >= 0 ? 'up' : 'down'}>{signedPct(rowChange)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

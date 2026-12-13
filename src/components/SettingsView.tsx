@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { money } from '../format'
 import { clampLimits, type RiskLimits } from '../risk'
 import type { Profile, Settings } from '../settings'
+import FeedHealthPanel from './FeedHealthPanel'
 import PlansPanel from './PlansPanel'
+import type { FeedHealth } from '../feedHealth'
 
 /** One input per governor limit, in the order they matter. */
 const RISK_FIELDS: {
@@ -41,6 +43,8 @@ interface Props {
   onReset: () => void
   equity: number
   startingCash: number
+  feedHealth: FeedHealth
+  onRefreshFeed?: () => void
 }
 
 export default function SettingsView({
@@ -54,6 +58,8 @@ export default function SettingsView({
   onReset,
   equity,
   startingCash,
+  feedHealth,
+  onRefreshFeed,
 }: Props) {
   const [name, setName] = useState(profile.name)
   const [email, setEmail] = useState(profile.email)
@@ -254,6 +260,8 @@ export default function SettingsView({
             that bridge — never in this field.
           </p>
         </section>
+
+        <FeedHealthPanel health={feedHealth} onRefresh={onRefreshFeed} />
 
         <section className="panel">
           <header className="panel__head">

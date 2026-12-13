@@ -1,4 +1,5 @@
 import { STRATEGIES } from '../bot'
+import { downloadCsv } from '../csv'
 import { clockTime, price, signedMoney, signedPct, units } from '../format'
 import type { FillMatch } from '../match'
 import type { Fill, IndicatorReading } from '../trade'
@@ -157,6 +158,40 @@ function dpFor(value: number): number {
 
 export default function TradeLog({ fills, priceOf, onSelect }: Props) {
   const trades = buildTrades(fills, priceOf)
+
+  const exportTrades = () => {
+    const rows: (string | number)[][] = [
+      [
+        'status',
+        'symbol',
+        'strategy',
+        'opened_at',
+        'closed_at',
+        'quantity',
+        'entry_price',
+        'exit_price',
+        'pnl',
+        'entry_note',
+        'exit_note',
+      ],
+    ]
+    for (const trade of trades) {
+      rows.push([
+        trade.open ? 'open' : 'closed',
+        trade.symbol,
+        strategyName(trade.strategy) ?? 'Manual ticket',
+        new Date(trade.entryTs).toISOString(),
+        trade.exitTs ? new Date(trade.exitTs).toISOString() : '',
+        trade.qty,
+        trade.entry,
+        trade.open ? '' : (trade.exit ?? ''),
+        trade.pnl,
+        trade.entryNote,
+        trade.exitNote ?? '',
+      ])
+    }
+    downloadCsv(`kestrel-trades-${new Date().toISOString().slice(0, 10)}.csv`, rows)
+  }
   const closed = trades.filter((t) => !t.open)
   const open = trades.filter((t) => t.open)
   const realized = closed.reduce((sum, t) => sum + t.pnl, 0)
@@ -195,9 +230,14 @@ export default function TradeLog({ fills, priceOf, onSelect }: Props) {
     <section className="panel tradelog">
       <header className="panel__head">
         <h2>Trade log</h2>
-        <span className="panel__meta">
-          {closed.length} closed · {open.length} open
-        </span>
+        <div className="panel__head-actions">
+          <span className="panel__meta">
+            {closed.length} closed · {open.length} open
+          </span>
+          <button className="mini-btn" type="button" onClick={exportTrades} disabled={trades.length === 0}>
+            Export CSV
+          </button>
+        </div>
       </header>
 
       <div className="tradelog__stats">

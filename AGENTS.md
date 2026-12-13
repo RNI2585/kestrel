@@ -38,6 +38,9 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/brokers.ts` — paper ledger and venue bridge client.
 - `src/alerts.ts` — price alerts, independent of positions.
 - `src/candles.ts` — OHLC aggregation for the candle chart mode.
+- `src/chartStudies.ts` / `src/chartViewport.ts` — SMA/EMA overlays and chart zoom/pan math.
+- `src/csv.ts` — CSV escaping and browser download helper for desk exports.
+- `src/feedHealth.ts` — shared feed-health shape used by Settings and the top bar.
 - `src/plans.ts` — planned paid tiers; every tier is free during the beta.
 - `src/components/CommandPalette.tsx` — Cmd/Ctrl+K navigation and actions.
 - `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host.

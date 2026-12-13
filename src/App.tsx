@@ -58,6 +58,7 @@ import {
   type PriceAlert,
 } from './alerts'
 import { fetchLiveQuotes } from './liveQuotes'
+import type { FeedHealth } from './feedHealth'
 import { matchFill, strategyRecords } from './match'
 import {
   consecutiveLosses,
@@ -265,6 +266,7 @@ export default function App() {
     sources: { name: string; detail: string }[]
     failed: string[]
   }>({ at: 0, live: 0, sources: [], failed: [] })
+  const [feedNonce, setFeedNonce] = useState(0)
   const [brokers, setBrokers] = useState<BrokerConnection[]>(initial.brokers)
   const brokersRef = useRef(brokers)
   const [activeBroker, setActiveBroker] = useState<string>(initial.activeBroker)
@@ -279,6 +281,7 @@ export default function App() {
   const [filter, setFilter] = useState<AssetClass | 'All'>('All')
   const [range, setRange] = useState<RangeId>('1D')
   const [chartMode, setChartMode] = useState<'line' | 'candles'>('line')
+  const [chartStudies, setChartStudies] = useState({ sma: true, ema: false })
   const [view, setView] = useState<ViewId>('trade')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [planLevels, setPlanLevels] = useState<{ symbol: string; levels: PlanLevel[] } | null>(null)
@@ -339,7 +342,7 @@ export default function App() {
       cancelled = true
       window.clearInterval(id)
     }
-  }, [engine])
+  }, [engine, feedNonce])
 
   // A real stream sits in front of that poll: Coinbase's public ticker socket
   // pushes crypto as it trades, and an SSE bridge you run yourself can cover
@@ -1163,6 +1166,24 @@ export default function App() {
         : feedFailed > 0
           ? `${feedFailed} feed errors`
           : 'Simulated feed'
+  // The FX fix is published daily, so age it against the session guard but not
+  // the feed-health card, or a healthy desk would always look stale.
+  const staleQuotes = engine.instruments.filter(
+    (ins) =>
+      ins.live &&
+      ins.source !== 'open.er-api' &&
+      quoteStale(ins, now, settings.limits.maxQuoteAgeSec * 1000),
+  ).length
+  const feedHealth: FeedHealth = {
+    at: quoteFeed.at,
+    live: quoteFeed.live,
+    stale: staleQuotes,
+    sources: quoteFeed.sources,
+    failed: quoteFeed.failed,
+    stream: streamStatus,
+    bridge: bridgeStatus,
+    bridgeConfigured: Boolean(settings.streamUrl.trim()),
+  }
 
   // The risk governor, evaluated from live state so the banner and the scan
   // loop always agree. Only entries are ever blocked; exits keep running.
@@ -2175,21 +2196,39 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <div className="chartmode" role="group" aria-label="Chart style">
-                    <button
-                      className={chartMode === 'line' ? 'is-active' : ''}
-                      aria-pressed={chartMode === 'line'}
-                      onClick={() => setChartMode('line')}
-                    >
-                      Line
-                    </button>
-                    <button
-                      className={chartMode === 'candles' ? 'is-active' : ''}
-                      aria-pressed={chartMode === 'candles'}
-                      onClick={() => setChartMode('candles')}
-                    >
-                      Candles
-                    </button>
+                  <div className="chartcontrols__right">
+                    <div className="chartmode" role="group" aria-label="Chart style">
+                      <button
+                        className={chartMode === 'line' ? 'is-active' : ''}
+                        aria-pressed={chartMode === 'line'}
+                        onClick={() => setChartMode('line')}
+                      >
+                        Line
+                      </button>
+                      <button
+                        className={chartMode === 'candles' ? 'is-active' : ''}
+                        aria-pressed={chartMode === 'candles'}
+                        onClick={() => setChartMode('candles')}
+                      >
+                        Candles
+                      </button>
+                    </div>
+                    <div className="chartmode" role="group" aria-label="Chart studies">
+                      <button
+                        className={chartStudies.sma ? 'is-active' : ''}
+                        aria-pressed={chartStudies.sma}
+                        onClick={() => setChartStudies((prev) => ({ ...prev, sma: !prev.sma }))}
+                      >
+                        SMA 20
+                      </button>
+                      <button
+                        className={chartStudies.ema ? 'is-active' : ''}
+                        aria-pressed={chartStudies.ema}
+                        onClick={() => setChartStudies((prev) => ({ ...prev, ema: !prev.ema }))}
+                      >
+                        EMA 50
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -2199,6 +2238,7 @@ export default function App() {
                   label={range}
                   mode={chartMode}
                   dp={instrument.dp}
+                  studies={chartStudies}
                   levels={chartLevels.length > 0 ? chartLevels : undefined}
                 />
 
@@ -2295,6 +2335,8 @@ export default function App() {
               onReset={resetAccount}
               equity={equity}
               startingCash={START_CASH}
+              feedHealth={feedHealth}
+              onRefreshFeed={() => setFeedNonce((n) => n + 1)}
             />
           )}
 

@@ -6490,6 +6490,11 @@ body::before {
   gap: 12px;
   padding: 0 24px 2px;
 }
+.chartcontrols__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .chartmode {
   display: inline-flex;
   gap: 2px;
@@ -6526,8 +6531,16 @@ body::before {
 }
 
 @media (max-width: 860px) {
-  .chartcontrols { padding: 0 14px 2px; }
-  .chartmode { display: none; }
+  .chartcontrols {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 0 14px 2px;
+  }
+  .chartcontrols__right {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chartmode button { padding: 3px 7px; }
 }
 
 .chartcontrols .ranges { padding: 6px 0 0; }
@@ -6843,4 +6856,292 @@ body::before {
   .topbar__equity-label { display: none; }
   .topbar__equity { font-size: 14px; }
   .topbar__equity-delta { font-size: 9px; }
+}
+
+/* ---- chart studies, zoom, and accessible data table ---- */
+
+.chart__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 26px;
+  padding: 0 0 4px;
+}
+
+.chart__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart__legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.chart__legend i {
+  display: block;
+  width: 15px;
+  height: 2px;
+  border-radius: 2px;
+}
+
+.chart__legend-hint {
+  color: var(--faint);
+}
+
+.chart__tools {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.chart__tools button {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.018);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.chart__tools button:hover:not(:disabled) {
+  color: var(--bone);
+  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.chart__tools button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.chart__plot:focus-visible {
+  outline: 2px solid rgba(0, 196, 106, 0.65);
+  outline-offset: 2px;
+}
+
+.chart__table-wrap {
+  max-height: 280px;
+  margin-top: 10px;
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.chart__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart__table caption {
+  padding: 8px 10px;
+  text-align: left;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 11px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.chart__table th,
+.chart__table td {
+  padding: 5px 10px;
+  text-align: right;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+.chart__table th {
+  position: sticky;
+  top: 0;
+  color: var(--faint);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--panel);
+}
+
+.chart__table th:first-child,
+.chart__table td:first-child {
+  text-align: left;
+  color: var(--faint);
+}
+
+.chart__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+@media (max-width: 720px) {
+  .chart__toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .chart__tools {
+    align-self: flex-end;
+  }
+}
+
+.panel__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-left: auto;
+}
+
+.panel__head-actions .mini-btn {
+  padding: 4px 8px;
+  font-size: 10px;
+}
+
+/* ---- feed health ---- */
+
+.feedhealth__grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 16px 12px;
+}
+
+.feedhealth__grid > div {
+  padding: 9px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.014);
+}
+
+.feedhealth__grid span,
+.feedhealth__streams span {
+  display: block;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.feedhealth__grid strong {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--mono);
+  font-size: 15px;
+  color: var(--bone);
+  font-variant-numeric: tabular-nums;
+}
+
+.feedhealth__streams {
+  display: grid;
+  gap: 1px;
+  margin: 0 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.feedhealth__row {
+  display: grid;
+  grid-template-columns: 108px 66px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.014);
+}
+
+.feedhealth__name {
+  color: var(--muted) !important;
+  font-family: var(--mono);
+  font-size: 10px !important;
+}
+
+.feedhealth__state {
+  width: fit-content;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--faint) !important;
+  font-family: var(--mono);
+  font-size: 9px !important;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.feedhealth__state.is-live {
+  color: var(--up) !important;
+  background: rgba(0, 196, 106, 0.12);
+}
+
+.feedhealth__state.is-warn {
+  color: var(--gold) !important;
+  background: rgba(245, 196, 81, 0.12);
+}
+
+.feedhealth__state.is-error {
+  color: var(--down) !important;
+  background: rgba(255, 77, 94, 0.12);
+}
+
+.feedhealth__detail {
+  min-width: 0;
+  color: var(--muted) !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feedhealth__list {
+  display: grid;
+  gap: 5px;
+  margin: 10px 16px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.feedhealth__list li {
+  display: flex;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.feedhealth__list li span:first-child {
+  flex: none;
+}
+
+.feedhealth__list--error li span:first-child {
+  color: var(--down);
+}
+
+@media (max-width: 720px) {
+  .feedhealth__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .feedhealth__row {
+    grid-template-columns: 1fr auto;
+  }
+
+  .feedhealth__detail {
+    grid-column: 1 / -1;
+  }
+}
+
+.status--warn i {
+  background: var(--gold);
+  box-shadow: 0 0 0 3px rgba(245, 196, 81, 0.12);
 }
