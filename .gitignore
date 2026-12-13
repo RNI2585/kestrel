@@ -4,6 +4,11 @@ artifacts/
 .vercel/
 *.log
 
+# local secrets
+.env
+.env.local
+.env.*.local
+
 # Android build output and signing material
 android/local.properties
 android/.gradle/

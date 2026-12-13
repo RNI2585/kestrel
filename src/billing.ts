@@ -1,0 +1,334 @@
+import type { PlanId } from './plans'
+
+export type BillingProviderId = 'mock' | 'paddle' | 'paystack'
+export type BillingCycle = 'monthly' | 'annual'
+export type BillingStatus = 'active' | 'trialing' | 'past_due' | 'canceled'
+export type PaidPlanId = Exclude<PlanId, 'scout'>
+
+export interface BillingState {
+  provider: BillingProviderId
+  plan: PlanId
+  cycle: BillingCycle
+  status: BillingStatus
+  currentPeriodEnd: number | null
+  updatedAt: number
+}
+
+const BILLING_KEY = 'kestrel.billing.v1'
+const DAY = 24 * 60 * 60 * 1000
+
+function envValue(key: string): string {
+  return (import.meta.env[key] as string | undefined)?.trim() ?? ''
+}
+
+export function providerFromEnv(): BillingProviderId {
+  const provider = envValue('VITE_BILLING_PROVIDER').toLowerCase()
+  return provider === 'paddle' || provider === 'paystack' ? provider : 'mock'
+}
+
+function isPlanId(value: unknown): value is PlanId {
+  return value === 'scout' || value === 'trader' || value === 'desk'
+}
+
+function isCycle(value: unknown): value is BillingCycle {
+  return value === 'monthly' || value === 'annual'
+}
+
+function isStatus(value: unknown): value is BillingStatus {
+  return value === 'active' || value === 'trialing' || value === 'past_due' || value === 'canceled'
+}
+
+function read(): unknown {
+  try {
+    const raw = localStorage.getItem(BILLING_KEY)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export function defaultBilling(provider = providerFromEnv()): BillingState {
+  return {
+    provider,
+    plan: 'scout',
+    cycle: 'monthly',
+    status: 'active',
+    currentPeriodEnd: null,
+    updatedAt: Date.now(),
+  }
+}
+
+export function loadBilling(): BillingState {
+  const stored = read()
+  const source = stored && typeof stored === 'object' ? (stored as Partial<BillingState>) : {}
+  return {
+    provider: providerFromEnv(),
+    plan: isPlanId(source.plan) ? source.plan : 'scout',
+    cycle: isCycle(source.cycle) ? source.cycle : 'monthly',
+    status: isStatus(source.status) ? source.status : 'active',
+    currentPeriodEnd:
+      typeof source.currentPeriodEnd === 'number' && Number.isFinite(source.currentPeriodEnd)
+        ? source.currentPeriodEnd
+        : null,
+    updatedAt:
+      typeof source.updatedAt === 'number' && Number.isFinite(source.updatedAt)
+        ? source.updatedAt
+        : Date.now(),
+  }
+}
+
+export function saveBilling(billing: BillingState): void {
+  try {
+    localStorage.setItem(BILLING_KEY, JSON.stringify(billing))
+  } catch {
+    // billing state remains in memory if storage is unavailable
+  }
+}
+
+export function activateMockPlan(
+  plan: PaidPlanId,
+  cycle: BillingCycle,
+  provider = providerFromEnv(),
+): BillingState {
+  const days = cycle === 'annual' ? 365 : 30
+  return {
+    provider,
+    plan,
+    cycle,
+    status: 'active',
+    currentPeriodEnd: Date.now() + days * DAY,
+    updatedAt: Date.now(),
+  }
+}
+
+export function cancelBilling(provider = providerFromEnv()): BillingState {
+  return {
+    ...defaultBilling(provider),
+    status: 'canceled',
+    updatedAt: Date.now(),
+  }
+}
+
+export function isPaidPlan(plan: PlanId): plan is PaidPlanId {
+  return plan !== 'scout'
+}
+
+export function billingProviderLabel(provider: BillingProviderId): string {
+  if (provider === 'paddle') return 'Paddle'
+  if (provider === 'paystack') return 'Paystack'
+  return 'Test mode'
+}
+
+export function billingStatusLabel(status: BillingStatus): string {
+  if (status === 'trialing') return 'Trialing'
+  if (status === 'past_due') return 'Past due'
+  if (status === 'canceled') return 'Canceled'
+  return 'Active'
+}
+
+interface PaddleConfig {
+  clientToken: string
+  environment: 'sandbox' | 'production'
+  prices: Record<PaidPlanId, Record<BillingCycle, string>>
+}
+
+interface PaystackConfig {
+  publicKey: string
+  plans: Record<PaidPlanId, Record<BillingCycle, string>>
+}
+
+function paddleConfig(): PaddleConfig | null {
+  const clientToken = envValue('VITE_PADDLE_CLIENT_TOKEN')
+  if (!clientToken) return null
+  return {
+    clientToken,
+    environment: envValue('VITE_PADDLE_ENV') === 'production' ? 'production' : 'sandbox',
+    prices: {
+      trader: {
+        monthly: envValue('VITE_PADDLE_PRICE_TRADER_MONTHLY'),
+        annual: envValue('VITE_PADDLE_PRICE_TRADER_ANNUAL'),
+      },
+      desk: {
+        monthly: envValue('VITE_PADDLE_PRICE_DESK_MONTHLY'),
+        annual: envValue('VITE_PADDLE_PRICE_DESK_ANNUAL'),
+      },
+    },
+  }
+}
+
+function paystackConfig(): PaystackConfig | null {
+  const publicKey = envValue('VITE_PAYSTACK_PUBLIC_KEY')
+  if (!publicKey) return null
+  return {
+    publicKey,
+    plans: {
+      trader: {
+        monthly: envValue('VITE_PAYSTACK_PLAN_TRADER_MONTHLY'),
+        annual: envValue('VITE_PAYSTACK_PLAN_TRADER_ANNUAL'),
+      },
+      desk: {
+        monthly: envValue('VITE_PAYSTACK_PLAN_DESK_MONTHLY'),
+        annual: envValue('VITE_PAYSTACK_PLAN_DESK_ANNUAL'),
+      },
+    },
+  }
+}
+
+export function checkoutReady(provider: BillingProviderId, plan: PlanId, cycle: BillingCycle): boolean {
+  if (provider === 'mock') return true
+  if (!isPaidPlan(plan)) return false
+  if (provider === 'paddle') return Boolean(paddleConfig()?.prices[plan][cycle])
+  return Boolean(paystackConfig()?.plans[plan][cycle])
+}
+
+export function providerReady(provider: BillingProviderId): boolean {
+  if (provider === 'mock') return true
+  if (provider === 'paddle') {
+    const config = paddleConfig()
+    return Boolean(
+      config &&
+        config.prices.trader.monthly &&
+        config.prices.trader.annual &&
+        config.prices.desk.monthly &&
+        config.prices.desk.annual,
+    )
+  }
+  const config = paystackConfig()
+  return Boolean(
+    config &&
+      config.plans.trader.monthly &&
+      config.plans.trader.annual &&
+      config.plans.desk.monthly &&
+      config.plans.desk.annual,
+  )
+}
+
+const scripts = new Map<string, Promise<void>>()
+
+function loadScript(src: string, id: string): Promise<void> {
+  const existing = scripts.get(id)
+  if (existing) return existing
+  const promise = new Promise<void>((resolve, reject) => {
+    const current = document.getElementById(id) as HTMLScriptElement | null
+    if (current) {
+      if (current.dataset.loaded === 'true') resolve()
+      else {
+        current.addEventListener('load', () => resolve(), { once: true })
+        current.addEventListener('error', () => reject(new Error(`Could not load ${src}`)), {
+          once: true,
+        })
+      }
+      return
+    }
+    const script = document.createElement('script')
+    script.id = id
+    script.src = src
+    script.async = true
+    script.addEventListener(
+      'load',
+      () => {
+        script.dataset.loaded = 'true'
+        resolve()
+      },
+      { once: true },
+    )
+    script.addEventListener('error', () => reject(new Error(`Could not load ${src}`)), {
+      once: true,
+    })
+    document.head.appendChild(script)
+  })
+  scripts.set(id, promise)
+  return promise
+}
+
+interface PaddleCheckoutOptions {
+  items: { priceId: string; quantity: number }[]
+  customer?: { email?: string }
+  customData?: Record<string, string>
+  settings?: { displayMode?: 'overlay' | 'inline'; successUrl?: string }
+  eventCallback?: (event: { name?: string }) => void
+}
+
+interface PaddleGlobal {
+  Environment: { set: (environment: 'sandbox' | 'production') => void }
+  Initialize: (options: { token: string }) => void
+  Checkout: { open: (options: PaddleCheckoutOptions) => void }
+}
+
+interface PaystackHandler {
+  openIframe: () => void
+}
+
+interface PaystackPopGlobal {
+  setup: (options: Record<string, unknown>) => PaystackHandler
+}
+
+declare global {
+  interface Window {
+    Paddle?: PaddleGlobal
+    PaystackPop?: PaystackPopGlobal
+  }
+}
+
+export async function openPaddleCheckout(
+  plan: PaidPlanId,
+  cycle: BillingCycle,
+  email: string,
+  onSandboxCompleted?: () => void,
+): Promise<void> {
+  const config = paddleConfig()
+  if (!config) throw new Error('Paddle is not configured. Add VITE_PADDLE_CLIENT_TOKEN.')
+  const priceId = config.prices[plan][cycle]
+  if (!priceId) throw new Error(`No Paddle price ID configured for ${plan} ${cycle}.`)
+  await loadScript('https://cdn.paddle.com/paddle/v2/paddle.js', 'paddle-js')
+  const paddle = window.Paddle
+  if (!paddle) throw new Error('Paddle.js did not load.')
+  paddle.Environment.set(config.environment)
+  paddle.Initialize({ token: config.clientToken })
+  paddle.Checkout.open({
+    items: [{ priceId, quantity: 1 }],
+    customer: email ? { email } : undefined,
+    customData: { plan, cycle, email },
+    settings: {
+      displayMode: 'overlay',
+      successUrl: `${window.location.origin}/?billing=success`,
+    },
+    // Sandbox-only convenience: live entitlements must come from the webhook.
+    eventCallback:
+      config.environment === 'sandbox'
+        ? (event) => {
+            if (event.name === 'checkout.completed') onSandboxCompleted?.()
+          }
+        : undefined,
+  })
+}
+
+export async function openPaystackCheckout(
+  plan: PaidPlanId,
+  cycle: BillingCycle,
+  email: string,
+  onReference?: (reference: string) => void,
+  onSandboxCompleted?: () => void,
+): Promise<void> {
+  const config = paystackConfig()
+  if (!config) throw new Error('Paystack is not configured. Add VITE_PAYSTACK_PUBLIC_KEY.')
+  if (!email.trim()) throw new Error('Add an email to your profile before using Paystack.')
+  const planCode = config.plans[plan][cycle]
+  if (!planCode) throw new Error(`No Paystack plan code configured for ${plan} ${cycle}.`)
+  await loadScript('https://js.paystack.co/v1/inline.js', 'paystack-js')
+  const paystack = window.PaystackPop
+  if (!paystack) throw new Error('Paystack Inline did not load.')
+  const handler = paystack.setup({
+    key: config.publicKey,
+    email: email.trim(),
+    plan: planCode,
+    metadata: { plan, cycle },
+    callback: (response: { reference?: string }) => {
+      if (response.reference) onReference?.(response.reference)
+      // Test keys are for sandbox verification only; live plans wait for the webhook.
+      if (config.publicKey.startsWith('pk_test_')) onSandboxCompleted?.()
+    },
+    onClose: () => undefined,
+  })
+  handler.openIframe()
+}

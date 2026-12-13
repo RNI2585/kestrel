@@ -41,6 +41,22 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/chartStudies.ts` / `src/chartViewport.ts` — SMA/EMA overlays and chart zoom/pan math.
 - `src/csv.ts` — CSV escaping and browser download helper for desk exports.
 - `src/feedHealth.ts` — shared feed-health shape used by Settings and the top bar.
-- `src/plans.ts` — planned paid tiers; every tier is free during the beta.
+- `src/plans.ts` — public paid tiers; every tier is free during the beta.
+- `src/billing.ts` — provider-agnostic test checkout state, Paddle/Paystack adapters and env guards.
+- `src/components/BillingPanel.tsx` — local test checkout, plan status and upgrade/cancel controls.
+- `supabase/migrations/` — billing tables; `supabase/functions/billing-webhook/` — signed Paddle/Paystack webhook.
 - `src/components/CommandPalette.tsx` — Cmd/Ctrl+K navigation and actions.
 - `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host.
+
+## Billing test mode
+
+- Default provider is `mock`: the Billing panel simulates checkout locally, changes
+  `kestrel.billing.v1`, and never charges a card.
+- Real sandbox checkout: copy `.env.example` to `.env`, set
+  `VITE_BILLING_PROVIDER=paddle` or `paystack`, then fill the matching IDs.
+- Paddle sandbox completion and Paystack `pk_test_` completion activate the local
+  test plan so the flow can be exercised. Live plans must be activated by the
+  signed webhook, never by the browser.
+- Deploy `supabase/functions/billing-webhook` with `--no-verify-jwt` and set its
+  secrets from `supabase/.env.example`. The webhook verifies Paddle and Paystack
+  signatures and is idempotent through `billing_events`.

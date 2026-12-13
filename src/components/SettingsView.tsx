@@ -4,7 +4,9 @@ import { clampLimits, type RiskLimits } from '../risk'
 import type { Profile, Settings } from '../settings'
 import FeedHealthPanel from './FeedHealthPanel'
 import PlansPanel from './PlansPanel'
+import BillingPanel from './BillingPanel'
 import type { FeedHealth } from '../feedHealth'
+import type { BillingCycle, BillingState, PaidPlanId } from '../billing'
 
 /** One input per governor limit, in the order they matter. */
 const RISK_FIELDS: {
@@ -45,6 +47,11 @@ interface Props {
   startingCash: number
   feedHealth: FeedHealth
   onRefreshFeed?: () => void
+  billing: BillingState
+  billingNotice?: string
+  onCheckout: (plan: PaidPlanId, cycle: BillingCycle) => Promise<string | void>
+  onActivateMock: (plan: PaidPlanId, cycle: BillingCycle) => void
+  onCancelBilling: () => void
 }
 
 export default function SettingsView({
@@ -60,6 +67,11 @@ export default function SettingsView({
   startingCash,
   feedHealth,
   onRefreshFeed,
+  billing,
+  billingNotice,
+  onCheckout,
+  onActivateMock,
+  onCancelBilling,
 }: Props) {
   const [name, setName] = useState(profile.name)
   const [email, setEmail] = useState(profile.email)
@@ -84,6 +96,14 @@ export default function SettingsView({
       <PlansPanel />
 
       <div className="settings">
+        <BillingPanel
+          billing={billing}
+          notice={billingNotice}
+          onCheckout={onCheckout}
+          onActivateMock={onActivateMock}
+          onCancel={onCancelBilling}
+        />
+
         <section className="panel">
           <header className="panel__head">
             <h2>Profile</h2>

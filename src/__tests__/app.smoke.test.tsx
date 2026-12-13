@@ -63,7 +63,7 @@ describe('the terminal shell', () => {
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy()
     expect(screen.getByText('Quote stream URL')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: /Desk/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Desk/ }))
     expect(screen.getByRole('heading', { name: 'XAU' })).toBeTruthy()
   }, 30_000)
 

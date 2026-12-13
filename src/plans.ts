@@ -1,5 +1,7 @@
+export type PlanId = 'scout' | 'trader' | 'desk'
+
 export interface Plan {
-  id: 'scout' | 'trader' | 'desk'
+  id: PlanId
   name: string
   tagline: string
   monthly: number
@@ -9,9 +11,9 @@ export interface Plan {
 }
 
 /**
- * Pricing is intentionally not wired to a checkout yet. The terminal is free
- * for every desk during the beta, and this list is the public shape of the
- * offer we will charge for once paying customers exist.
+ * The public price list. The terminal stays free during beta; the billing
+ * panel can run a local test checkout against these tiers until live billing
+ * is switched on.
  */
 export const BETA_ACCESS = {
   active: true,

@@ -59,6 +59,18 @@ import {
 } from './alerts'
 import { fetchLiveQuotes } from './liveQuotes'
 import type { FeedHealth } from './feedHealth'
+import {
+  activateMockPlan,
+  cancelBilling as cancelBillingState,
+  loadBilling,
+  openPaddleCheckout,
+  openPaystackCheckout,
+  saveBilling,
+  type BillingCycle,
+  type BillingState,
+  type PaidPlanId,
+} from './billing'
+import { PLANS } from './plans'
 import { matchFill, strategyRecords } from './match'
 import {
   consecutiveLosses,
@@ -300,6 +312,8 @@ export default function App() {
   }, [])
 
   const [profile, setProfile] = useState<Profile | null>(loadProfile)
+  const [billing, setBilling] = useState<BillingState>(loadBilling)
+  const [billingNotice, setBillingNotice] = useState('')
   const [settings, setSettings] = useState<Settings>(loadSettings)
   const settingsRef = useRef(settings)
   const [proposals, setProposals] = useState<Proposal[]>([])
@@ -1854,6 +1868,58 @@ export default function App() {
     setView('trade')
   }
 
+  const commitBilling = (next: BillingState) => {
+    saveBilling(next)
+    setBilling(next)
+  }
+
+  const activateMockBilling = (plan: PaidPlanId, cycle: BillingCycle) => {
+    const next = activateMockPlan(plan, cycle, billing.provider)
+    commitBilling(next)
+    setBillingNotice(
+      `${PLANS.find((entry) => entry.id === plan)?.name ?? plan} test plan active. No card was charged.`,
+    )
+  }
+
+  const cancelBillingPlan = () => {
+    commitBilling(cancelBillingState(billing.provider))
+    setBillingNotice('Plan canceled. The desk is back on Scout.')
+  }
+
+  const startCheckout = async (plan: PaidPlanId, cycle: BillingCycle) => {
+    if (!profile) throw new Error('Sign in before starting checkout.')
+    setBillingNotice('')
+    if (billing.provider === 'paddle') {
+      await openPaddleCheckout(plan, cycle, profile.email, () => {
+        activateMockBilling(plan, cycle)
+        setBillingNotice('Paddle sandbox payment completed. The test plan is now active.')
+      })
+      const message = 'Paddle checkout opened. Complete the sandbox payment in the overlay.'
+      setBillingNotice(message)
+      return message
+    }
+    if (billing.provider === 'paystack') {
+      await openPaystackCheckout(
+        plan,
+        cycle,
+        profile.email,
+        (reference) => {
+          setBillingNotice(
+            `Paystack reference ${reference} received. Waiting for webhook verification.`,
+          )
+        },
+        () => {
+          activateMockBilling(plan, cycle)
+          setBillingNotice('Paystack test payment completed. The test plan is now active.')
+        },
+      )
+      const message = 'Paystack checkout opened. Complete the test payment in the Paystack window.'
+      setBillingNotice(message)
+      return message
+    }
+    return 'Test mode: use the local checkout below.'
+  }
+
   const changeSettings = (patch: Partial<Settings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch }
@@ -2337,6 +2403,11 @@ export default function App() {
               startingCash={START_CASH}
               feedHealth={feedHealth}
               onRefreshFeed={() => setFeedNonce((n) => n + 1)}
+              billing={billing}
+              billingNotice={billingNotice}
+              onCheckout={startCheckout}
+              onActivateMock={activateMockBilling}
+              onCancelBilling={cancelBillingPlan}
             />
           )}
 

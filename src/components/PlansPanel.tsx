@@ -50,8 +50,9 @@ export default function PlansPanel() {
       </div>
 
       <p className="hint plans__note">
-        Billing is intentionally off while the product earns its first customers. The tiers above
-        are the planned offer, not a paywall: every feature in this build is available today.
+        Live billing is off while the product earns its first customers. The tiers above are the
+        planned offer, not a paywall: every feature in this build is available today. Use the
+        billing panel below to test the upgrade flow without charging a card.
       </p>
     </section>
   )
