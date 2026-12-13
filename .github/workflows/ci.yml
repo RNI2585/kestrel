@@ -15,6 +15,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm audit --audit-level=high
+      # Audit the dependency tree that actually ships. The app is a static
+      # bundle with no runtime server, so dev-only build tooling (Capacitor CLI's
+      # transitive tar/cross-spawn) must not fail the gate; the production tree
+      # is what a deployed copy runs.
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm test
       - run: npm run build

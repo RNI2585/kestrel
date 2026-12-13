@@ -19,6 +19,8 @@ export interface RiskSettings {
   riskPct: number
   stopLossPct: number
   takeProfitPct: number
+  /** Trailing distance in percent. Missing or 0 leaves a fixed stop. */
+  trailPct?: number
 }
 
 /** One knob a strategy exposes. Values are stored as numbers in the bot config. */

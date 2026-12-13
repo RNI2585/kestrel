@@ -15,3 +15,6 @@ android/app/build/
 .secrets/
 .reveal/
 .probe/
+
+# build artifacts; CI publishes the rolling debug APK as a release asset
+releases/*.apk

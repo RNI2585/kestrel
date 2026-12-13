@@ -9,6 +9,7 @@ import {
 import {
   START_CASH,
   startingPortfolio,
+  type CashFlow,
   type Fill,
   type Holding,
   type Portfolio,
@@ -16,7 +17,7 @@ import {
 } from './trade'
 import { parseEquity, type EquityPoint } from './timeline'
 import { AUDIT_LIMIT, type AuditEvent, type AuditKind } from './audit'
-import type { ExitBook } from './exits'
+import type { ExitBook, PositionExit } from './exits'
 import type { FillMatch } from './match'
 import {
   DEFAULT_BOT,
@@ -58,11 +59,19 @@ export interface StoredState {
   audit: AuditEvent[]
   /** The equity the current trading day opened at, for the daily loss limit. */
   governor: DayAnchor
+  /** Deposits and withdrawals, so the equity chart can tell capital from P&L. */
+  flows: CashFlow[]
 }
 
 export type BackupState = Omit<StoredState, 'brokers'> & {
   brokers: Array<Omit<BrokerConnection, 'key' | 'secret'>>
 }
+
+/**
+ * Bump when the saved shape changes. Saves without a version are version 1;
+ * a save from a newer build is refused rather than half-read.
+ */
+export const SCHEMA_VERSION = 2
 
 export const DESK_STORAGE_KEY = 'kestrel.terminal.v1'
 /** A rolling snapshot, kept so a corrupt or half-written save cannot lose the desk. */
@@ -86,6 +95,7 @@ function emptyState(): StoredState {
     exits: {},
     audit: [],
     governor: newDayAnchor(START_CASH, Date.now()),
+    flows: [],
   }
 }
 
@@ -318,6 +328,29 @@ export function loadBot(raw: unknown): BotConfig {
   }
 }
 
+function parseFlows(raw: unknown): CashFlow[] {
+  if (!Array.isArray(raw)) return []
+  const flows: CashFlow[] = []
+  for (const entry of raw) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.id !== 'string' ||
+      entry.id.length === 0 ||
+      entry.id.length > 200 ||
+      typeof entry.ts !== 'number' ||
+      !Number.isFinite(entry.ts) ||
+      typeof entry.amount !== 'number' ||
+      !Number.isFinite(entry.amount) ||
+      entry.amount === 0 ||
+      Math.abs(entry.amount) > 1e12
+    ) {
+      continue
+    }
+    flows.push({ id: entry.id, ts: entry.ts, amount: entry.amount })
+  }
+  return flows.slice(-500)
+}
+
 /**
  * Reads a saved terminal, used both for this browser's storage and for a
  * backup file. Returns null when the text is not a usable save.
@@ -325,7 +358,16 @@ export function loadBot(raw: unknown): BotConfig {
 export function parseState(raw: string | null): StoredState | null {
   if (!raw || raw.length > MAX_SAVE_CHARS) return null
   try {
-    const parsed = JSON.parse(raw) as Partial<StoredState>
+    const parsed = JSON.parse(raw) as Partial<StoredState> & { version?: unknown }
+    if (
+      parsed.version !== undefined &&
+      (typeof parsed.version !== 'number' ||
+        !Number.isInteger(parsed.version) ||
+        parsed.version < 1 ||
+        parsed.version > SCHEMA_VERSION)
+    ) {
+      return null
+    }
     const portfolio = parsed.portfolio
     if (
       !portfolio ||
@@ -449,9 +491,25 @@ export function parseState(raw: string | null): StoredState | null {
           Number.isFinite(level.stopLoss) &&
           Number.isFinite(level.takeProfit) &&
           level.stopLoss > 0 &&
-          level.takeProfit > level.stopLoss
+          level.takeProfit > 0
         ) {
-          exits[symbol] = { stopLoss: level.stopLoss, takeProfit: level.takeProfit }
+          // A trailing stop may ratchet above the target, so stop < target is
+          // not an invariant worth dropping the exit over; exitHit checks the
+          // stop first, which keeps the position protected either way.
+          const exit: PositionExit = { stopLoss: level.stopLoss, takeProfit: level.takeProfit }
+          if (
+            typeof level.entry === 'number' &&
+            Number.isFinite(level.entry) &&
+            level.entry > 0 &&
+            typeof level.trailPct === 'number' &&
+            Number.isFinite(level.trailPct) &&
+            level.trailPct > 0 &&
+            level.trailPct <= 50
+          ) {
+            exit.entry = level.entry
+            exit.trailPct = level.trailPct
+          }
+          exits[symbol] = exit
         }
       }
     }
@@ -467,6 +525,7 @@ export function parseState(raw: string | null): StoredState | null {
       'order',
       'halt',
       'resume',
+      'alert',
     ]
     const audit = Array.isArray(parsed.audit)
       ? parsed.audit.slice(0, AUDIT_LIMIT).filter(
@@ -513,6 +572,7 @@ export function parseState(raw: string | null): StoredState | null {
       exits,
       audit,
       governor,
+      flows: parseFlows(parsed.flows),
     }
   } catch {
     return null
@@ -569,12 +629,14 @@ export function withoutSecrets(state: StoredState): BackupState {
     exits: state.exits,
     audit: state.audit,
     governor: state.governor,
+    flows: state.flows,
   }
 }
 
 /** What actually goes to storage: trimmed, newest-first, no secrets. */
 function serialise(state: StoredState): string {
   return JSON.stringify({
+    version: SCHEMA_VERSION,
     portfolio: state.portfolio,
     fills: state.fills.slice(0, 80),
     history: state.history.slice(0, 1200),
@@ -587,6 +649,7 @@ function serialise(state: StoredState): string {
     exits: state.exits,
     audit: state.audit.slice(0, 200),
     governor: state.governor,
+    flows: state.flows.slice(-500),
   })
 }
 

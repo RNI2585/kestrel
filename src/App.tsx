@@ -24,9 +24,12 @@ import {
 } from './bot'
 import {
   START_CASH,
+  adjustCash,
   applyOrder,
   limitReached,
+  newCashFlow,
   startingPortfolio,
+  type CashFlow,
   type Fill,
   type Holding,
   type IndicatorReading,
@@ -43,7 +46,17 @@ import {
   type BrokerConnection,
 } from './brokers'
 import { clockTime, money, price as fmtPrice, signedPct } from './format'
-import { exitHit, exitsFrom, type ExitBook } from './exits'
+import { exitHit, exitsFrom, trailExit, type ExitBook } from './exits'
+import {
+  evaluateAlerts,
+  loadAlerts,
+  newAlert,
+  rearmAlert,
+  saveAlerts,
+  snoozeAlert,
+  type AlertDirection,
+  type PriceAlert,
+} from './alerts'
 import { fetchLiveQuotes } from './liveQuotes'
 import { matchFill, strategyRecords } from './match'
 import {
@@ -51,6 +64,7 @@ import {
   checkBotEntry,
   entriesToday,
   evaluateRisk,
+  newDayAnchor,
   rollDay,
   type DayAnchor,
   type RiskBlock,
@@ -75,6 +89,7 @@ import PriceChart from './components/PriceChart'
 import TradeTicket from './components/TradeTicket'
 import PositionCard from './components/PositionCard'
 import AccountPanel from './components/AccountPanel'
+import AlertsPanel from './components/AlertsPanel'
 import TradeLog from './components/TradeLog'
 import Positions from './components/Positions'
 import BotPanel from './components/BotPanel'
@@ -91,12 +106,14 @@ import Proposals from './components/Proposals'
 import SettingsView from './components/SettingsView'
 import LoginScreen from './components/LoginScreen'
 import Topbar from './components/Topbar'
+import CommandPalette, { type Command } from './components/CommandPalette'
 import AnalyticsPanel from './components/AnalyticsPanel'
 import RiskPanel from './components/RiskPanel'
 import Reconciliation from './components/Reconciliation'
 import {
   DESK_STORAGE_KEY,
   MAX_BACKUP_SIZE,
+  SCHEMA_VERSION,
   loadState,
   parseState,
   saveDesk,
@@ -118,6 +135,18 @@ const RANGES = [
 ] as const
 
 type RangeId = (typeof RANGES)[number]['id']
+
+/** Best-effort desktop notification; the desk log is the source of truth. */
+function notifyPriceAlert(alert: PriceAlert): void {
+  try {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    new Notification(`Kestrel · ${alert.symbol}`, {
+      body: `Price crossed ${alert.direction === 'above' ? 'above' : 'below'} ${alert.price}.`,
+    })
+  } catch {
+    // notifications are a convenience, never a requirement
+  }
+}
 
 type ViewId =
   | 'trade'
@@ -209,6 +238,7 @@ export default function App() {
   const [storageWarning, setStorageWarning] = useState(false)
   const [portfolio, setPortfolio] = useState<Portfolio>(initial.portfolio)
   const portfolioRef = useRef(portfolio)
+  const [flows, setFlows] = useState<CashFlow[]>(initial.flows)
   const [fills, setFills] = useState<Fill[]>(initial.fills)
   const [tradeHistory, setTradeHistory] = useState<Fill[]>(initial.history)
   const [auditLog, setAuditLog] = useState<AuditEvent[]>(initial.audit)
@@ -248,16 +278,31 @@ export default function App() {
   const selectedRef = useRef(selected)
   const [filter, setFilter] = useState<AssetClass | 'All'>('All')
   const [range, setRange] = useState<RangeId>('1D')
+  const [chartMode, setChartMode] = useState<'line' | 'candles'>('line')
   const [view, setView] = useState<ViewId>('trade')
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const [planLevels, setPlanLevels] = useState<{ symbol: string; levels: PlanLevel[] } | null>(null)
   const [now, setNow] = useState(Date.now())
   const mainRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen((open) => !open)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const [profile, setProfile] = useState<Profile | null>(loadProfile)
   const [settings, setSettings] = useState<Settings>(loadSettings)
   const settingsRef = useRef(settings)
   const [proposals, setProposals] = useState<Proposal[]>([])
   const proposalsRef = useRef(proposals)
+  const [alerts, setAlerts] = useState<PriceAlert[]>(loadAlerts)
+  const alertsRef = useRef(alerts)
   const approvingProposalIdsRef = useRef(new Set<string>())
   const approvalReservationsRef = useRef(
     new Map<string, { assetClass: AssetClass; notional: number; opensPosition: boolean }>(),
@@ -366,6 +411,11 @@ export default function App() {
   useEffect(() => {
     proposalsRef.current = proposals
   }, [proposals])
+
+  useEffect(() => {
+    alertsRef.current = alerts
+    saveAlerts(alerts)
+  }, [alerts])
 
   /**
    * Parks the bot's signals in the approvals inbox. One pending proposal per
@@ -692,6 +742,23 @@ export default function App() {
   const step = useCallback(() => {
     engine.tick()
 
+    const pricesNow: Record<string, number> = {}
+    for (const ins of engine.instruments) pricesNow[ins.symbol] = ins.price
+    const alertPass = evaluateAlerts(alertsRef.current, pricesNow, Date.now())
+    if (alertPass.triggered.length > 0) {
+      alertsRef.current = alertPass.alerts
+      setAlerts(alertPass.alerts)
+      for (const alert of alertPass.triggered) {
+        const dp = engine.get(alert.symbol)?.dp ?? 2
+        logEvent({
+          kind: 'alert',
+          subject: alert.symbol,
+          detail: `${alert.direction === 'above' ? 'Crossed above' : 'Crossed below'} ${fmtPrice(alert.price, dp)}.`,
+        })
+        notifyPriceAlert(alert)
+      }
+    }
+
     tickRef.current += 1
     setNow(Date.now())
 
@@ -861,13 +928,20 @@ export default function App() {
       let pf = portfolioRef.current
       const exitFills: Fill[] = []
       let nextBook: ExitBook | null = null
-      for (const [symbol, exit] of Object.entries(book)) {
+      for (const [symbol, armed] of Object.entries(book)) {
         const held = pf.holdings[symbol]
         const ins = engine.get(symbol)
         if (!held || !ins) {
           nextBook = { ...(nextBook ?? book) }
           delete nextBook[symbol]
           continue
+        }
+        let exit = armed
+        const trailed = trailExit(exit, ins.price, ins.dp)
+        if (trailed) {
+          exit = trailed
+          nextBook = { ...(nextBook ?? book) }
+          nextBook[symbol] = trailed
         }
         const hit = exitHit(exit, ins.price)
         if (!hit) continue
@@ -974,24 +1048,37 @@ export default function App() {
     }
   }, [step, logEvent])
 
-  // The whole desk, written to this browser on every change. The storage
-  // module keeps a known-good fallback copy behind it.
+  // The whole desk, written to this browser. Equity samples arrive every tick,
+  // so writes are coalesced; the latest snapshot is flushed when the tab hides
+  // or unloads, because a background pause must not lose the last change.
+  const deskSnapshot: StoredState = {
+    portfolio,
+    fills,
+    history: tradeHistory,
+    bot,
+    orders,
+    equity: equitySeries,
+    brokers,
+    activeBroker,
+    routes,
+    exits,
+    audit: auditLog,
+    governor,
+    flows,
+  }
+  const deskSnapshotRef = useRef(deskSnapshot)
+  const saveTimerRef = useRef<number | null>(null)
   useEffect(() => {
-    const saved = saveDesk({
-      portfolio,
-      fills,
-      history: tradeHistory,
-      bot,
-      orders,
-      equity: equitySeries,
-      brokers,
-      activeBroker,
-      routes,
-      exits,
-      audit: auditLog,
-      governor,
-    })
-    setStorageWarning(!saved)
+    deskSnapshotRef.current = deskSnapshot
+  })
+  useEffect(() => {
+    // Throttle, not debounce: a running bot changes equity every tick, and a
+    // trailing timer would keep resetting and never write.
+    if (saveTimerRef.current !== null) return
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null
+      setStorageWarning(!saveDesk(deskSnapshotRef.current))
+    }, 800)
   }, [
     portfolio,
     fills,
@@ -1005,7 +1092,22 @@ export default function App() {
     exits,
     auditLog,
     governor,
+    flows,
   ])
+  useEffect(() => {
+    const flush = () => {
+      saveDesk(deskSnapshotRef.current)
+    }
+    const onVisibility = () => {
+      if (document.hidden) flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
 
   const instrument = engine.get(selected) ?? engine.instruments[0]
 
@@ -1067,13 +1169,16 @@ export default function App() {
   const records = strategyRecords(tradeHistory)
   const dayAnchor = rollDay(governor, equity, now)
   const armedModel = STRATEGIES.find((s) => s.id === bot.strategy) ?? STRATEGIES[0]
+  const tradesToday = entriesToday(tradeHistory, now)
+  const losingStreak = consecutiveLosses(tradeHistory)
+  const grossPct = equity > 0 ? (positionsValue / equity) * 100 : 0
   const riskBlocks = evaluateRisk({
     equity,
     startEquity: dayAnchor.startEquity,
-    exposurePct: equity > 0 ? (positionsValue / equity) * 100 : 0,
+    exposurePct: grossPct,
     positions: holdingRows.length,
-    tradesToday: entriesToday(tradeHistory, now),
-    losingStreak: consecutiveLosses(tradeHistory),
+    tradesToday,
+    losingStreak,
     strategy: { id: armedModel.id, name: armedModel.name, record: records[armedModel.id] },
     auto: !settings.requireApproval,
     limits: settings.limits,
@@ -1128,6 +1233,11 @@ export default function App() {
       limit: number,
       /** The setup behind a bot-approved proposal, kept with the fill. */
       setup?: { strategy: StrategyId; indicators?: IndicatorReading[] },
+      /**
+       * Who originated the order. An approved bot proposal is still a bot entry
+       * for the daily entry cap, so it must not be booked as manual.
+       */
+      origin: 'manual' | 'bot' = 'manual',
     ): Promise<
       { ok: true; accepted?: boolean; message?: string } | { ok: false; error: string }
     > => {
@@ -1240,7 +1350,7 @@ export default function App() {
           side,
           qty: fillQty,
           price: fillPrice,
-          source: 'manual',
+          source: origin,
           reason:
             activeBrokerConn.kind === 'paper'
               ? side === 'buy'
@@ -1388,6 +1498,7 @@ export default function App() {
             proposal.strategy
               ? { strategy: proposal.strategy, indicators: proposal.indicators }
               : undefined,
+            'bot',
           )
           keepReservation = Boolean(result.ok && result.accepted && reservation)
           settleProposal(
@@ -1574,6 +1685,107 @@ export default function App() {
     void closeSymbol(instrument.symbol)
   }
 
+  const adjustAccount = (amount: number): string | null => {
+    const result = adjustCash(portfolioRef.current, amount)
+    if (!result.ok) return result.error
+    portfolioRef.current = result.portfolio
+    setPortfolio(result.portfolio)
+    setFlows((prev) => [...prev, newCashFlow(amount)].slice(-500))
+    // A deposit is not trading P&L: move the day anchor with it so "today"
+    // and the daily loss limit measure the same capital base.
+    const nextGovernor = {
+      ...governorRef.current,
+      startEquity: governorRef.current.startEquity + amount,
+    }
+    governorRef.current = nextGovernor
+    dayAnchorRef.current = {
+      ...dayAnchorRef.current,
+      startEquity: dayAnchorRef.current.startEquity + amount,
+    }
+    setGovernor(nextGovernor)
+    logEvent({
+      kind: 'order',
+      detail:
+        amount > 0
+          ? `Deposited ${money(amount)} into the paper account.`
+          : `Withdrew ${money(-amount)} from the paper account.`,
+    })
+    return null
+  }
+
+  const resetDayAnchor = () => {
+    if (
+      !window.confirm(
+        "Reset today's loss anchor to current equity? This restores the daily loss budget.",
+      )
+    ) {
+      return
+    }
+    const anchor = newDayAnchor(equity, Date.now())
+    governorRef.current = anchor
+    dayAnchorRef.current = anchor
+    setGovernor(anchor)
+    logEvent({
+      kind: 'session',
+      detail: `Reset the day anchor at ${money(equity)}; the daily loss budget is restored.`,
+    })
+  }
+
+  const createAlert = (
+    symbol: string,
+    direction: AlertDirection,
+    price: number,
+    note?: string,
+  ) => {
+    setAlerts((prev) => [newAlert(symbol, direction, price, note), ...prev].slice(0, 50))
+  }
+
+  const updateAlert = (
+    id: string,
+    patch: { direction: AlertDirection; price: number; note?: string },
+  ) => {
+    setAlerts((prev) =>
+      prev.map((alert) => {
+        if (alert.id !== id) return alert
+        const next: PriceAlert = { ...alert, ...patch }
+        if (!patch.note) delete next.note
+        // A changed level is a new watch: drop the fired/snoozed state.
+        if (patch.price !== alert.price || patch.direction !== alert.direction) {
+          delete next.triggeredAt
+          delete next.snoozedUntil
+        }
+        return next
+      }),
+    )
+  }
+
+  const snoozeAlertUntil = (id: string, until: number) => {
+    setAlerts((prev) => prev.map((alert) => (alert.id === id ? snoozeAlert(alert, until) : alert)))
+  }
+
+  const resumeAlert = (id: string) => {
+    setAlerts((prev) =>
+      prev.map((alert) => {
+        if (alert.id !== id) return alert
+        const next = { ...alert }
+        delete next.snoozedUntil
+        return next
+      }),
+    )
+  }
+
+  const rearmAlertById = (id: string) => {
+    setAlerts((prev) => prev.map((alert) => (alert.id === id ? rearmAlert(alert) : alert)))
+  }
+
+  const removeAlert = (id: string) => {
+    setAlerts((prev) => prev.filter((alert) => alert.id !== id))
+  }
+
+  const clearTriggeredAlerts = () => {
+    setAlerts((prev) => prev.filter((alert) => !alert.triggeredAt))
+  }
+
   const resetAccount = () => {
     if (routingRef.current) {
       window.alert('Wait for the broker order to finish before resetting the account.')
@@ -1591,8 +1803,16 @@ export default function App() {
     exitsRef.current = {}
     setExits({})
     setEquitySeries([])
+    setFlows([])
     setProposals([])
+    const freshAnchor = newDayAnchor(START_CASH, Date.now())
+    governorRef.current = freshAnchor
+    dayAnchorRef.current = freshAnchor
+    setGovernor(freshAnchor)
+    auditRef.current = []
+    setAuditLog([])
     setBot((prev) => ({ ...prev, running: false }))
+    logEvent({ kind: 'order', detail: 'Reset the paper account to $100,000.' })
   }
 
   const updateBot = (patch: Partial<BotConfig>) => setBot((prev) => ({ ...prev, ...patch }))
@@ -1684,6 +1904,7 @@ export default function App() {
     setAuditLog(next.audit)
     governorRef.current = next.governor
     setGovernor(next.governor)
+    setFlows(next.flows)
     cooldownsRef.current = {}
   }
 
@@ -1701,9 +1922,21 @@ export default function App() {
       exits,
       audit: auditLog.slice(0, 120),
       governor,
+      flows,
     })
     const blob = new Blob(
-      [JSON.stringify({ app: 'kestrel', version: 1, savedAt: new Date().toISOString(), state: saved }, null, 2)],
+      [
+        JSON.stringify(
+          {
+            app: 'kestrel',
+            version: SCHEMA_VERSION,
+            savedAt: new Date().toISOString(),
+            state: { version: SCHEMA_VERSION, ...saved },
+          },
+          null,
+          2,
+        ),
+      ],
       { type: 'application/json' },
     )
     const url = URL.createObjectURL(blob)
@@ -1746,7 +1979,7 @@ export default function App() {
   const attached = held ? exits[instrument.symbol] : undefined
   const exitLevels: PlanLevel[] = attached
     ? [
-        { label: 'Stop', price: attached.stopLoss, tone: 'stop' },
+        { label: attached.trailPct ? 'Trail' : 'Stop', price: attached.stopLoss, tone: 'stop' },
         { label: 'Target', price: attached.takeProfit, tone: 'target' },
       ]
     : []
@@ -1803,10 +2036,44 @@ export default function App() {
     hint: 'Profile & approvals',
   }
 
+  const paletteCommands: Command[] = [
+    ...VIEWS.map((item) => ({
+      id: `view-${item.id}`,
+      label: item.label,
+      hint: item.hint,
+      group: 'Go to',
+      run: () => setView(item.id),
+    })),
+    {
+      id: 'toggle-auto',
+      label: autoOn ? 'Stop auto execution' : 'Start auto execution',
+      hint: autoOn ? 'Return to approving every proposal' : 'Book every signal without asking',
+      group: 'Actions',
+      run: toggleAutoExecute,
+    },
+    {
+      id: 'reset-day',
+      label: 'Reset day anchor',
+      hint: 'Start a fresh daily risk budget',
+      group: 'Actions',
+      run: resetDayAnchor,
+    },
+    {
+      id: 'export-backup',
+      label: 'Export desk backup',
+      hint: 'Download the current paper desk as JSON',
+      group: 'Actions',
+      run: exportState,
+    },
+  ]
+
   if (!profile) return <LoginScreen onSubmit={signIn} />
 
   return (
     <div className="app">
+      <a className="skip-link" href="#main">
+        Skip to market view
+      </a>
       <Topbar
         autoOn={autoOn}
         onToggleAuto={toggleAutoExecute}
@@ -1817,10 +2084,11 @@ export default function App() {
         feedWarn={feedFailed > 0 || streamStatus.state === 'error'}
         feedLive={feedLive}
         equity={equity}
-        deposited={portfolio.deposited}
+        dayChangePct={dayChangePct}
         pendingCount={pendingCount}
         settingsActive={view === 'settings'}
         onOpenSettings={() => setView('settings')}
+        onOpenPalette={() => setPaletteOpen(true)}
         name={profile.name}
       />
       {storageWarning && (
@@ -1841,7 +2109,7 @@ export default function App() {
           />
         </aside>
 
-        <main className="col col--mid" ref={mainRef}>
+        <main className="col col--mid" id="main" ref={mainRef} tabIndex={-1}>
           {riskBlocks.length > 0 && (
             <div className="riskbar" role="status">
               <strong>Entries paused</strong>
@@ -1894,23 +2162,43 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="ranges" role="group" aria-label="Chart range">
-                  {RANGES.map((r) => (
+                <div className="chartcontrols">
+                  <div className="ranges" role="group" aria-label="Chart range">
+                    {RANGES.map((r) => (
+                      <button
+                        key={r.id}
+                        className={range === r.id ? 'range is-active' : 'range'}
+                        aria-pressed={range === r.id}
+                        onClick={() => setRange(r.id)}
+                      >
+                        {r.id}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="chartmode" role="group" aria-label="Chart style">
                     <button
-                      key={r.id}
-                      className={range === r.id ? 'range is-active' : 'range'}
-                      aria-pressed={range === r.id}
-                      onClick={() => setRange(r.id)}
+                      className={chartMode === 'line' ? 'is-active' : ''}
+                      aria-pressed={chartMode === 'line'}
+                      onClick={() => setChartMode('line')}
                     >
-                      {r.id}
+                      Line
                     </button>
-                  ))}
+                    <button
+                      className={chartMode === 'candles' ? 'is-active' : ''}
+                      aria-pressed={chartMode === 'candles'}
+                      onClick={() => setChartMode('candles')}
+                    >
+                      Candles
+                    </button>
+                  </div>
                 </div>
 
                 <PriceChart
                   data={chartData}
                   color={CLASS_COLOR[instrument.cls]}
                   label={range}
+                  mode={chartMode}
+                  dp={instrument.dp}
                   levels={chartLevels.length > 0 ? chartLevels : undefined}
                 />
 
@@ -1951,9 +2239,23 @@ export default function App() {
                 <PositionCard
                   instrument={instrument}
                   holding={portfolio.holdings[instrument.symbol]}
+                  exit={exits[instrument.symbol]}
                   onClose={closePosition}
                 />
               </div>
+
+              <AlertsPanel
+                instruments={engine.instruments}
+                selected={instrument.symbol}
+                alerts={alerts}
+                onCreate={createAlert}
+                onUpdate={updateAlert}
+                onSnooze={snoozeAlertUntil}
+                onResume={resumeAlert}
+                onRearm={rearmAlertById}
+                onRemove={removeAlert}
+                onClearTriggered={clearTriggeredAlerts}
+              />
             </div>
           )}
 
@@ -2026,17 +2328,29 @@ export default function App() {
                       fills={tradeHistory}
                       startTs={sessionStart}
                       deposited={portfolio.deposited}
+                      flows={flows}
                       symbol={instrument.symbol}
                     />
                   </section>
                   <AnalyticsPanel fills={tradeHistory} points={equitySeries} />
                   <DeskLog events={auditLog} dayChangePct={dayChangePct} />
-                  <RiskPanel rows={riskRows} equity={equity} quotes={quotePrices} />
+                  <RiskPanel
+                    rows={riskRows}
+                    equity={equity}
+                    quotes={quotePrices}
+                    limits={settings.limits}
+                    startEquity={dayAnchor.startEquity}
+                    tradesToday={tradesToday}
+                    losingStreak={losingStreak}
+                    onResetDay={resetDayAnchor}
+                  />
                   <AccountPanel
                     portfolio={portfolio}
                     equity={equity}
                     unrealized={unrealized}
+                    flows={flows}
                     onOpenSettings={() => setView('settings')}
+                    onAdjust={adjustAccount}
                   />
                   <Positions rows={holdingRows} onSelect={setSelected} />
                   <TradeLog
@@ -2158,7 +2472,7 @@ export default function App() {
             <button
               key={item.id}
               className={view === item.id ? 'dock__btn is-active' : 'dock__btn'}
-              aria-current={view === item.id}
+              aria-current={view === item.id ? 'page' : undefined}
               onClick={() => setView(item.id)}
             >
               <span className="dock__icon" aria-hidden="true">
@@ -2189,6 +2503,12 @@ export default function App() {
           {activeView.label} · {activeView.hint}
         </span>
       </nav>
+
+      <CommandPalette
+        open={paletteOpen}
+        commands={paletteCommands}
+        onClose={() => setPaletteOpen(false)}
+      />
     </div>
   )
 }

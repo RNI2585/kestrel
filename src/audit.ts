@@ -16,6 +16,7 @@ export type AuditKind =
   | 'order'
   | 'halt'
   | 'resume'
+  | 'alert'
 
 export interface AuditEvent {
   id: string
@@ -54,6 +55,19 @@ export function pushAudit(
 export const AUDIT_DEDUPE_MS = 120_000
 
 /**
+ * Only conditions that can stay true across scans are collapsed. Orders,
+ * trades and alerts each record a distinct action, so two identical deposits
+ * a minute apart must both survive.
+ */
+const DEDUPE_KINDS: ReadonlySet<AuditKind> = new Set([
+  'block',
+  'streak',
+  'stale',
+  'feed',
+  'session',
+])
+
+/**
  * Adds `event` unless the same thing — same kind, subject and wording — was
  * already logged recently, so a limit that stays breached (or a market that
  * stays shut) does not fill the log on every scan.
@@ -63,13 +77,15 @@ export function noteOnce(
   event: Omit<AuditEvent, 'id' | 'ts'> & { ts?: number },
 ): AuditEvent[] {
   const ts = event.ts ?? Date.now()
-  const duplicate = prev.some(
-    (seen) =>
-      seen.kind === event.kind &&
-      seen.subject === event.subject &&
-      seen.detail === event.detail &&
-      ts - seen.ts < AUDIT_DEDUPE_MS,
-  )
+  const duplicate =
+    DEDUPE_KINDS.has(event.kind) &&
+    prev.some(
+      (seen) =>
+        seen.kind === event.kind &&
+        seen.subject === event.subject &&
+        seen.detail === event.detail &&
+        ts - seen.ts < AUDIT_DEDUPE_MS,
+    )
   if (duplicate) return prev
   return pushAudit(prev, { ...event, ts })
 }

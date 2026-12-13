@@ -71,3 +71,14 @@ describe('broker order quote safeguards', () => {
     expect((container.querySelector('.submit') as HTMLButtonElement).disabled).toBe(true)
   })
 })
+
+describe('order ticket summary', () => {
+  it('shows cash as buying power, not a unit count formatted as dollars', () => {
+    renderTicket(instrument(Date.now()))
+
+    // cash is $1,000; the ticket must not present the number of units it can
+    // afford (5 at $200) as a dollar amount.
+    expect(screen.getByText('$1,000.00')).toBeTruthy()
+    expect(screen.queryByText('$5.00')).toBeNull()
+  })
+})

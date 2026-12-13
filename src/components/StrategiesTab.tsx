@@ -52,7 +52,8 @@ export default function StrategiesTab({
   const riskTuned =
     risk.riskPct !== riskDefaults.riskPct ||
     risk.stopLossPct !== riskDefaults.stopLossPct ||
-    risk.takeProfitPct !== riskDefaults.takeProfitPct
+    risk.takeProfitPct !== riskDefaults.takeProfitPct ||
+    (risk.trailPct ?? 0) !== (riskDefaults.trailPct ?? 0)
 
   const pip = pipSize(instrument.price, instrument.cls)
   const readings = useMemo(
@@ -167,10 +168,20 @@ export default function StrategiesTab({
               display={`${risk.takeProfitPct}%`}
               onChange={(takeProfitPct) => onChange(patchRisk(bot, { takeProfitPct }))}
             />
+            <Slider
+              label="Trailing stop"
+              value={risk.trailPct ?? 0}
+              min={0}
+              max={8}
+              step={0.5}
+              display={risk.trailPct ? `${risk.trailPct}% behind the high` : 'Off'}
+              onChange={(trailPct) => onChange(patchRisk(bot, { trailPct }))}
+            />
             <p className="hint">
               The stop and take profit are stamped on a trade once, from the setting that opened it
               — a bot entry on auto, or a proposal you approve. It keeps those levels until it
-              closes, so arming a different strategy never moves an open trade’s target.
+              closes, so arming a different strategy never moves an open trade’s target. A trailing
+              stop only tightens, and only after the trade is in profit; the target never moves.
             </p>
             <p className="hint">
               Risk per trade is the loss budget at the stop, not the amount invested. Position
@@ -213,6 +224,9 @@ export default function StrategiesTab({
                               {away !== null && ` · ${away >= 0 ? '+' : ''}${away.toFixed(2)}%`}
                             </div>
                             <div className="down">SL {fmtPrice(exit.stopLoss, ins?.dp ?? 2)}</div>
+                            {exit.trailPct ? (
+                              <div className="exit__qty">trailing {exit.trailPct}%</div>
+                            ) : null}
                           </>
                         ) : (
                           <div className="exit__qty">signal exit only</div>

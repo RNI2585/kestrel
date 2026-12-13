@@ -8,6 +8,10 @@ import type { RiskSettings } from './bot'
 export interface PositionExit {
   stopLoss: number
   takeProfit: number
+  /** The fill the levels were built around, used by a trailing stop. */
+  entry?: number
+  /** How far behind the best price the stop follows, in percent. 0 is off. */
+  trailPct?: number
 }
 
 export type ExitBook = Record<string, PositionExit>
@@ -18,10 +22,28 @@ function roundTo(value: number, dp: number): number {
 
 /** Turns the risk percentages of a setup into prices around the entry fill. */
 export function exitsFrom(entry: number, risk: RiskSettings, dp: number): PositionExit {
-  return {
+  const exit: PositionExit = {
     stopLoss: roundTo(entry * (1 - risk.stopLossPct / 100), dp),
     takeProfit: roundTo(entry * (1 + risk.takeProfitPct / 100), dp),
   }
+  if (risk.trailPct && risk.trailPct > 0) {
+    exit.entry = entry
+    exit.trailPct = risk.trailPct
+  }
+  return exit
+}
+
+/**
+ * Ratchets a trailing stop toward the best price seen. It only tightens, only
+ * once the trade is in profit, and never moves the target. Null means no
+ * change, so the scan loop can leave the book untouched.
+ */
+export function trailExit(exit: PositionExit, price: number, dp: number): PositionExit | null {
+  if (!exit.trailPct || exit.trailPct <= 0 || !exit.entry || exit.entry <= 0) return null
+  if (!Number.isFinite(price) || price <= exit.entry) return null
+  const nextStop = roundTo(price * (1 - exit.trailPct / 100), dp)
+  if (nextStop <= exit.stopLoss) return null
+  return { ...exit, stopLoss: nextStop }
 }
 
 /** Which attached exit the tape has traded through, if any. */

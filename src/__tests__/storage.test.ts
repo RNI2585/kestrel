@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { START_CASH } from '../trade'
 import { paperConnection } from '../brokers'
 import { loadSettings } from '../settings'
-import { DESK_STORAGE_KEY, loadBot, loadState, parseState, saveDesk } from '../storage'
+import {
+  DESK_STORAGE_KEY,
+  SCHEMA_VERSION,
+  loadBot,
+  loadState,
+  parseState,
+  saveDesk,
+} from '../storage'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -40,6 +47,23 @@ describe('saved portfolio validation', () => {
       realized: 0,
       deposited: START_CASH,
     })
+  })
+
+  it('keeps a trailing stop on saved exits and drops an out-of-range one', () => {
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: { cash: 100, holdings: { XAU: { qty: 1, avgCost: 100 } } },
+        exits: {
+          XAU: { stopLoss: 98, takeProfit: 106, entry: 100, trailPct: 2 },
+          BTC: { stopLoss: 90, takeProfit: 120, entry: 100, trailPct: 99 },
+          ETH: { stopLoss: 110, takeProfit: 106, entry: 100, trailPct: 2 },
+        },
+      }),
+    )
+    expect(parsed?.exits.XAU).toEqual({ stopLoss: 98, takeProfit: 106, entry: 100, trailPct: 2 })
+    expect(parsed?.exits.BTC).toEqual({ stopLoss: 90, takeProfit: 120 })
+    // A ratcheted trail can sit above the original target; keep the stop.
+    expect(parsed?.exits.ETH).toEqual({ stopLoss: 110, takeProfit: 106, entry: 100, trailPct: 2 })
   })
 
   it('filters malformed fills and orders and bounds imported bot settings', () => {
@@ -125,6 +149,62 @@ describe('saved portfolio validation', () => {
     expect(saveDesk(state)).toBe(true)
     values.set(DESK_STORAGE_KEY, 'updated elsewhere')
     expect(saveDesk(state)).toBe(false)
+  })
+
+  it('reads cash flows and drops malformed ones', () => {
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: { cash: 100, holdings: {} },
+        flows: [
+          { id: 'flow-1', ts: 1_000, amount: 5_000 },
+          { id: 'flow-2', ts: 2_000, amount: -2_500 },
+          { id: 'bad-zero', ts: 3_000, amount: 0 },
+          { id: 'bad-ts', ts: 'soon', amount: 10 },
+          { amount: 10 },
+        ],
+      }),
+    )
+    expect(parsed?.flows).toEqual([
+      { id: 'flow-1', ts: 1_000, amount: 5_000 },
+      { id: 'flow-2', ts: 2_000, amount: -2_500 },
+    ])
+  })
+
+  it('refuses a save from a newer schema and migrates a versionless one', () => {
+    const legacy = parseState(
+      JSON.stringify({ portfolio: { cash: 100, holdings: {} } }),
+    )
+    expect(legacy?.flows).toEqual([])
+
+    expect(
+      parseState(
+        JSON.stringify({
+          version: SCHEMA_VERSION + 1,
+          portfolio: { cash: 100, holdings: {} },
+        }),
+      ),
+    ).toBeNull()
+    expect(
+      parseState(
+        JSON.stringify({ version: '2', portfolio: { cash: 100, holdings: {} } }),
+      ),
+    ).toBeNull()
+  })
+
+  it('stamps the schema version and cash flows on every write', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, String(value)),
+    })
+    const state = loadState()
+    state.flows = [{ id: 'flow-1', ts: 1_000, amount: 5_000 }]
+
+    expect(saveDesk(state)).toBe(true)
+    const saved = JSON.parse(values.get(DESK_STORAGE_KEY) ?? 'null')
+    expect(saved.version).toBe(SCHEMA_VERSION)
+    expect(saved.flows).toEqual(state.flows)
+    expect(parseState(values.get(DESK_STORAGE_KEY) ?? null)?.flows).toEqual(state.flows)
   })
 
   it('never persists broker credentials, even on a paper connection', () => {

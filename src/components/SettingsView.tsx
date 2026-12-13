@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { money } from '../format'
 import { clampLimits, type RiskLimits } from '../risk'
 import type { Profile, Settings } from '../settings'
+import PlansPanel from './PlansPanel'
 
 /** One input per governor limit, in the order they matter. */
 const RISK_FIELDS: {
@@ -73,6 +74,8 @@ export default function SettingsView({
         </div>
         <span className="view__meta">{money(equity)} paper equity</span>
       </div>
+
+      <PlansPanel />
 
       <div className="settings">
         <section className="panel">
@@ -302,7 +305,7 @@ export default function SettingsView({
           </header>
           <p className="hint">
             Kestrel is a paper desk: prices are simulated, fills are simulated, and the
-            seven-strategy bot trades the same cash balance you do. Orders only leave the browser
+            ten-strategy bot trades the same cash balance you do. Orders only leave the browser
             when you route them to a broker you connected yourself.
           </p>
         </section>

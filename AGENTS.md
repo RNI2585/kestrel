@@ -1,0 +1,43 @@
+# Kestrel
+
+A browser-based paper-trading terminal: React + TypeScript + Vite, wrapped with
+Capacitor for Android. A Cloudflare Worker (`bridge/`) signs broker requests so
+API keys never reach the page, and `deploy/` publishes the static build.
+
+## Commands
+
+```bash
+npm install
+npm run dev          # Vite dev server
+npm run typecheck    # tsc --noEmit
+npm test             # vitest run
+npm run build        # production bundle in dist/
+node bridge/smoke.mjs  # bridge contract tests (no network)
+```
+
+## Conventions
+
+- Keep the ledger pure. `src/trade.ts` owns cash, holdings and fees; UI calls it
+  rather than doing arithmetic inline.
+- The desk saves through `saveDesk` in `src/storage.ts`. Parse every persisted
+  field defensively; old or hand-edited saves must never crash a load.
+- Broker secrets stay in memory for the session. Never write `key`/`secret` to
+  storage or a backup, and validate an endpoint is HTTPS before sending a token.
+- Simulated data is labelled as such. Do not present a simulated quote, chart or
+  fill as live.
+- Tests live in `src/__tests__/`. Prefer real code paths over mocks; the bridge
+  smoke test is the only place that fakes HTTP.
+
+## Map
+
+- `src/App.tsx` — desk state, scan loop, order routing, view wiring.
+- `src/market.ts` — instruments and the simulated tape; `liveQuotes.ts` and
+  `quoteStream.ts` add the key-less feeds.
+- `src/bot.ts` / `src/risk.ts` — strategies, sizing and the entry governor.
+- `src/exits.ts` — stops, targets and trailing stops attached to positions.
+- `src/brokers.ts` — paper ledger and venue bridge client.
+- `src/alerts.ts` — price alerts, independent of positions.
+- `src/candles.ts` — OHLC aggregation for the candle chart mode.
+- `src/plans.ts` — planned paid tiers; every tier is free during the beta.
+- `src/components/CommandPalette.tsx` — Cmd/Ctrl+K navigation and actions.
+- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host.

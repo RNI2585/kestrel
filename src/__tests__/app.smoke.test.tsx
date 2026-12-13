@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 
@@ -86,5 +86,31 @@ describe('the terminal shell', () => {
     render(<App />)
     expect(screen.queryByRole('heading', { name: 'Sign in to your desk' })).toBeNull()
     expect(screen.getByText('Alex')).toBeTruthy()
+  }, 30_000)
+
+  it('moves the day anchor with a deposit so "today" stays flat', () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue as guest' }))
+    fireEvent.click(screen.getByRole('button', { name: /Trades/ }))
+
+    fireEvent.change(screen.getByLabelText('Paper capital'), { target: { value: '5000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Deposit' }))
+
+    expect(screen.getByText('0.00% today')).toBeTruthy()
+    expect(screen.getAllByText('$105,000.00').length).toBeGreaterThan(0)
+    expect(screen.getByText('Capital flows')).toBeTruthy()
+    expect(screen.getByText('+$5,000.00')).toBeTruthy()
+  }, 30_000)
+
+  it('fires an armed price alert on the next scan', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue as guest' }))
+
+    fireEvent.change(screen.getByLabelText('Price'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Arm alert' }))
+
+    await waitFor(() => expect(screen.getByText(/^hit /)).toBeTruthy(), { timeout: 5_000 })
+    fireEvent.click(screen.getByRole('button', { name: /Trades/ }))
+    expect(screen.getByText(/Crossed above/)).toBeTruthy()
   }, 30_000)
 })

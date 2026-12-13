@@ -1,4 +1,5 @@
 import { money, signedPct } from '../format'
+import { BETA_ACCESS } from '../plans'
 
 interface Props {
   /** Auto execution is armed: the bot runs without asking. */
@@ -12,10 +13,12 @@ interface Props {
   feedWarn: boolean
   feedLive: boolean
   equity: number
-  deposited: number
+  /** Change since the trading day opened, in percent. */
+  dayChangePct: number
   pendingCount: number
   settingsActive: boolean
   onOpenSettings: () => void
+  onOpenPalette: () => void
   name: string
 }
 
@@ -30,10 +33,11 @@ export default function Topbar({
   feedWarn,
   feedLive,
   equity,
-  deposited,
+  dayChangePct,
   pendingCount,
   settingsActive,
   onOpenSettings,
+  onOpenPalette,
   name,
 }: Props) {
   return (
@@ -45,11 +49,27 @@ export default function Topbar({
           </svg>
         </span>
         <div>
-          <div className="brand__name">Kestrel</div>
+          <div className="brand__name">
+            Kestrel
+            {BETA_ACCESS.active && <span className="brand__beta">{BETA_ACCESS.label}</span>}
+          </div>
           <div className="brand__sub">Paper desk · Broker bridge</div>
         </div>
       </div>
       <div className="topbar__right">
+        <button
+          className="topbar__search"
+          onClick={onOpenPalette}
+          aria-label="Open command palette"
+          title="Command palette (Ctrl/Cmd+K)"
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.7" />
+            <path d="m15.2 15.2 4.1 4.1" stroke="currentColor" strokeWidth="1.7" />
+          </svg>
+          <span>Search</span>
+          <kbd>⌘K</kbd>
+        </button>
         <button
           className={`autoexec ${autoOn ? 'is-on' : ''}`}
           onClick={onToggleAuto}
@@ -61,7 +81,10 @@ export default function Topbar({
           }
         >
           <i aria-hidden="true" />
-          Auto execute
+          <span className="autoexec__label">Auto execute</span>
+          <span className="autoexec__short" aria-hidden="true">
+            Auto
+          </span>
         </button>
         <span className={`topbar__bot ${botRunning ? 'is-on' : ''}`}>
           <i aria-hidden="true" />
@@ -77,8 +100,8 @@ export default function Topbar({
         <span className="topbar__equity-block">
           <span className="topbar__equity-label">Equity · paper</span>
           <strong className="topbar__equity">{money(equity)}</strong>
-          <span className={`topbar__equity-delta ${equity >= deposited ? 'up' : 'down'}`}>
-            {signedPct(((equity - deposited) / deposited) * 100)} today
+          <span className={`topbar__equity-delta ${dayChangePct >= 0 ? 'up' : 'down'}`}>
+            {signedPct(dayChangePct)} today
           </span>
         </span>
         <button

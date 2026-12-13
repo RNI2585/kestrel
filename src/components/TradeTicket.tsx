@@ -267,7 +267,7 @@ export default function TradeTicket({
           <dt>{side === 'buy' ? 'Buying power' : 'Available'}</dt>
           <dd>
             {side === 'buy'
-              ? money(available)
+              ? money(cash)
               : `${available.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')} units`}
           </dd>
         </div>

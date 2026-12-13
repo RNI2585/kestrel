@@ -749,6 +749,8 @@ export interface BridgeHealth {
 export async function probeBridge(conn: BrokerConnection): Promise<string> {
   const base = endpointOf(conn)
   if (!base) return 'Add the bridge endpoint first.'
+  const endpointProblem = httpUrlError(conn.endpoint, 'Broker endpoint')
+  if (endpointProblem) return endpointProblem
   try {
     const res = await withTimeout(`${base}/health`, { method: 'GET' })
     const body = safeJson(await res.text()) as BridgeHealth | null
@@ -804,7 +806,7 @@ function positionList(json: unknown): Record<string, unknown>[] {
 
 export async function readVenuePositions(conn: BrokerConnection): Promise<VenuePosition[]> {
   const base = endpointOf(conn)
-  if (!base) return []
+  if (!base || httpUrlError(conn.endpoint, 'Broker endpoint')) return []
   const res = await withTimeout(`${base}/positions`, {
     method: 'GET',
     headers: bearerHeaders(conn.key.trim(), conn.secret),
@@ -831,6 +833,8 @@ export async function closeVenuePosition(
 ): Promise<{ ok: boolean; message: string }> {
   const base = endpointOf(conn)
   if (!base) return { ok: false, message: 'No bridge endpoint set.' }
+  const endpointProblem = httpUrlError(conn.endpoint, 'Broker endpoint')
+  if (endpointProblem) return { ok: false, message: endpointProblem }
   try {
     const res = await withTimeout(`${base}/close`, {
       method: 'POST',
@@ -861,7 +865,7 @@ export async function venueFillPrice(
   symbol: string,
 ): Promise<number | null> {
   const base = endpointOf(conn)
-  if (!base) return null
+  if (!base || httpUrlError(conn.endpoint, 'Broker endpoint')) return null
   const wanted = venueSymbol(conn.kind, symbol) ?? symbol
   try {
     const res = await withTimeout(`${base}/positions`, {
