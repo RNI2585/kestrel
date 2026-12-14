@@ -8,6 +8,8 @@ const extraHosts = (process.env.VITE_ALLOWED_HOSTS ?? '')
   .filter(Boolean)
 
 export default defineConfig({
+  appType: 'mpa',
   plugins: [react()],
   server: extraHosts.length > 0 ? { allowedHosts: extraHosts } : {},
+  preview: extraHosts.length > 0 ? { allowedHosts: extraHosts } : {},
 })

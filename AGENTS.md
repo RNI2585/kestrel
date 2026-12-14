@@ -47,6 +47,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `supabase/migrations/` — billing tables; `supabase/functions/billing-webhook/` — signed Paddle/Paystack webhook.
 - `src/components/CommandPalette.tsx` — Cmd/Ctrl+K navigation and actions.
 - `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host.
+- `public/landing/` — static marketing, pricing and legal pages served at `/landing/` for Paddle review.
 
 ## Billing test mode
 
