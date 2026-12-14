@@ -40,8 +40,9 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/alerts.ts` — price alerts, independent of positions.
 - `src/candles.ts` — OHLC aggregation used by the SVG chart fallback.
 - `src/chartPrefs.ts` — persisted chart symbol/range/style/study preferences.
-- `src/historicalBars.ts` — Coinbase OHLC candles for crypto charts.
-- `src/components/VelaPriceChart.tsx` — Vela chart, studies, zoom, PNG and click-to-price.
+- `src/historicalBars.ts` — OHLC history: Coinbase then Kraken for crypto, Yahoo via `/api/history` for every other market, with a short cache and deduplication.
+- `src/chartDrawings.ts` — per-symbol drawing documents in local storage.
+- `src/components/VelaPriceChart.tsx` — Vela chart, studies, zoom, PNG, click-to-price, alerts at the picked level and the drawing toolbar.
 - `src/chartStudies.ts` / `src/chartViewport.ts` — SMA/EMA overlays and chart zoom/pan math for the fallback chart.
 - `src/components/VelaPriceChart.tsx` — lazy-loads `@luxalgo/vela`, wires the terminal feed, native SMA/EMA studies, plan lines and the accessible price table. Keep the Vela attribution visible.
 - `src/velaBars.ts` / `src/velaFeed.ts` — convert tick history to OHLCV and stream forming bars into Vela without reloading the chart.
@@ -52,7 +53,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/components/BillingPanel.tsx` — local test checkout, plan status and upgrade/cancel controls.
 - `supabase/migrations/` — billing tables; `supabase/functions/billing-webhook/` — signed Paddle/Paystack webhook.
 - `src/components/CommandPalette.tsx` — Cmd/Ctrl+K navigation and actions.
-- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host.
+- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host and `/api/history` proxy.
 - `public/landing/` — static marketing, pricing and legal pages served at `/landing/` for Paddle review.
 
 ## Billing test mode

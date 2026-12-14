@@ -126,26 +126,31 @@ The account is long-only by design: sells reduce or close an existing position.
 
 The desk chart is powered by [Vela](https://velacharts.dev/). It supports line and candle views,
 5m / 15m / 1H / 4H / 1D / 1W / 1M ranges, zoom, a full-screen view, PNG export, a price table,
-click-to-price limit orders and a level alert shortcut. Chart preferences (symbol, range, style and
-studies) persist in local storage. Available studies are SMA, EMA, Bollinger Bands, VWAP, RSI,
-MACD, Stochastic, ATR, Volume, Supertrend, Keltner Channels, Donchian Channels and OBV;
-oscillator studies open their own pane.
+click-to-price limit orders, alerts at the clicked level, and an optional drawing toolbar
+(trend line, horizontal line, ray, box and text). Chart preferences (symbol, range, style and
+studies) persist in local storage; drawings are stored per symbol. Available studies are SMA,
+EMA, Bollinger Bands, VWAP, RSI, MACD, Stochastic, ATR, Volume, Supertrend, Keltner Channels,
+Donchian Channels and OBV; oscillator studies open their own pane.
 
-For crypto symbols the chart requests real OHLC candles from Coinbase Exchange, including extra
-history so studies such as SMA 20 and RSI 14 have enough bars on short ranges. If that request
-fails, or for stocks, metals, FX and energy, the chart falls back to the simulated close history.
-Real crypto candles do not unlock broker-routed bot entries: the bot still requires verified
-historical candles for every asset class it trades, so that automation gate stays closed. Live
-quotes and chart candles are labelled separately in the market header.
+For crypto symbols the chart requests real OHLC candles from Coinbase Exchange, with Kraken as a
+secondary feed. Every other asset class uses the same-origin `/api/history` proxy backed by Yahoo
+Finance. The Vite dev and preview servers implement that proxy for local work; the Cloudflare
+Worker in `deploy/worker.js` implements it for production. Set `VITE_HISTORY_PROXY` to point at a
+different proxy when needed. History responses are cached briefly and duplicate requests are
+coalesced; if every provider is unavailable, the chart falls back to the simulated close history.
+
+Real chart candles do not unlock broker-routed bot entries: the bot still requires verified
+historical candles in `instrument.history` for every asset class it trades, so that automation
+gate stays closed. Live quotes and chart candles are labelled separately in the market header.
 
 ## Market fit, risk and backtests
 
 The optional **Market fit** bot mode chooses from the existing strategies using a simple
 trend/range and volatility heuristic. The fit is an educational rule match, not a forecast or
-profitability ranking. It reads the chart history shown in the app; that history is currently
-simulated, even when the latest quote is live. Broker-routed automated entries therefore remain
-paused until a verified historical-candle feed is integrated. Paper trading and manual orders are
-not affected by that automation gate.
+profitability ranking. It reads the bot's internal `instrument.history`; that series is still simulated, even when the
+chart above it is showing real candles and the latest quote is live. Broker-routed automated
+entries therefore remain paused until verified historical candles feed that series too. Paper
+trading and manual orders are not affected by that automation gate.
 
 Bot position sizes use a configurable equity-risk budget at the stop distance, with size reduced
 when recent price movement implies a wider risk distance and always capped by cash and the

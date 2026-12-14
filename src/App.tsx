@@ -60,7 +60,12 @@ import {
   type PriceAlert,
 } from './alerts'
 import { fetchLiveQuotes } from './liveQuotes'
-import { fetchCryptoCandles } from './historicalBars'
+import {
+  fetchHistoricalCandles,
+  isCryptoHistorySymbol,
+  isHistorySymbol,
+  previousSessionClose,
+} from './historicalBars'
 import type { FeedHealth } from './feedHealth'
 import {
   activateMockPlan,
@@ -306,6 +311,8 @@ export default function App() {
     symbol: string
     range: ChartRangeId
     bars: OHLCV[]
+    source: string
+    timeframe: string
   } | null>(null)
   const [view, setView] = useState<ViewId>('trade')
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -323,20 +330,42 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false
-    if (!CRYPTO_SYMBOLS.includes(selected)) {
+    if (!isHistorySymbol(selected)) {
       setHistoricalBars(null)
       return
     }
+    setHistoricalBars(null)
     const controller = new AbortController()
-    void fetchCryptoCandles(selected, range, controller.signal).then((bars) => {
+    void fetchHistoricalCandles(selected, range, controller.signal).then((result) => {
       if (cancelled) return
-      setHistoricalBars(bars && bars.length > 1 ? { symbol: selected, range, bars } : null)
+      if (result && result.bars.length > 1 && !isCryptoHistorySymbol(selected)) {
+        // There is no key-less live stock/FX/metals/energy feed. Anchor the
+        // simulated tape to the real last close so the header and the chart
+        // cannot quote two different prices.
+        const instrument = engine.get(selected)
+        const last = result.bars[result.bars.length - 1]
+        const previous = result.bars[result.bars.length - 2]
+        if (instrument && last) {
+          const ratio = last.close / instrument.price
+          if (Number.isFinite(ratio) && ratio > 0) {
+            instrument.history = instrument.history.map((value) => value * ratio)
+          }
+          instrument.price = last.close
+          instrument.prevClose = previousSessionClose(result.bars) ?? previous?.close ?? last.open
+          instrument.base = last.close
+        }
+      }
+      setHistoricalBars(
+        result && result.bars.length > 1
+          ? { symbol: selected, range, ...result }
+          : null,
+      )
     })
     return () => {
       cancelled = true
       controller.abort()
     }
-  }, [selected, range])
+  }, [engine, selected, range])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2126,11 +2155,12 @@ export default function App() {
     ? chartWindowBars.map((bar) => bar.close)
     : instrument.history.slice(-rangePoints)
   const chartHistoryVerified = Boolean(chartBars?.length) || Boolean(instrument.historyVerified)
-  const chartHistoryLabel = chartBars?.length
-    ? 'Coinbase candles'
+  const chartHistoryLabel = historicalBars?.source
+    ? historicalBars.source
     : instrument.historyVerified
       ? 'Verified bar history'
       : 'Simulated chart history'
+  const chartAnchored = Boolean(historicalBars?.source) && !instrument.live
   const ticketRecommendation = useMemo(() => {
     const marketMatch = matchStrategyToMarket(instrument, bot)
     return {
@@ -2283,10 +2313,16 @@ export default function App() {
                             ? `${instrument.source} quote · updated ${clockTime(
                                 instrument.liveAt ?? now,
                               )}; chart history is ${chartHistoryVerified ? 'verified' : 'simulated'}`
-                            : 'No free key-less feed for this market — the tape is simulated'
+                            : chartAnchored
+                              ? `Simulated tape anchored to ${historicalBars?.source}; no free live quote feed for this market`
+                              : 'No free key-less feed for this market — the tape is simulated'
                         }
                       >
-                        {instrument.live ? `Live · ${instrument.source}` : 'Simulated'}
+                        {instrument.live
+                          ? `Live · ${instrument.source}`
+                          : chartAnchored
+                            ? 'Simulated tape · real close'
+                            : 'Simulated'}
                       </span>
                       <span
                         className={`market__history${chartHistoryVerified ? ' is-verified' : ''}`}
@@ -2389,7 +2425,8 @@ export default function App() {
                 <VelaPriceChart
                   data={chartData}
                   bars={chartBars}
-                  source={chartBars ? 'Coinbase candles' : undefined}
+                  source={historicalBars?.source}
+                  timeframe={historicalBars?.timeframe}
                   color={CLASS_COLOR[instrument.cls]}
                   label={range}
                   symbol={instrument.symbol}
@@ -2398,8 +2435,8 @@ export default function App() {
                   studies={chartStudies}
                   levels={chartLevels.length > 0 ? chartLevels : undefined}
                   onPickPrice={(price) => setChartPick({ price, at: Date.now() })}
-                  onCreateAlert={(price) =>
-                    createAlert(instrument.symbol, 'above', price, 'Chart level')
+                  onCreateAlert={(price, direction) =>
+                    createAlert(instrument.symbol, direction, price, 'Chart level')
                   }
                 />
 

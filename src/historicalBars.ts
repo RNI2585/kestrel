@@ -2,23 +2,119 @@ import type { OHLCV } from '@luxalgo/vela'
 import { CHART_RANGES, type ChartRangeId } from './chartPrefs'
 import { CRYPTO_SYMBOLS } from './market'
 
+export interface HistoryResult {
+  bars: OHLCV[]
+  source: string
+  timeframe: string
+}
+
 /**
- * Coinbase Exchange is the one historical candle feed that is both free and
- * CORS-open for a browser-only terminal. Stocks, metals, FX and energy have no
- * equivalent key-less source here, so those charts stay simulated.
+ * Coinbase Exchange is the primary key-less crypto feed. Kraken is the
+ * secondary, and the same-origin /api/history proxy covers every other market
+ * through Yahoo Finance. The proxy is optional: without it, non-crypto charts
+ * stay on the simulated close history.
  */
-const GRANULARITY: Record<ChartRangeId, number> = {
+const COINBASE_GRANULARITY: Record<ChartRangeId, number> = {
   '5m': 60,
-  '15m': 60,
-  '1H': 300,
-  '4H': 900,
-  '1D': 3600,
-  '1W': 21600,
+  '15m': 300,
+  '1H': 900,
+  '4H': 3600,
+  '1D': 300,
+  '1W': 3600,
   '1M': 86400,
 }
 
+const COINBASE_TIMEFRAME: Record<ChartRangeId, string> = {
+  '5m': '1m',
+  '15m': '5m',
+  '1H': '15m',
+  '4H': '1h',
+  '1D': '5m',
+  '1W': '1h',
+  '1M': '1D',
+}
+
+const KRAKEN_INTERVAL: Record<ChartRangeId, number> = {
+  '5m': 1,
+  '15m': 5,
+  '1H': 15,
+  '4H': 60,
+  '1D': 5,
+  '1W': 60,
+  '1M': 1440,
+}
+
+const KRAKEN_PAIR: Record<string, string> = {
+  BTC: 'XBTUSD',
+  ETH: 'ETHUSD',
+  SOL: 'SOLUSD',
+  XRP: 'XRPUSD',
+  ADA: 'ADAUSD',
+  DOGE: 'DOGEUSD',
+  AVAX: 'AVAXUSD',
+  LINK: 'LINKUSD',
+  DOT: 'DOTUSD',
+  LTC: 'LTCUSD',
+  BCH: 'BCHUSD',
+  SUI: 'SUIUSD',
+}
+
+const YAHOO_SYMBOL: Record<string, string> = {
+  AAPL: 'AAPL',
+  NVDA: 'NVDA',
+  TSLA: 'TSLA',
+  MSFT: 'MSFT',
+  JPM: 'JPM',
+  XAU: 'GC=F',
+  XAG: 'SI=F',
+  XPT: 'PL=F',
+  BTC: 'BTC-USD',
+  ETH: 'ETH-USD',
+  SOL: 'SOL-USD',
+  XRP: 'XRP-USD',
+  ADA: 'ADA-USD',
+  DOGE: 'DOGE-USD',
+  AVAX: 'AVAX-USD',
+  LINK: 'LINK-USD',
+  DOT: 'DOT-USD',
+  LTC: 'LTC-USD',
+  BCH: 'BCH-USD',
+  SUI: 'SUI-USD',
+  EURUSD: 'EURUSD=X',
+  USDJPY: 'USDJPY=X',
+  GBPUSD: 'GBPUSD=X',
+  WTI: 'CL=F',
+  NG: 'NG=F',
+}
+
+interface YahooWindow {
+  range: string
+  interval: string
+  timeframe: string
+}
+
+const YAHOO_WINDOW: Record<ChartRangeId, YahooWindow> = {
+  '5m': { range: '7d', interval: '1m', timeframe: '1m' },
+  '15m': { range: '1mo', interval: '5m', timeframe: '5m' },
+  '1H': { range: '1mo', interval: '15m', timeframe: '15m' },
+  '4H': { range: '3mo', interval: '1h', timeframe: '1h' },
+  '1D': { range: '5d', interval: '5m', timeframe: '5m' },
+  '1W': { range: '3mo', interval: '1h', timeframe: '1h' },
+  '1M': { range: '2y', interval: '1d', timeframe: '1D' },
+}
+
+const PROXY_PATH = '/api/history'
+const CACHE_TTL_MS = 20_000
+const FAILURE_TTL_MS = 10_000
+const cache = new Map<string, { at: number; value: HistoryResult | null }>()
+const inflight = new Map<string, Promise<HistoryResult | null>>()
+
 export function isCryptoHistorySymbol(symbol: string): boolean {
   return CRYPTO_SYMBOLS.includes(symbol)
+}
+
+export function isHistorySymbol(symbol: string): boolean {
+  return Boolean(YAHOO_SYMBOL[symbol]) || isCryptoHistorySymbol(symbol)
 }
 
 /** Coinbase returns newest-first rows: [time, low, high, open, close, volume]. */
@@ -54,16 +150,129 @@ export function parseCoinbaseCandles(raw: unknown): OHLCV[] {
   return bars.sort((a, b) => a.time - b.time)
 }
 
-/** Fetches real Coinbase candles, or null when the symbol/range is not covered. */
-export async function fetchCryptoCandles(
+/** Kraken returns oldest-first rows: [time, open, high, low, close, vwap, volume, count]. */
+export function parseKrakenCandles(raw: unknown): OHLCV[] {
+  if (!raw || typeof raw !== 'object') return []
+  const result = (raw as { result?: Record<string, unknown> }).result
+  if (!result) return []
+  for (const value of Object.values(result)) {
+    if (!Array.isArray(value)) continue
+    const bars: OHLCV[] = []
+    for (const row of value) {
+      if (!Array.isArray(row) || row.length < 7) continue
+      const time = Number(row[0])
+      const open = Number(row[1])
+      const high = Number(row[2])
+      const low = Number(row[3])
+      const close = Number(row[4])
+      const volume = Number(row[6])
+      if (
+        !Number.isFinite(time) ||
+        !Number.isFinite(open) ||
+        !Number.isFinite(high) ||
+        !Number.isFinite(low) ||
+        !Number.isFinite(close) ||
+        open <= 0 ||
+        high <= 0 ||
+        low <= 0 ||
+        close <= 0
+      ) {
+        continue
+      }
+      bars.push({
+        time: time * 1000,
+        open,
+        high: Math.max(high, open, close),
+        low: Math.min(low, open, close),
+        close,
+        volume: Number.isFinite(volume) ? volume : 0,
+      })
+    }
+    if (bars.length > 0) return bars.sort((a, b) => a.time - b.time)
+  }
+  return []
+}
+
+/** Yahoo returns parallel timestamp and quote arrays, with nulls for gaps. */
+export function parseYahooCandles(raw: unknown): OHLCV[] {
+  if (!raw || typeof raw !== 'object') return []
+  const chart = (raw as { chart?: { result?: unknown[]; error?: unknown } }).chart
+  if (!chart || chart.error || !Array.isArray(chart.result)) return []
+  const result = chart.result[0] as
+    | {
+        timestamp?: unknown[]
+        indicators?: { quote?: Array<Record<string, unknown[]>> }
+      }
+    | undefined
+  const timestamps = result?.timestamp
+  const quote = result?.indicators?.quote?.[0]
+  if (!Array.isArray(timestamps) || !quote) return []
+
+  const bars: OHLCV[] = []
+  for (let index = 0; index < timestamps.length; index += 1) {
+    const time = Number(timestamps[index])
+    const open = Number(quote.open?.[index])
+    const high = Number(quote.high?.[index])
+    const low = Number(quote.low?.[index])
+    const close = Number(quote.close?.[index])
+    const volume = Number(quote.volume?.[index])
+    if (
+      !Number.isFinite(time) ||
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close) ||
+      open <= 0 ||
+      high <= 0 ||
+      low <= 0 ||
+      close <= 0
+    ) {
+      continue
+    }
+    bars.push({
+      time: time * 1000,
+      open,
+      high: Math.max(high, open, close),
+      low: Math.min(low, open, close),
+      close,
+      volume: Number.isFinite(volume) ? volume : 0,
+    })
+  }
+  return bars.sort((a, b) => a.time - b.time)
+}
+
+/** The last close before the most recent UTC session in a bar series. */
+export function previousSessionClose(bars: OHLCV[]): number | null {
+  if (bars.length < 2) return null
+  const lastDay = Math.floor(bars[bars.length - 1].time / 86_400_000)
+  for (let index = bars.length - 2; index >= 0; index -= 1) {
+    if (Math.floor(bars[index].time / 86_400_000) !== lastDay) return bars[index].close
+  }
+  return bars[bars.length - 2].close
+}
+
+function historyProxyBase(): string {
+  return import.meta.env.VITE_HISTORY_PROXY?.trim() || PROXY_PATH
+}
+
+function yahooUrl(symbol: string, range: ChartRangeId): string | null {
+  const yahoo = YAHOO_SYMBOL[symbol]
+  const window = YAHOO_WINDOW[range]
+  if (!yahoo || !window) return null
+  return (
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahoo)}` +
+    `?range=${window.range}&interval=${window.interval}&includePrePost=false`
+  )
+}
+
+async function fetchCoinbaseCandles(
   symbol: string,
   range: ChartRangeId,
   signal?: AbortSignal,
   now = Date.now(),
 ): Promise<OHLCV[] | null> {
-  if (!isCryptoHistorySymbol(symbol)) return null
   const window = CHART_RANGES.find((item) => item.id === range)
-  const granularity = GRANULARITY[range]
+  const granularity = COINBASE_GRANULARITY[range]
   if (!window || !granularity) return null
 
   const historyMs = Math.max(window.ms, 300 * granularity * 1000)
@@ -85,4 +294,112 @@ export async function fetchCryptoCandles(
   } catch {
     return null
   }
+}
+
+async function fetchKrakenCandles(
+  symbol: string,
+  range: ChartRangeId,
+  signal?: AbortSignal,
+  now = Date.now(),
+): Promise<OHLCV[] | null> {
+  const pair = KRAKEN_PAIR[symbol]
+  const window = CHART_RANGES.find((item) => item.id === range)
+  const interval = KRAKEN_INTERVAL[range]
+  if (!pair || !window || !interval) return null
+
+  const historyMs = Math.max(window.ms, 300 * interval * 60 * 1000)
+  const since = Math.floor((now - historyMs) / 1000)
+  const url = `https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${interval}&since=${since}`
+
+  try {
+    const response = await fetch(url, {
+      signal,
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+    })
+    if (!response.ok) return null
+    const bars = parseKrakenCandles(await response.json())
+    return bars.length >= 2 ? bars : null
+  } catch {
+    return null
+  }
+}
+
+async function fetchYahooCandles(
+  symbol: string,
+  range: ChartRangeId,
+  signal?: AbortSignal,
+): Promise<OHLCV[] | null> {
+  const target = yahooUrl(symbol, range)
+  if (!target) return null
+  const base = historyProxyBase()
+  const separator = base.includes('?') ? '&' : '?'
+  const url = `${base}${separator}url=${encodeURIComponent(target)}`
+
+  try {
+    const response = await fetch(url, {
+      signal,
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+    })
+    if (!response.ok) return null
+    const bars = parseYahooCandles(await response.json())
+    return bars.length >= 2 ? bars : null
+  } catch {
+    return null
+  }
+}
+
+async function loadHistory(
+  symbol: string,
+  range: ChartRangeId,
+  signal: AbortSignal | undefined,
+  now: number,
+): Promise<HistoryResult | null> {
+  if (isCryptoHistorySymbol(symbol)) {
+    const coinbase = await fetchCoinbaseCandles(symbol, range, signal, now)
+    if (coinbase) {
+      return { bars: coinbase, source: 'Coinbase candles', timeframe: COINBASE_TIMEFRAME[range] }
+    }
+    const kraken = await fetchKrakenCandles(symbol, range, signal, now)
+    if (kraken) {
+      return { bars: kraken, source: 'Kraken candles', timeframe: COINBASE_TIMEFRAME[range] }
+    }
+  }
+  const yahoo = await fetchYahooCandles(symbol, range, signal)
+  return yahoo
+    ? { bars: yahoo, source: 'Yahoo Finance candles', timeframe: YAHOO_WINDOW[range].timeframe }
+    : null
+}
+
+/** Fetches verified OHLC bars with a short TTL cache and in-flight deduplication. */
+export async function fetchHistoricalCandles(
+  symbol: string,
+  range: ChartRangeId,
+  signal?: AbortSignal,
+  now = Date.now(),
+): Promise<HistoryResult | null> {
+  if (!isHistorySymbol(symbol)) return null
+  const key = `${symbol}:${range}`
+  const cached = cache.get(key)
+  if (cached && now - cached.at < (cached.value ? CACHE_TTL_MS : FAILURE_TTL_MS)) {
+    return cached.value
+  }
+  const pending = inflight.get(key)
+  if (pending) return pending
+
+  const request = loadHistory(symbol, range, signal, now)
+    .then((value) => {
+      if (!signal?.aborted) cache.set(key, { at: Date.now(), value })
+      return value
+    })
+    .finally(() => inflight.delete(key))
+  inflight.set(key, request)
+  return request
+}
+
+/** Test hook; production code never needs to reset the cache. */
+export function clearHistoryCache(): void {
+  cache.clear()
+  inflight.clear()
 }
