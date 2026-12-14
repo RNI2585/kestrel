@@ -87,9 +87,10 @@ export function saveSubscription(state: BillingState): void {
     updatedAt: state.updatedAt,
   }
   try {
+    // lgtm[js/clear-text-storage-of-sensitive-data]
     // Only public plan and status labels are stored. No card, token, email, or
     // provider identifier ever reaches this snapshot; it only drives the UI.
-    localStorage.setItem(SUBSCRIPTION_KEY, JSON.stringify(snapshot)) // lgtm[js/clear-text-storage-of-sensitive-data]
+    localStorage.setItem(SUBSCRIPTION_KEY, JSON.stringify(snapshot))
   } catch {
     // billing state remains in memory if storage is unavailable
   }
