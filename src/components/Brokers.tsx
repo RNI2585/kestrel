@@ -93,7 +93,9 @@ export default function Brokers({ connections, activeId, onSave, onRemove, onRou
   }
 
   const closeOne = async (conn: BrokerConnection, position: VenuePosition) => {
-    if (!window.confirm(`Close ${position.side} ${position.qty} ${position.symbol} on the venue?`)) {
+    if (
+      !window.confirm(`Close ${position.side} ${position.qty} ${position.symbol} on the venue?`)
+    ) {
       return
     }
     setVenueBusy(true)
@@ -383,8 +385,9 @@ export default function Brokers({ connections, activeId, onSave, onRemove, onRou
       </ul>
 
       <p className="broker__note">
-        Keys live in this browser’s storage and are only sent to the endpoint you configure. Use
-        trade-only keys with withdrawals disabled, and prefer a proxy in front of any exchange —
+        Keys are held in memory for this session only — never written to browser storage or a
+        backup, so re-enter them after a reload. They are sent only to the endpoint you configure.
+        Use trade-only keys with withdrawals disabled, and prefer a proxy in front of any exchange —
         brokers block direct browser calls with CORS. The paper ledger stays the default route;
         manual market orders go to the routed venue before they hit your ledger.
       </p>

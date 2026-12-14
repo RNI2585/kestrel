@@ -94,8 +94,35 @@ describe('market-aware bot safeguards', () => {
     expect(signalFor('ict', bullishHistory).dir).toBe(1)
     expect(signalFor('ict', bullishHistory).note).toMatch(/structure break/)
     expect(signalFor('ict', bearishSweepHistory).dir).toBe(-1)
-    expect(indicatorReadings('ict', bearishSweepHistory).find((item) => item.label === 'Sweep method')?.value)
-      .toBe('Close-only proxy')
+    expect(
+      indicatorReadings('ict', bearishSweepHistory).find((item) => item.label === 'Sweep method')
+        ?.value,
+    ).toBe('Close-only proxy')
+
+    const bars = (closes: number[]) =>
+      closes.map((close, index) => ({
+        time: 1_700_000_000_000 + index * 60_000,
+        open: close,
+        high: close + 0.5,
+        low: close - 0.5,
+        close,
+        volume: 1,
+      }))
+    const bullishBars = bars(bullishHistory)
+    bullishBars[bullishBars.length - 1].low = 90
+    const bearishBars = bars(bearishSweepHistory)
+    bearishBars[bearishBars.length - 1].high = 112
+
+    expect(signalFor('ict', bullishHistory, undefined, undefined, bullishBars).dir).toBe(1)
+    expect(signalFor('ict', bullishHistory, undefined, undefined, bullishBars).note).toMatch(
+      /wick sweep/,
+    )
+    expect(signalFor('ict', bearishSweepHistory, undefined, undefined, bearishBars).dir).toBe(-1)
+    expect(
+      indicatorReadings('ict', bearishSweepHistory, undefined, undefined, bearishBars).find(
+        (item) => item.label === 'Sweep method',
+      )?.value,
+    ).toBe('OHLC wicks')
   })
 
   it('records the per-market strategy on a bot intent', () => {

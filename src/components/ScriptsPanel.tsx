@@ -2,15 +2,20 @@ import { useEffect, useState } from 'react'
 import { SCRIPT_SAMPLES, describeStep, parseScript, type ScriptStep } from '../scripts'
 import { applyPlanExits, planFromChart, type ChartPlan } from '../chartPlan'
 import {
+  MIN_REAL_BARS,
   averageBacktests,
   runBacktest,
   sweepCombo,
   type BacktestAverages,
   type SweepRow,
 } from '../backtest'
-import { DEFAULT_BOT, withRisk } from '../bot'
+import { DEFAULT_BOT, withRisk, type RiskSettings } from '../bot'
+import { buildProposalReviews, reviewBlockReason, reviewSummary } from '../agents'
 import { signedPct } from '../format'
+import InstrumentPicker from './InstrumentPicker'
 import type { Instrument } from '../market'
+import type { Proposal } from '../settings'
+import type { Portfolio } from '../trade'
 
 interface Props {
   instruments: Instrument[]
@@ -19,6 +24,7 @@ interface Props {
   equity: number
   cash: number
   holdingQty: number
+  portfolio: Portfolio
   onRun: (steps: ScriptStep[]) => Promise<string[]>
   onShowLevels: (plan: ChartPlan) => void
   /** Updates the chart overlay without leaving the plan panel. */
@@ -136,28 +142,46 @@ function ScriptResult({
 
 const BACKTEST_RUNS = 24
 
-/** Replays the plan's own strategy, risk, stop and target over many synthetic tapes. */
+/** Replays the plan's own strategy, risk, stop and target over real bars when available. */
 function PlanBacktest({ plan, instrument }: { plan: ChartPlan; instrument: Instrument }) {
   const [result, setResult] = useState<BacktestAverages | null>(null)
   const [running, setRunning] = useState(false)
+  const realSeries =
+    instrument.historyVerified && instrument.history.length >= MIN_REAL_BARS
+      ? instrument.history
+      : undefined
 
   const run = () => {
     setRunning(true)
-    const cfg = withRisk({ ...DEFAULT_BOT, strategy: plan.strategy }, {
-      riskPct: plan.riskPct,
-      stopLossPct: plan.stopLossPct,
-      takeProfitPct: plan.takeProfitPct,
-    })
+    const cfg = withRisk(
+      { ...DEFAULT_BOT, strategy: plan.strategy },
+      {
+        riskPct: plan.riskPct,
+        stopLossPct: plan.stopLossPct,
+        takeProfitPct: plan.takeProfitPct,
+      },
+    )
     window.setTimeout(() => {
-      const runs = Array.from({ length: BACKTEST_RUNS }, () =>
-        runBacktest({
-          symbol: instrument.symbol,
-          vol: instrument.vol,
-          startPrice: instrument.base,
-          seed: Math.floor(Math.random() * 2 ** 30),
-          cfg,
-        }),
-      )
+      const runs = realSeries
+        ? [
+            runBacktest({
+              symbol: instrument.symbol,
+              vol: instrument.vol,
+              startPrice: instrument.base,
+              seed: 1,
+              series: realSeries,
+              cfg,
+            }),
+          ]
+        : Array.from({ length: BACKTEST_RUNS }, () =>
+            runBacktest({
+              symbol: instrument.symbol,
+              vol: instrument.vol,
+              startPrice: instrument.base,
+              seed: Math.floor(Math.random() * 2 ** 30),
+              cfg,
+            }),
+          )
       setResult(averageBacktests(runs))
       setRunning(false)
     }, 40)
@@ -170,25 +194,38 @@ function PlanBacktest({ plan, instrument }: { plan: ChartPlan; instrument: Instr
       <div className="scripts__codehead">
         <span className="scripts__label">Backtest this plan</span>
         <button className="mini-btn" onClick={run} disabled={running}>
-          {running ? 'Running…' : result ? 'Run again' : `Run ${BACKTEST_RUNS} tapes`}
+          {running
+            ? 'Running…'
+            : result
+              ? 'Run again'
+              : realSeries
+                ? `Run ${realSeries.length} real bars`
+                : `Run ${BACKTEST_RUNS} tapes`}
         </button>
       </div>
       <p className="scripts__note">
-        Replays {plan.strategyName} with this plan’s {plan.riskPct}% risk, {plan.stopLossPct}% stop and{' '}
-        {plan.takeProfitPct}% target over {BACKTEST_RUNS} synthetic tapes built from {instrument.symbol}’s
-        volatility, then averages them. The range shows how much the outcome moves between paths — a
-        wide spread means the edge is fragile.
+        Replays {plan.strategyName} with this plan’s {plan.riskPct}% risk, {plan.stopLossPct}% stop
+        and {plan.takeProfitPct}% target over{' '}
+        {realSeries
+          ? `${realSeries.length} verified ${instrument.historySource ?? 'market'} bars`
+          : `${BACKTEST_RUNS} synthetic tapes built from ${instrument.symbol}’s volatility`}
+        . The range shows how much the outcome moves between paths — a wide spread means the edge is
+        fragile.
       </p>
       {result && (
         <>
           <dl className="backtest__stats">
             <div>
               <dt>Average return</dt>
-              <dd className={result.returnPct >= 0 ? 'up' : 'down'}>{signedPct(result.returnPct)}</dd>
+              <dd className={result.returnPct >= 0 ? 'up' : 'down'}>
+                {signedPct(result.returnPct)}
+              </dd>
             </div>
             <div>
               <dt>Buy &amp; hold</dt>
-              <dd className={result.buyHoldPct >= 0 ? 'up' : 'down'}>{signedPct(result.buyHoldPct)}</dd>
+              <dd className={result.buyHoldPct >= 0 ? 'up' : 'down'}>
+                {signedPct(result.buyHoldPct)}
+              </dd>
             </div>
             <div>
               <dt>Trades / tape</dt>
@@ -213,7 +250,8 @@ function PlanBacktest({ plan, instrument }: { plan: ChartPlan; instrument: Instr
           </dl>
           <p className="scripts__note">
             {result.runs} tapes · range {signedPct(result.worstReturnPct)} to{' '}
-            {signedPct(result.bestReturnPct)} · profitable on {result.profitableRuns} of {result.runs}.
+            {signedPct(result.bestReturnPct)} · profitable on {result.profitableRuns} of{' '}
+            {result.runs}.
           </p>
         </>
       )}
@@ -235,20 +273,35 @@ const SWEEP_TOTAL = SWEEP_STOPS.length * SWEEP_TARGETS.length * SWEEP_RISKS.leng
 function PlanSweep({
   plan,
   instrument,
+  instruments,
+  equity,
+  cash,
+  portfolio,
   onApply,
+  onRun,
 }: {
   plan: ChartPlan
   instrument: Instrument
+  instruments: Instrument[]
+  equity: number
+  cash: number
+  portfolio: Portfolio
   onApply: (row: SweepRow) => void
+  onRun: (steps: ScriptStep[]) => Promise<string[]>
 }) {
   const [rows, setRows] = useState<SweepRow[] | null>(null)
   const [running, setRunning] = useState(false)
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [placing, setPlacing] = useState(false)
+  const [placeLog, setPlaceLog] = useState<string[]>([])
 
   // The whole grid is ~a few hundred milliseconds of replay, so it runs in one
   // pass behind a paint rather than across timers that hidden tabs clamp.
   const run = () => {
     setRunning(true)
     setRows(null)
+    setSelectedKey(null)
+    setPlaceLog([])
     window.setTimeout(() => {
       const collected: SweepRow[] = []
       for (const stopPct of SWEEP_STOPS) {
@@ -263,6 +316,10 @@ function PlanSweep({
                 seeds: Array.from({ length: SWEEP_SEEDS }, () =>
                   Math.floor(Math.random() * 2 ** 30),
                 ),
+                series:
+                  instrument.historyVerified && instrument.history.length >= MIN_REAL_BARS
+                    ? instrument.history
+                    : undefined,
                 stopPct,
                 takeProfitPct,
                 riskPct,
@@ -271,15 +328,66 @@ function PlanSweep({
           }
         }
       }
-      collected.sort(
-        (a, b) => (b.perRoundTrip ?? -Infinity) - (a.perRoundTrip ?? -Infinity),
-      )
+      collected.sort((a, b) => (b.perRoundTrip ?? -Infinity) - (a.perRoundTrip ?? -Infinity))
       setRows(collected)
       setRunning(false)
     }, 40)
   }
 
   const positive = rows ? rows.filter((row) => (row.perRoundTrip ?? 0) > 0).length : 0
+  const rowKey = (row: SweepRow) => `${row.stopPct}-${row.takeProfitPct}-${row.riskPct}`
+  const selectedRow = rows?.find((row) => rowKey(row) === selectedKey) ?? null
+  const prepared = (() => {
+    if (!selectedRow || plan.entry === null) return null
+    const next = applyPlanExits(
+      plan,
+      {
+        stopLossPct: selectedRow.stopPct,
+        takeProfitPct: selectedRow.takeProfitPct,
+        riskPct: selectedRow.riskPct,
+      },
+      { equity, cash },
+    )
+    const risk: RiskSettings = {
+      riskPct: selectedRow.riskPct,
+      stopLossPct: selectedRow.stopPct,
+      takeProfitPct: selectedRow.takeProfitPct,
+    }
+    const proposal: Proposal = {
+      id: `sweep-${Date.now()}-${rowKey(selectedRow)}`,
+      ts: Date.now(),
+      symbol: plan.read.symbol,
+      side: 'buy',
+      qty: next.qty,
+      price: plan.entry,
+      reason: `Sweep setup ${selectedRow.stopPct}% stop / ${selectedRow.takeProfitPct}% target`,
+      status: 'pending',
+      strategy: plan.strategy,
+      stopLoss: next.stop ?? 0,
+      takeProfit: next.target ?? 0,
+      rr: selectedRow.takeProfitPct / selectedRow.stopPct,
+    }
+    proposal.reviews = buildProposalReviews(proposal, {
+      instruments,
+      portfolio,
+      equity,
+      risk,
+    })
+    return { next, risk, proposal, blocked: reviewBlockReason(proposal.reviews) }
+  })()
+
+  const place = async () => {
+    if (!selectedRow || !prepared || prepared.blocked || prepared.proposal.qty <= 0) return
+    setPlacing(true)
+    try {
+      onApply(selectedRow)
+      setPlaceLog(await onRun(prepared.next.steps))
+    } catch (error) {
+      setPlaceLog([error instanceof Error ? error.message : 'Placement failed.'])
+    } finally {
+      setPlacing(false)
+    }
+  }
 
   return (
     <div className="chartplan__sweep">
@@ -312,13 +420,17 @@ function PlanSweep({
                 Apply best to plan
               </button>
               <span className="scripts__meta">
-                {rows[0].stopPct}% stop · {rows[0].takeProfitPct}% target · {rows[0].riskPct}% risk
-                {' '}· {rows[0].perRoundTrip === null ? '—' : `${rows[0].perRoundTrip >= 0 ? '+' : ''}${rows[0].perRoundTrip.toFixed(3)}%`} per round trip
+                {rows[0].stopPct}% stop · {rows[0].takeProfitPct}% target · {rows[0].riskPct}% risk{' '}
+                ·{' '}
+                {rows[0].perRoundTrip === null
+                  ? '—'
+                  : `${rows[0].perRoundTrip >= 0 ? '+' : ''}${rows[0].perRoundTrip.toFixed(3)}%`}{' '}
+                per round trip
               </span>
               {plan.exitsFrom === 'sweep' && <span className="scripts__meta">applied</span>}
             </div>
           )}
-          <div className="chartplan__sweeptable">
+          <div className="chartplan__sweeptable" role="region" aria-label="Sweep setups">
             <table>
               <thead>
                 <tr>
@@ -330,34 +442,150 @@ function PlanSweep({
                   <th>Win</th>
                   <th>Trades</th>
                   <th>Green runs</th>
+                  <th>Setup</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.slice(0, 6).map((row) => (
-                  <tr key={`${row.stopPct}-${row.takeProfitPct}-${row.riskPct}`}>
-                    <td>{row.stopPct}%</td>
-                    <td>{row.takeProfitPct}%</td>
-                    <td>{row.riskPct}%</td>
-                    <td className={row.returnPct >= 0 ? 'up' : 'down'}>{signedPct(row.returnPct)}</td>
-                    <td className={(row.perRoundTrip ?? 0) >= 0 ? 'up' : 'down'}>
-                      {row.perRoundTrip === null
-                        ? '—'
-                        : `${row.perRoundTrip >= 0 ? '+' : ''}${row.perRoundTrip.toFixed(3)}%`}
-                    </td>
-                    <td>{row.winRate === null ? '—' : `${row.winRate.toFixed(0)}%`}</td>
-                    <td>{row.trades.toFixed(1)}</td>
-                    <td>
-                      {row.profitableRuns}/{row.runs}
-                    </td>
-                  </tr>
-                ))}
+                {rows.map((row) => {
+                  const key = rowKey(row)
+                  const active = key === selectedKey
+                  return (
+                    <tr
+                      key={key}
+                      className={active ? 'is-selected' : ''}
+                      onClick={() => setSelectedKey(key)}
+                    >
+                      <td>{row.stopPct}%</td>
+                      <td>{row.takeProfitPct}%</td>
+                      <td>{row.riskPct}%</td>
+                      <td className={row.returnPct >= 0 ? 'up' : 'down'}>
+                        {signedPct(row.returnPct)}
+                      </td>
+                      <td className={(row.perRoundTrip ?? 0) >= 0 ? 'up' : 'down'}>
+                        {row.perRoundTrip === null
+                          ? '—'
+                          : `${row.perRoundTrip >= 0 ? '+' : ''}${row.perRoundTrip.toFixed(3)}%`}
+                      </td>
+                      <td>{row.winRate === null ? '—' : `${row.winRate.toFixed(0)}%`}</td>
+                      <td>{row.trades.toFixed(1)}</td>
+                      <td>
+                        {row.profitableRuns}/{row.runs}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setSelectedKey(key)
+                          }}
+                        >
+                          {active ? 'Selected' : 'Use setup'}
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
           <p className="scripts__note">
-            Top {Math.min(6, rows.length)} of {rows.length} combos. These are synthetic tapes, not
+            All {rows.length} combos are selectable. Pick any row to prepare that stop, target and
+            risk with the five-agent desk before placing the trade. These are synthetic tapes, not
             market history, so treat the ranking as a robustness check rather than a proven edge.
           </p>
+          {selectedRow && !prepared && (
+            <p className="scripts__note">
+              This chart plan has no long entry, so there is no trade to prepare. The sweep can
+              still be used as a risk study, or re-read the chart when it turns bullish.
+            </p>
+          )}
+          {selectedRow && prepared && (
+            <div className="chartplan__setup">
+              <div className="chartplan__setup-head">
+                <div>
+                  <span className="scripts__label">Prepared setup · {plan.read.symbol}</span>
+                  <h3>
+                    {selectedRow.stopPct}% stop · {selectedRow.takeProfitPct}% target ·{' '}
+                    {selectedRow.riskPct}% risk
+                  </h3>
+                  <p>
+                    {selectedRow.returnPct >= 0 ? '+' : ''}
+                    {selectedRow.returnPct.toFixed(2)}% average return over {selectedRow.runs} tapes
+                    · {selectedRow.profitableRuns}/{selectedRow.runs} green.
+                  </p>
+                </div>
+                <span className="chartplan__setup-count">
+                  {reviewSummary(prepared.proposal.reviews).approve} approve ·{' '}
+                  {reviewSummary(prepared.proposal.reviews).revise} revise ·{' '}
+                  {reviewSummary(prepared.proposal.reviews).reject} reject
+                </span>
+              </div>
+
+              <div className="chartplan__setup-levels">
+                <span>Entry {prepared.proposal.price.toFixed(plan.read.dp)}</span>
+                <span>Stop {(prepared.proposal.stopLoss ?? 0).toFixed(plan.read.dp)}</span>
+                <span>Target {(prepared.proposal.takeProfit ?? 0).toFixed(plan.read.dp)}</span>
+                <span>{prepared.proposal.qty} units</span>
+                <span>{prepared.risk.riskPct}% equity risk</span>
+              </div>
+
+              <div className="chartplan__setup-reviews">
+                {(prepared.proposal.reviews ?? []).map((review) => (
+                  <article
+                    key={review.agentId}
+                    className={`chartplan__review is-${review.verdict}`}
+                  >
+                    <header>
+                      <strong>{review.agentName}</strong>
+                      <span>
+                        {review.verdict} · {review.confidence}%
+                      </span>
+                    </header>
+                    <p>{review.comment}</p>
+                  </article>
+                ))}
+              </div>
+
+              {prepared.blocked ? (
+                <p className="chartplan__blocked">{prepared.blocked}</p>
+              ) : (
+                <p className="scripts__note">
+                  All five agents cleared this setup. The order uses the selected sweep levels and
+                  the desk review is repeated when the script runs.
+                </p>
+              )}
+
+              <div className="chartplan__setup-actions">
+                <button
+                  className="submit"
+                  onClick={() => void place()}
+                  disabled={placing || Boolean(prepared.blocked) || prepared.proposal.qty <= 0}
+                >
+                  {placing ? 'Placing…' : 'Place trade'}
+                </button>
+                <button className="mini-btn" onClick={() => onApply(selectedRow)}>
+                  Apply to plan
+                </button>
+                <span className="scripts__meta">
+                  {prepared.next.steps.some((step) => step.kind === 'order')
+                    ? 'Order included'
+                    : 'No order — size is zero'}
+                </span>
+              </div>
+
+              {placeLog.length > 0 && (
+                <div className="scripts__log">
+                  <span className="scripts__label">Placement log</span>
+                  <ul>
+                    {placeLog.map((line, index) => (
+                      <li key={`${index}-${line}`}>{line}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </div>
@@ -371,6 +599,7 @@ export default function ScriptsPanel({
   equity,
   cash,
   holdingQty,
+  portfolio,
   onRun,
   onShowLevels,
   onLevelsChange,
@@ -392,7 +621,10 @@ export default function ScriptsPanel({
     onLevelsChange(next)
   }
 
-  const parsed = parseScript(submitted, instruments.map((ins) => ins.symbol))
+  const parsed = parseScript(
+    submitted,
+    instruments.map((ins) => ins.symbol),
+  )
 
   const analyse = () => {
     const instrument = instruments.find((ins) => ins.symbol === selected) ?? instruments[0]
@@ -424,31 +656,25 @@ export default function ScriptsPanel({
         <>
           <div className="scripts__form">
             <div className="chartplan__bar">
-              <label className="field chartplan__pick">
+              <div className="field chartplan__pick">
                 <span>Chart to read</span>
-                <select
-                  className="text-input"
-                  value={selected}
-                  onChange={(e) => {
-                    onSelect(e.target.value)
+                <InstrumentPicker
+                  instruments={instruments}
+                  selected={selected}
+                  onSelect={(value) => {
+                    onSelect(value)
                     setPlan(null)
                   }}
-                >
-                  {instruments.map((ins) => (
-                    <option key={ins.symbol} value={ins.symbol}>
-                      {ins.symbol} — {ins.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
               <button className="submit scripts__btn" onClick={analyse}>
                 Analyse chart &amp; write script
               </button>
             </div>
             <p className="scripts__note">
               Reads the visible price history — trend averages, RSI, range position and bar
-              volatility — then sizes an entry, stop and target against {`$${Math.round(equity).toLocaleString('en-US')}`}{' '}
-              of equity.
+              volatility — then sizes an entry, stop and target against{' '}
+              {`$${Math.round(equity).toLocaleString('en-US')}`} of equity.
             </p>
           </div>
 
@@ -519,8 +745,8 @@ export default function ScriptsPanel({
 
               {plan.exitsFrom === 'sweep' && (
                 <p className="scripts__note">
-                  Stop, target and risk now come from the best sweep combo — the entry and the read
-                  are unchanged. Levels on the chart have been redrawn to match.
+                  Stop, target and risk now come from the selected sweep combo — the entry and the
+                  read are unchanged. Levels on the chart have been redrawn to match.
                 </p>
               )}
 
@@ -537,7 +763,16 @@ export default function ScriptsPanel({
                 return (
                   <>
                     <PlanBacktest plan={plan} instrument={instrument} />
-                    <PlanSweep plan={plan} instrument={instrument} onApply={applySweep} />
+                    <PlanSweep
+                      plan={plan}
+                      instrument={instrument}
+                      instruments={instruments}
+                      equity={equity}
+                      cash={cash}
+                      portfolio={portfolio}
+                      onApply={applySweep}
+                      onRun={onRun}
+                    />
                   </>
                 )
               })()}

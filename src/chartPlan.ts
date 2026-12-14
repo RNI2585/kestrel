@@ -10,6 +10,18 @@ export interface PlanLevel {
   tone: PlanTone
 }
 
+/** The live position attached to the chart's symbol. */
+export interface ChartTrade {
+  side: 'long' | 'short'
+  qty: number
+  entry: number
+  mark: number
+  pnl: number
+  pnlPct: number
+  stopLoss?: number
+  takeProfit?: number
+}
+
 export interface ChartRead {
   symbol: string
   name: string
@@ -137,10 +149,13 @@ export function planFromChart(
   })()
 
   const bias: ChartRead['bias'] =
-    trendPct > 0.08 && price > slow ? 'bullish' : trendPct < -0.08 && price < slow ? 'bearish' : 'flat'
+    trendPct > 0.08 && price > slow
+      ? 'bullish'
+      : trendPct < -0.08 && price < slow
+        ? 'bearish'
+        : 'flat'
 
-  const volatility =
-    atrPct >= 1.4 ? 'high' : atrPct >= 0.6 ? 'normal' : 'quiet'
+  const volatility = atrPct >= 1.4 ? 'high' : atrPct >= 0.6 ? 'normal' : 'quiet'
   const rsiWord = rsiValue < 35 ? 'oversold' : rsiValue > 70 ? 'overbought' : 'neutral'
 
   const notes = [
@@ -304,9 +319,7 @@ export function applyPlanExits(
   const perUnit = entry - stop
   const notionalCap = Math.min(options.cash, options.equity * 0.25)
   const qty =
-    perUnit > 0 && entry > 0
-      ? roundQty(Math.min(riskBudget / perUnit, notionalCap / entry))
-      : 0
+    perUnit > 0 && entry > 0 ? roundQty(Math.min(riskBudget / perUnit, notionalCap / entry)) : 0
 
   const steps: ScriptStep[] = []
   if (plan.steps[0]?.kind === 'close') steps.push({ kind: 'close', symbol: plan.read.symbol })
@@ -323,11 +336,11 @@ export function applyPlanExits(
     (qty > 0
       ? `The plan rests a buy for ${qty} at ${fmt(entry)}, protects it at ${fmt(stop)} (−${stopLossPct}%) and takes profit at ${fmt(target)} (+${takeProfitPct}%) on ${riskPct}% equity risk, with ${plan.strategyName} armed for the bot.`
       : `The account is too small to size this trade at ${riskPct}% risk, so the script only arms ${plan.strategyName} and the new exits for the bot.`) +
-    ` The exits and risk come from the best result of the sweep.`
+    ` The exits and risk come from the selected sweep combo.`
 
   const code = [
     `// Kestrel chart plan — ${plan.read.symbol} read from the visible chart`,
-    `// exits from the best sweep combo: ${stopLossPct}% stop · ${takeProfitPct}% target · ${riskPct}% risk`,
+    `// exits from the selected sweep combo: ${stopLossPct}% stop · ${takeProfitPct}% target · ${riskPct}% risk`,
     ...steps.map(stepCode),
   ].join('\n')
 

@@ -56,6 +56,20 @@ export function positionOf(ts: number, startTs: number, ticks: TimeTick[]): numb
   return 1
 }
 
+/**
+ * The inverse of `positionOf`: turns a 0..1 position on the stretched axis
+ * back into a wall-clock moment, so a pointer can pick the nearest sample.
+ */
+export function timeAtPosition(fraction: number, startTs: number, ticks: TimeTick[]): number {
+  if (ticks.length === 0) return startTs
+  const clamped = Math.min(1, Math.max(0, fraction))
+  const scaled = clamped * ticks.length
+  const index = Math.min(ticks.length - 1, Math.floor(scaled))
+  const lower = index === 0 ? 0 : ticks[index - 1].ms
+  const upper = ticks[index].ms
+  return startTs + lower + (scaled - index) * (upper - lower)
+}
+
 /** Reads a saved equity curve, accepting the bare numbers older saves held. */
 export function parseEquity(raw: unknown): EquityPoint[] {
   if (!Array.isArray(raw)) return []
@@ -70,7 +84,11 @@ export function parseEquity(raw: unknown): EquityPoint[] {
     }
     if (entry && typeof entry === 'object') {
       const source = entry as Partial<EquityPoint>
-      if (typeof source.t === 'number' && typeof source.v === 'number' && Number.isFinite(source.v)) {
+      if (
+        typeof source.t === 'number' &&
+        typeof source.v === 'number' &&
+        Number.isFinite(source.v)
+      ) {
         points.push({ t: source.t, v: source.v })
       }
     }

@@ -10,6 +10,8 @@ interface Props {
   instruments: number
   /** The routed venue's name, or null while the paper ledger is routed. */
   brokerLabel: string | null
+  /** Background verified-history hydration while the bot starts. */
+  history?: { running: boolean; verified: number; total: number }
 }
 
 interface SliderProps {
@@ -42,7 +44,14 @@ export function Slider({ label, value, min, max, step, display, onChange }: Slid
   )
 }
 
-export default function BotPanel({ bot, onChange, stats, instruments, brokerLabel }: Props) {
+export default function BotPanel({
+  bot,
+  onChange,
+  stats,
+  instruments,
+  brokerLabel,
+  history,
+}: Props) {
   const [showAll, setShowAll] = useState(false)
   const strategy = STRATEGIES.find((s) => s.id === bot.strategy)
 
@@ -96,9 +105,16 @@ export default function BotPanel({ bot, onChange, stats, instruments, brokerLabe
       </label>
       <p className="hint">
         {bot.strategyMode === 'market-fit'
-          ? `Per-market matching is heuristic and paper-only with today’s simulated chart history. Position size is capped by the risk budget (default ${DEFAULT_RISK[bot.strategy].riskPct}%) and uses the wider of the configured stop and three recent average moves; the actual stop remains unchanged. Broker-routed bot entries stay blocked until verified historical bars are available.`
+          ? `Per-market matching is heuristic. Position size is capped by the risk budget (default ${DEFAULT_RISK[bot.strategy].riskPct}%) and uses the wider of the configured stop and three recent average moves; the actual stop remains unchanged.`
           : 'Market matching can be enabled to choose among strategies separately for each instrument.'}
       </p>
+      {history && (
+        <p className="hint" aria-live="polite">
+          {history.running
+            ? `Loading verified history ${history.verified}/${history.total} markets. Scans use each market as it verifies.`
+            : `Verified history ${history.verified}/${history.total} markets from the market-data feeds.`}
+        </p>
+      )}
 
       <Slider
         label="Max invested"
@@ -123,7 +139,7 @@ export default function BotPanel({ bot, onChange, stats, instruments, brokerLabe
       </label>
       <p className="hint">
         {brokerLabel
-          ? `With ${brokerLabel} routed, bot entries require both a fresh quote and verified historical bars. Current charts use simulated history, so automated broker entries are paused; manual orders remain available with a fresh quote.`
+          ? `With ${brokerLabel} routed, bot entries require both a fresh quote and verified historical bars. Markets without a live quote remain blocked; manual orders stay available when the quote is fresh.`
           : 'Link a broker in Broker connections and route it there to send the bot’s orders to a real venue.'}
       </p>
 
@@ -160,12 +176,11 @@ export default function BotPanel({ bot, onChange, stats, instruments, brokerLabe
 
       {showAll && (
         <p className="hint">
-          Stops and targets are checked on every scan, before the strategy signal. Each trade is
-          stamped with the stop and take profit of the setting that opened it — when the bot fires
-          on auto, or when you approve a proposal — and keeps those levels until it closes, so
-          changing the armed strategy never moves an open trade. A symbol rests for eight scans
-          after it trades so the bot cannot churn one position, or three scans under scalping so it
-          can work a burst.
+          Stops and targets are checked on every scan, before the strategy signal. The five-agent
+          desk proposes the stop and take profit when the bot prepares a trade; auto execution and
+          approved proposals lock those levels onto the position, so changing the armed strategy
+          never moves an open trade. A symbol rests for eight scans after it trades so the bot
+          cannot churn one position, or three scans under scalping so it can work a burst.
         </p>
       )}
       <button className="link-btn link-btn--block" onClick={() => setShowAll((v) => !v)}>

@@ -60,6 +60,6 @@ describe('support and ICT strategy indicators', () => {
 
     expect(screen.getByText('Sweep method')).toBeTruthy()
     expect(screen.getByText('Close-only proxy')).toBeTruthy()
-    expect(screen.getByText(/fair value gaps, wick sweeps and order blocks need OHLC candles/i)).toBeTruthy()
+    expect(screen.getByText(/verified OHLC wick sweeps/i)).toBeTruthy()
   }, 30_000)
 })

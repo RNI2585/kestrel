@@ -4,6 +4,15 @@ artifacts/
 .vercel/
 *.log
 
+# local secrets
+.env
+.env.local
+.env.*.local
+
+# Supabase CLI local state
+supabase/.temp/
+supabase/.branches/
+
 # Android build output and signing material
 android/local.properties
 android/.gradle/
@@ -15,3 +24,11 @@ android/app/build/
 .secrets/
 .reveal/
 .probe/
+
+# build artifacts; CI publishes the rolling debug APK as a release asset
+releases/*.apk
+
+# Python sidecar
+services/pynecore/.venv/
+__pycache__/
+*.py[cod]

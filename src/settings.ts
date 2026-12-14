@@ -1,5 +1,6 @@
 import type { StrategyId } from './bot'
 import type { IndicatorReading } from './trade'
+import type { ProposalReview } from './agents'
 import { clampLimits, DEFAULT_RISK_LIMITS, type RiskLimits } from './risk'
 
 /** The local profile the login screen creates. Nothing leaves the browser. */
@@ -61,8 +62,7 @@ export function loadSettings(): Settings {
         ? Math.min(2, Math.max(0.1, source.maxDriftPct))
         : DEFAULT_SETTINGS.maxDriftPct,
     limits: clampLimits(source.limits),
-    streamUrl:
-      typeof source.streamUrl === 'string' ? source.streamUrl.trim().slice(0, 400) : '',
+    streamUrl: typeof source.streamUrl === 'string' ? source.streamUrl.trim().slice(0, 400) : '',
   }
 }
 
@@ -119,4 +119,11 @@ export interface Proposal {
   /** The strategy and its indicator readings when the signal fired. */
   strategy?: StrategyId
   indicators?: IndicatorReading[]
+  /** Agent-derived stop and target, stored with the proposal for review. */
+  stopLoss?: number
+  takeProfit?: number
+  /** Reward-to-risk ratio implied by the stop and target. */
+  rr?: number
+  /** The five independent desk opinions collected before approval. */
+  reviews?: ProposalReview[]
 }

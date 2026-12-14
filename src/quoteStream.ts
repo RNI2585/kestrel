@@ -1,4 +1,4 @@
-import type { QuoteUpdate } from './market'
+import { deskSymbol, type QuoteUpdate } from './market'
 import { httpUrlError } from './urlPolicy'
 
 /**
@@ -123,7 +123,11 @@ export function startCoinbaseStream(symbols: string[], handlers: StreamHandlers)
 
   const connect = () => {
     if (stopped) return
-    onStatus({ state: 'connecting', detail: `Opening Coinbase ticker for ${products.length} pairs`, at: Date.now() })
+    onStatus({
+      state: 'connecting',
+      detail: `Opening Coinbase ticker for ${products.length} pairs`,
+      at: Date.now(),
+    })
     let next: WebSocket
     try {
       next = new WebSocket(url)
@@ -147,14 +151,18 @@ export function startCoinbaseStream(symbols: string[], handlers: StreamHandlers)
       } catch {
         // the close handler will deal with a socket that cannot take a send
       }
-      onStatus({ state: 'live', detail: `Streaming ${products.length} crypto pairs from Coinbase`, at: Date.now() })
+      onStatus({
+        state: 'live',
+        detail: `Streaming ${products.length} crypto pairs from Coinbase`,
+        at: Date.now(),
+      })
     }
 
     next.onmessage = (event: MessageEvent) => {
       const ticker = coinbaseTicker(typeof event.data === 'string' ? event.data : '')
       if (!ticker) return
       onQuotes({
-        [ticker.symbol]: {
+        [deskSymbol('Coinbase', ticker.symbol)]: {
           price: ticker.price,
           prevClose: ticker.prevClose,
           source: 'Coinbase stream',

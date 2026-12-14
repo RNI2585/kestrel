@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { FEE, START_CASH, applyOrder, limitReached, startingPortfolio } from '../trade'
-import { exitHit, exitsFrom } from '../exits'
+import { FEE, START_CASH, adjustCash, applyOrder, limitReached, startingPortfolio } from '../trade'
+import { exitHit, exitsFrom, trailExit } from '../exits'
 import type { WorkingOrder } from '../trade'
 
 const order = (over: Partial<WorkingOrder> = {}): WorkingOrder => ({
@@ -34,10 +34,7 @@ describe('applyOrder', () => {
     if (!sold.ok) return
     expect(sold.pnl).toBeCloseTo(100 - 1100 * FEE, 8)
     expect(sold.portfolio.holdings.BTC).toBeUndefined()
-    expect(sold.portfolio.cash).toBeCloseTo(
-      START_CASH - 1000 - 1000 * FEE + 1100 - 1100 * FEE,
-      8,
-    )
+    expect(sold.portfolio.cash).toBeCloseTo(START_CASH - 1000 - 1000 * FEE + 1100 - 1100 * FEE, 8)
   })
 
   it('weights the average cost when adding to a position', () => {
@@ -91,5 +88,50 @@ describe('attached exits', () => {
     expect(exitHit(exit, 106)).toBe('target')
     expect(exitHit(exit, 101)).toBeNull()
     expect(exitHit(undefined, 50)).toBeNull()
+  })
+
+  it('attaches a trailing stop when the strategy asks for one', () => {
+    expect(exitsFrom(100, { ...risk, trailPct: 1.5 }, 2)).toEqual({
+      stopLoss: 97.5,
+      takeProfit: 106,
+      entry: 100,
+      trailPct: 1.5,
+    })
+  })
+
+  it('ratchets the stop only after profit and never loosens it', () => {
+    const exit = exitsFrom(100, { ...risk, trailPct: 2 }, 2)
+    expect(trailExit(exit, 100, 2)).toBeNull()
+    expect(trailExit(exit, 99, 2)).toBeNull()
+    expect(trailExit(exit, 101, 2)).toEqual({ ...exit, stopLoss: 98.98 })
+    expect(trailExit({ ...exit, stopLoss: 99 }, 101, 2)).toBeNull()
+  })
+
+  it('leaves a fixed stop alone', () => {
+    expect(trailExit(exitsFrom(100, risk, 2), 120, 2)).toBeNull()
+  })
+})
+
+describe('adjustCash', () => {
+  it('adds a deposit to cash and the deposited baseline together', () => {
+    const result = adjustCash(startingPortfolio(), 2500)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.portfolio.cash).toBe(START_CASH + 2500)
+    expect(result.portfolio.deposited).toBe(START_CASH + 2500)
+  })
+
+  it('returns deposited capital without touching profits', () => {
+    const result = adjustCash(startingPortfolio(), -4000)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.portfolio.cash).toBe(START_CASH - 4000)
+    expect(result.portfolio.deposited).toBe(START_CASH - 4000)
+  })
+
+  it('rejects zero, overdrawing cash and withdrawing more than was deposited', () => {
+    expect(adjustCash(startingPortfolio(), 0).ok).toBe(false)
+    expect(adjustCash(startingPortfolio(), -START_CASH - 1).ok).toBe(false)
+    expect(adjustCash({ ...startingPortfolio(), deposited: 1000 }, -2000).ok).toBe(false)
   })
 })

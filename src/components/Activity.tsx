@@ -1,12 +1,20 @@
 import { clockTime, price, units } from '../format'
 import type { Fill } from '../trade'
 
-export default function Activity({ fills, onSelect }: { fills: Fill[]; onSelect: (symbol: string) => void }) {
+export default function Activity({
+  fills,
+  onSelect,
+}: {
+  fills: Fill[]
+  onSelect: (symbol: string) => void
+}) {
   return (
     <section className="panel">
       <header className="panel__head">
         <h2>Activity</h2>
-        <span className="panel__meta">{fills.length ? `${fills.length} fills` : 'No fills yet'}</span>
+        <span className="panel__meta">
+          {fills.length ? `${fills.length} fills` : 'No fills yet'}
+        </span>
       </header>
 
       {fills.length === 0 ? (

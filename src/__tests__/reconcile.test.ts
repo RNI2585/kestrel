@@ -79,10 +79,10 @@ describe('reconciliation', () => {
     const statuses = rows.map((row) => row.status).sort()
     expect(statuses).toEqual(['matched', 'missing-at-venue'])
 
-    const reversed = reconcile([local({ id: 'x1' })], [
-      venue({ id: 'x1' }),
-      venue({ id: 'x2', qty: 3, ts: 1_100_000 }),
-    ])
+    const reversed = reconcile(
+      [local({ id: 'x1' })],
+      [venue({ id: 'x1' }), venue({ id: 'x2', qty: 3, ts: 1_100_000 })],
+    )
     expect(reversed.map((row) => row.status)).toContain('missing-locally')
   })
 

@@ -9,6 +9,7 @@ import {
 import {
   START_CASH,
   startingPortfolio,
+  type CashFlow,
   type Fill,
   type Holding,
   type Portfolio,
@@ -16,7 +17,7 @@ import {
 } from './trade'
 import { parseEquity, type EquityPoint } from './timeline'
 import { AUDIT_LIMIT, type AuditEvent, type AuditKind } from './audit'
-import type { ExitBook } from './exits'
+import type { ExitBook, PositionExit } from './exits'
 import type { FillMatch } from './match'
 import {
   DEFAULT_BOT,
@@ -58,11 +59,19 @@ export interface StoredState {
   audit: AuditEvent[]
   /** The equity the current trading day opened at, for the daily loss limit. */
   governor: DayAnchor
+  /** Deposits and withdrawals, so the equity chart can tell capital from P&L. */
+  flows: CashFlow[]
 }
 
 export type BackupState = Omit<StoredState, 'brokers'> & {
   brokers: Array<Omit<BrokerConnection, 'key' | 'secret'>>
 }
+
+/**
+ * Bump when the saved shape changes. Saves without a version are version 1;
+ * a save from a newer build is refused rather than half-read.
+ */
+export const SCHEMA_VERSION = 2
 
 export const DESK_STORAGE_KEY = 'kestrel.terminal.v1'
 /** A rolling snapshot, kept so a corrupt or half-written save cannot lose the desk. */
@@ -86,6 +95,7 @@ function emptyState(): StoredState {
     exits: {},
     audit: [],
     governor: newDayAnchor(START_CASH, Date.now()),
+    flows: [],
   }
 }
 
@@ -101,14 +111,16 @@ function boundedNumber(value: unknown, fallback: number, min: number, max: numbe
 
 function parseIndicators(raw: unknown): Fill['indicators'] {
   if (!Array.isArray(raw)) return undefined
-  const readings = raw.slice(0, 32).filter(
-    (item): item is { label: string; value: string } =>
-      isRecord(item) &&
-      typeof item.label === 'string' &&
-      item.label.length <= 100 &&
-      typeof item.value === 'string' &&
-      item.value.length <= 200,
-  )
+  const readings = raw
+    .slice(0, 32)
+    .filter(
+      (item): item is { label: string; value: string } =>
+        isRecord(item) &&
+        typeof item.label === 'string' &&
+        item.label.length <= 100 &&
+        typeof item.value === 'string' &&
+        item.value.length <= 200,
+    )
   return readings
 }
 
@@ -183,35 +195,40 @@ function parseFill(raw: unknown): Fill | null {
 
 function parseFills(raw: unknown, limit: number): Fill[] {
   if (!Array.isArray(raw)) return []
-  return raw.slice(0, limit).map(parseFill).filter((fill): fill is Fill => fill !== null)
+  return raw
+    .slice(0, limit)
+    .map(parseFill)
+    .filter((fill): fill is Fill => fill !== null)
 }
 
 function parseOrders(raw: unknown): WorkingOrder[] {
   if (!Array.isArray(raw)) return []
-  return raw.slice(0, 40).filter(
-    (item): item is WorkingOrder =>
-      isRecord(item) &&
-      typeof item.id === 'string' &&
-      item.id.length > 0 &&
-      item.id.length <= 200 &&
-      typeof item.ts === 'number' &&
-      Number.isFinite(item.ts) &&
-      typeof item.symbol === 'string' &&
-      item.symbol.length > 0 &&
-      item.symbol.length <= 32 &&
-      (item.side === 'buy' || item.side === 'sell') &&
-      typeof item.qty === 'number' &&
-      Number.isFinite(item.qty) &&
-      item.qty > 0 &&
-      typeof item.limit === 'number' &&
-      Number.isFinite(item.limit) &&
-      item.limit > 0 &&
-      (item.status === 'working' || item.status === 'filled' || item.status === 'cancelled') &&
-      typeof item.broker === 'string' &&
-      item.broker.length <= 100 &&
-      typeof item.note === 'string' &&
-      item.note.length <= 2000,
-  )
+  return raw
+    .slice(0, 40)
+    .filter(
+      (item): item is WorkingOrder =>
+        isRecord(item) &&
+        typeof item.id === 'string' &&
+        item.id.length > 0 &&
+        item.id.length <= 200 &&
+        typeof item.ts === 'number' &&
+        Number.isFinite(item.ts) &&
+        typeof item.symbol === 'string' &&
+        item.symbol.length > 0 &&
+        item.symbol.length <= 32 &&
+        (item.side === 'buy' || item.side === 'sell') &&
+        typeof item.qty === 'number' &&
+        Number.isFinite(item.qty) &&
+        item.qty > 0 &&
+        typeof item.limit === 'number' &&
+        Number.isFinite(item.limit) &&
+        item.limit > 0 &&
+        (item.status === 'working' || item.status === 'filled' || item.status === 'cancelled') &&
+        typeof item.broker === 'string' &&
+        item.broker.length <= 100 &&
+        typeof item.note === 'string' &&
+        item.note.length <= 2000,
+    )
 }
 
 /**
@@ -236,14 +253,10 @@ export function loadBot(raw: unknown): BotConfig {
       const hasSavedRisk = typeof saved.riskPct === 'number' && Number.isFinite(saved.riskPct)
       const previousSizingPct = boundedNumber(saved.riskPct, defaults.riskPct, 1, 10)
       riskPrefs[s.id] = {
-        riskPct: migratedRisk && hasSavedRisk
-          ? boundedNumber(
-              (previousSizingPct * stopLossPct) / 100,
-              defaults.riskPct,
-              0.01,
-              3,
-            )
-          : boundedNumber(saved.riskPct, defaults.riskPct, 0.01, 3),
+        riskPct:
+          migratedRisk && hasSavedRisk
+            ? boundedNumber((previousSizingPct * stopLossPct) / 100, defaults.riskPct, 0.01, 3)
+            : boundedNumber(saved.riskPct, defaults.riskPct, 0.01, 3),
         stopLossPct,
         takeProfitPct: boundedNumber(saved.takeProfitPct, defaults.takeProfitPct, 2, 25),
       }
@@ -255,29 +268,20 @@ export function loadBot(raw: unknown): BotConfig {
       stored.stopLossPct !== undefined ||
       stored.takeProfitPct !== undefined)
   ) {
-    const stopLossPct = boundedNumber(
-      stored.stopLossPct,
-      DEFAULT_RISK[strategy].stopLossPct,
-      1,
-      10,
-    )
-    const previousSizingPct = boundedNumber(
-      stored.riskPct,
-      DEFAULT_RISK[strategy].riskPct,
-      1,
-      10,
-    )
+    const stopLossPct = boundedNumber(stored.stopLossPct, DEFAULT_RISK[strategy].stopLossPct, 1, 10)
+    const previousSizingPct = boundedNumber(stored.riskPct, DEFAULT_RISK[strategy].riskPct, 1, 10)
     const hasSavedRisk = typeof stored.riskPct === 'number' && Number.isFinite(stored.riskPct)
     riskPrefs[strategy] = {
       ...DEFAULT_RISK[strategy],
-      riskPct: migratedRisk && hasSavedRisk
-        ? boundedNumber(
-            (previousSizingPct * stopLossPct) / 100,
-            DEFAULT_RISK[strategy].riskPct,
-            0.01,
-            3,
-          )
-        : boundedNumber(stored.riskPct, DEFAULT_RISK[strategy].riskPct, 0.01, 3),
+      riskPct:
+        migratedRisk && hasSavedRisk
+          ? boundedNumber(
+              (previousSizingPct * stopLossPct) / 100,
+              DEFAULT_RISK[strategy].riskPct,
+              0.01,
+              3,
+            )
+          : boundedNumber(stored.riskPct, DEFAULT_RISK[strategy].riskPct, 0.01, 3),
       stopLossPct,
       takeProfitPct: boundedNumber(
         stored.takeProfitPct,
@@ -318,6 +322,29 @@ export function loadBot(raw: unknown): BotConfig {
   }
 }
 
+function parseFlows(raw: unknown): CashFlow[] {
+  if (!Array.isArray(raw)) return []
+  const flows: CashFlow[] = []
+  for (const entry of raw) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.id !== 'string' ||
+      entry.id.length === 0 ||
+      entry.id.length > 200 ||
+      typeof entry.ts !== 'number' ||
+      !Number.isFinite(entry.ts) ||
+      typeof entry.amount !== 'number' ||
+      !Number.isFinite(entry.amount) ||
+      entry.amount === 0 ||
+      Math.abs(entry.amount) > 1e12
+    ) {
+      continue
+    }
+    flows.push({ id: entry.id, ts: entry.ts, amount: entry.amount })
+  }
+  return flows.slice(-500)
+}
+
 /**
  * Reads a saved terminal, used both for this browser's storage and for a
  * backup file. Returns null when the text is not a usable save.
@@ -325,7 +352,16 @@ export function loadBot(raw: unknown): BotConfig {
 export function parseState(raw: string | null): StoredState | null {
   if (!raw || raw.length > MAX_SAVE_CHARS) return null
   try {
-    const parsed = JSON.parse(raw) as Partial<StoredState>
+    const parsed = JSON.parse(raw) as Partial<StoredState> & { version?: unknown }
+    if (
+      parsed.version !== undefined &&
+      (typeof parsed.version !== 'number' ||
+        !Number.isInteger(parsed.version) ||
+        parsed.version < 1 ||
+        parsed.version > SCHEMA_VERSION)
+    ) {
+      return null
+    }
     const portfolio = parsed.portfolio
     if (
       !portfolio ||
@@ -449,9 +485,25 @@ export function parseState(raw: string | null): StoredState | null {
           Number.isFinite(level.stopLoss) &&
           Number.isFinite(level.takeProfit) &&
           level.stopLoss > 0 &&
-          level.takeProfit > level.stopLoss
+          level.takeProfit > 0
         ) {
-          exits[symbol] = { stopLoss: level.stopLoss, takeProfit: level.takeProfit }
+          // A trailing stop may ratchet above the target, so stop < target is
+          // not an invariant worth dropping the exit over; exitHit checks the
+          // stop first, which keeps the position protected either way.
+          const exit: PositionExit = { stopLoss: level.stopLoss, takeProfit: level.takeProfit }
+          if (
+            typeof level.entry === 'number' &&
+            Number.isFinite(level.entry) &&
+            level.entry > 0 &&
+            typeof level.trailPct === 'number' &&
+            Number.isFinite(level.trailPct) &&
+            level.trailPct > 0 &&
+            level.trailPct <= 50
+          ) {
+            exit.entry = level.entry
+            exit.trailPct = level.trailPct
+          }
+          exits[symbol] = exit
         }
       }
     }
@@ -467,22 +519,25 @@ export function parseState(raw: string | null): StoredState | null {
       'order',
       'halt',
       'resume',
+      'alert',
     ]
     const audit = Array.isArray(parsed.audit)
-      ? parsed.audit.slice(0, AUDIT_LIMIT).filter(
-          (event): event is AuditEvent =>
-            isRecord(event) &&
-            typeof event.id === 'string' &&
-            event.id.length <= 200 &&
-            typeof event.ts === 'number' &&
-            Number.isFinite(event.ts) &&
-            typeof event.kind === 'string' &&
-            auditKinds.includes(event.kind as AuditKind) &&
-            typeof event.detail === 'string' &&
-            event.detail.length <= 2000 &&
-            (event.subject === undefined ||
-              (typeof event.subject === 'string' && event.subject.length <= 100)),
-        )
+      ? parsed.audit
+          .slice(0, AUDIT_LIMIT)
+          .filter(
+            (event): event is AuditEvent =>
+              isRecord(event) &&
+              typeof event.id === 'string' &&
+              event.id.length <= 200 &&
+              typeof event.ts === 'number' &&
+              Number.isFinite(event.ts) &&
+              typeof event.kind === 'string' &&
+              auditKinds.includes(event.kind as AuditKind) &&
+              typeof event.detail === 'string' &&
+              event.detail.length <= 2000 &&
+              (event.subject === undefined ||
+                (typeof event.subject === 'string' && event.subject.length <= 100)),
+          )
       : []
     const storedGovernor = parsed.governor
     const bookValue = Object.values(safePortfolio.holdings).reduce(
@@ -513,6 +568,7 @@ export function parseState(raw: string | null): StoredState | null {
       exits,
       audit,
       governor,
+      flows: parseFlows(parsed.flows),
     }
   } catch {
     return null
@@ -522,9 +578,7 @@ export function parseState(raw: string | null): StoredState | null {
 export function loadState(): StoredState {
   try {
     expectedPrimary = localStorage.getItem(DESK_STORAGE_KEY)
-    const primary = parseState(
-      expectedPrimary ?? localStorage.getItem(LEGACY_STORAGE_KEY),
-    )
+    const primary = parseState(expectedPrimary ?? localStorage.getItem(LEGACY_STORAGE_KEY))
     if (primary) return primary
     const backup = parseState(localStorage.getItem(STORAGE_BACKUP_KEY))
     if (backup) return backup
@@ -535,9 +589,7 @@ export function loadState(): StoredState {
   return emptyState()
 }
 
-function brokerWithoutSecrets(
-  broker: BrokerConnection,
-): Omit<BrokerConnection, 'key' | 'secret'> {
+function brokerWithoutSecrets(broker: BrokerConnection): Omit<BrokerConnection, 'key' | 'secret'> {
   return {
     id: broker.id,
     kind: broker.kind,
@@ -547,9 +599,7 @@ function brokerWithoutSecrets(
     ...(broker.orderPath !== undefined ? { orderPath: broker.orderPath } : {}),
     status: broker.kind === 'paper' ? broker.status : 'error',
     message:
-      broker.kind === 'paper'
-        ? broker.message
-        : 'Keys are not part of a backup — re-enter them',
+      broker.kind === 'paper' ? broker.message : 'Keys are not part of a backup — re-enter them',
     ...(broker.checkedAt !== undefined ? { checkedAt: broker.checkedAt } : {}),
   }
 }
@@ -569,12 +619,14 @@ export function withoutSecrets(state: StoredState): BackupState {
     exits: state.exits,
     audit: state.audit,
     governor: state.governor,
+    flows: state.flows,
   }
 }
 
 /** What actually goes to storage: trimmed, newest-first, no secrets. */
 function serialise(state: StoredState): string {
   return JSON.stringify({
+    version: SCHEMA_VERSION,
     portfolio: state.portfolio,
     fills: state.fills.slice(0, 80),
     history: state.history.slice(0, 1200),
@@ -587,6 +639,7 @@ function serialise(state: StoredState): string {
     exits: state.exits,
     audit: state.audit.slice(0, 200),
     governor: state.governor,
+    flows: state.flows.slice(-500),
   })
 }
 

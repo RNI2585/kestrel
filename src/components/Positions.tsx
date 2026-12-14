@@ -16,7 +16,9 @@ export default function Positions({ rows, onSelect }: Props) {
       </header>
 
       {rows.length === 0 ? (
-        <p className="empty">Buy something from the order ticket, or let the bot open its first trade.</p>
+        <p className="empty">
+          Buy something from the order ticket, or let the bot open its first trade.
+        </p>
       ) : (
         <ul className="positions">
           {rows.map(({ instrument, holding, value }) => {

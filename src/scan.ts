@@ -1,12 +1,12 @@
 import {
   STRATEGIES,
   marketCondition,
-  matchStrategyToMarket,
+  matchStrategyFromSignals,
   signalFor,
   tradesClass,
-  tunedParams,
   type BotConfig,
   type MarketRegime,
+  type Signal,
   type StrategyMatch,
   type StrategyId,
 } from './bot'
@@ -45,7 +45,6 @@ export function scanMarkets(
   bot: BotConfig,
   filter: AssetClass | 'All',
 ): ScanRow[] {
-  const tuning = tunedParams(bot)
   const rows: ScanRow[] = []
 
   for (const instrument of instruments) {
@@ -53,26 +52,24 @@ export function scanMarkets(
     const pip = pipSize(instrument.price, instrument.cls)
     // The pip model only reads FX and crypto, so it stays out of the vote on
     // markets it cannot trade rather than counting as a flat opinion.
-    const votes: Vote[] = STRATEGIES.filter((s) => tradesClass(s.id, instrument.cls)).map(
-      (s) => {
-        const signalForStrategy = signalFor(s.id, instrument.history, bot.params[s.id], pip)
-        return {
-          strategy: s.id,
-          name: s.name,
-          dir: signalForStrategy.dir,
-          // The armed strategy's note already reflects the bot's live tuning.
-          note:
-            s.id === bot.strategy
-              ? signalFor(s.id, instrument.history, tuning, pip).note
-              : signalForStrategy.note,
-        }
-      },
-    )
+    const signals: Partial<Record<StrategyId, Pick<Signal, 'dir' | 'note'>>> = {}
+    const votes: Vote[] = STRATEGIES.filter((s) => tradesClass(s.id, instrument.cls)).map((s) => {
+      const signal = signalFor(
+        s.id,
+        instrument.history,
+        bot.params[s.id],
+        pip,
+        instrument.historyBars,
+      )
+      signals[s.id] = signal
+      return { strategy: s.id, name: s.name, dir: signal.dir, note: signal.note }
+    })
     const condition = marketCondition(instrument.history)
-    const recommendation = matchStrategyToMarket(instrument, bot)
+    const recommendation = matchStrategyFromSignals(instrument, condition, signals)
     const bulls = votes.filter((v) => v.dir > 0).length
     const bears = votes.filter((v) => v.dir < 0).length
-    const score = Math.round(50 + ((bulls - bears) / votes.length) * 50)
+    const totalVotes = Math.max(1, votes.length)
+    const score = Math.round(50 + ((bulls - bears) / totalVotes) * 50)
     rows.push({
       instrument,
       change: changePct(instrument),

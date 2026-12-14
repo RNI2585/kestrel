@@ -99,7 +99,13 @@ export function matchFill(
   const pip = pipSize(instrument.price, instrument.cls)
 
   const candidates = STRATEGIES.filter((s) => tradesClass(s.id, instrument.cls)).map((entry) => {
-    const signal = signalFor(entry.id, instrument.history, bot.params[entry.id], pip)
+    const signal = signalFor(
+      entry.id,
+      instrument.history,
+      bot.params[entry.id],
+      pip,
+      instrument.historyBars,
+    )
     const record = records[entry.id]
     const winRate = record && record.trades > 0 ? (record.wins / record.trades) * 100 : null
 

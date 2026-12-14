@@ -80,7 +80,9 @@ export default function Reconciliation({ fills }: { fills: Fill[] }) {
           rows={5}
           spellCheck={false}
           value={text}
-          placeholder={'[{"id":"…","ts":1712345678901,"symbol":"BTC","side":"buy","qty":0.1,"price":64000,"fee":1.28}]'}
+          placeholder={
+            '[{"id":"…","ts":1712345678901,"symbol":"BTC","side":"buy","qty":0.1,"price":64000,"fee":1.28}]'
+          }
           onChange={(event) => {
             setText(event.target.value)
             setRows(null)
@@ -102,12 +104,17 @@ export default function Reconciliation({ fills }: { fills: Fill[] }) {
           <p className="recon__summary">
             {rows.length} line{rows.length === 1 ? '' : 's'} ·{' '}
             <span className={mismatches > 0 ? 'down' : 'up'}>
-              {mismatches === 0 ? 'everything agrees' : `${mismatches} disagreement${mismatches === 1 ? '' : 's'}`}
+              {mismatches === 0
+                ? 'everything agrees'
+                : `${mismatches} disagreement${mismatches === 1 ? '' : 's'}`}
             </span>
           </p>
           <ul className="recon">
             {rows.slice(0, 40).map((row, index) => (
-              <li key={`${row.status}-${row.symbol}-${index}`} className={`recon__row is-${row.status}`}>
+              <li
+                key={`${row.status}-${row.symbol}-${index}`}
+                className={`recon__row is-${row.status}`}
+              >
                 <span className="recon__status">{LABEL[row.status]}</span>
                 <span className="recon__symbol">
                   {row.symbol} {row.side}

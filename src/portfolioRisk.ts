@@ -24,7 +24,11 @@ export interface Exposure {
 
 /** Correlated groups: a name in one of these moves with the rest of it. */
 export const CLUSTERS: { id: string; name: string; symbols: string[] }[] = [
-  { id: 'us-equities', name: 'US equities', symbols: ['AAPL', 'NVDA', 'TSLA', 'MSFT', 'JPM'] },
+  {
+    id: 'us-equities',
+    name: 'US equities',
+    symbols: ['AAPL', 'NVDA', 'TSLA', 'MSFT', 'JPM', 'XOM', 'IBM', 'DIS', 'BA'],
+  },
   { id: 'metals', name: 'Precious metals', symbols: ['XAU', 'XAG', 'XPT'] },
   { id: 'crypto-majors', name: 'Crypto majors', symbols: ['BTC', 'ETH'] },
   {
@@ -172,4 +176,3 @@ export function currencyExposure(
     }))
     .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
 }
-

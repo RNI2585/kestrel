@@ -1,0 +1,1 @@
+pynesys-pynecore>=6.17.1,<7

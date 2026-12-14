@@ -36,8 +36,19 @@ export interface Fill {
   strategy?: StrategyId
   /** The strategy's indicator values at the moment of the fill. */
   indicators?: IndicatorReading[]
+  /** Agent-proposed exits locked in when the position was opened. */
+  stopLoss?: number
+  takeProfit?: number
   /** The model that best explains this fill, stamped when it was booked. */
   match?: FillMatch
+}
+
+/** A deposit or withdrawal, kept so the equity chart can separate capital from P&L. */
+export interface CashFlow {
+  id: string
+  ts: number
+  /** Positive for a deposit, negative for a withdrawal. */
+  amount: number
 }
 
 /** A resting order held by the terminal until the market trades through it. */
@@ -51,11 +62,13 @@ export interface WorkingOrder {
   status: 'working' | 'filled' | 'cancelled'
   broker: string
   note: string
+  /** Agent-proposed exits carried until the limit fills. */
+  stopLoss?: number
+  takeProfit?: number
 }
 
 export type OrderResult =
-  | { ok: true; portfolio: Portfolio; pnl?: number }
-  | { ok: false; error: string }
+  { ok: true; portfolio: Portfolio; pnl?: number } | { ok: false; error: string }
 
 /** 2 basis points, charged on both sides like a retail broker. */
 export const FEE = 0.0002
@@ -63,6 +76,36 @@ export const START_CASH = 100_000
 
 export function startingPortfolio(): Portfolio {
   return { cash: START_CASH, holdings: {}, realized: 0, deposited: START_CASH }
+}
+
+let flowCounter = 0
+
+export function newCashFlow(amount: number, ts = Date.now()): CashFlow {
+  flowCounter = (flowCounter + 1) % 1_000_000
+  return { id: `flow-${ts.toString(36)}-${flowCounter.toString(36)}`, ts, amount }
+}
+
+/**
+ * Adds or removes paper capital. Deposits raise cash and the deposited
+ * baseline together, so "since open" P&L stays meaningful. Withdrawals are
+ * limited to net contributions; trading profits stay in the account.
+ */
+export function adjustCash(portfolio: Portfolio, amount: number): OrderResult {
+  if (!Number.isFinite(amount) || amount === 0) {
+    return { ok: false, error: 'Enter an amount above zero.' }
+  }
+  const nextCash = portfolio.cash + amount
+  const nextDeposited = portfolio.deposited + amount
+  if (nextCash < -1e-9) {
+    return { ok: false, error: 'You cannot withdraw more than the cash balance.' }
+  }
+  if (nextDeposited < -1e-9) {
+    return { ok: false, error: 'You can withdraw capital you deposited, not trading profits.' }
+  }
+  return {
+    ok: true,
+    portfolio: { ...portfolio, cash: nextCash, deposited: Math.max(0, nextDeposited) },
+  }
 }
 
 export function applyOrder(

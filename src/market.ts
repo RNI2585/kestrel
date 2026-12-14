@@ -1,3 +1,5 @@
+import type { OHLCV } from '@luxalgo/vela'
+
 export type AssetClass = 'Stocks' | 'Metals' | 'Crypto' | 'Fx' | 'Energy'
 
 export const ASSET_CLASSES: AssetClass[] = ['Stocks', 'Metals', 'Crypto', 'Fx', 'Energy']
@@ -9,6 +11,8 @@ export const CLASS_COLOR: Record<AssetClass, string> = {
   Fx: '#5fa8ff',
   Energy: '#ffb020',
 }
+
+export type QuoteKind = 'stream' | 'snapshot'
 
 export interface Instrument {
   symbol: string
@@ -27,8 +31,32 @@ export interface Instrument {
   source?: string
   /** When the live price was last applied. */
   liveAt?: number
+  /** A streaming feed or a delayed provider snapshot. */
+  quoteKind?: QuoteKind
   /** True only when history came from a validated historical market-data feed. */
   historyVerified?: boolean
+  /** The provider that supplied the verified close series. */
+  historySource?: string
+  /** When the verified close series was last applied. */
+  historyVerifiedAt?: number
+  /** The last validated OHLCV bars, kept for OHLC-aware tools. */
+  historyBars?: OHLCV[]
+  /** Rank in the discovered catalog; lower is more liquid. */
+  catalogRank?: number
+  /** The venue's own ticker when the desk needed a collision-safe symbol. */
+  providerSymbol?: string
+}
+
+/** One asset discovered from a venue directory. */
+export interface CatalogAsset {
+  symbol: string
+  name: string
+  cls: AssetClass
+  price: number
+  prevClose?: number
+  dp?: number
+  source: string
+  rank?: number
 }
 
 /** One live price a feed returns, already normalised to US dollars. */
@@ -38,6 +66,8 @@ export interface QuoteUpdate {
   prevClose?: number
   source: string
   at: number
+  /** Defaults to a streaming quote when omitted. */
+  kind?: QuoteKind
 }
 
 interface InstrumentDef {
@@ -50,11 +80,11 @@ interface InstrumentDef {
 }
 
 const DEFS: InstrumentDef[] = [
-  { symbol: 'AAPL', name: 'Apple', cls: 'Stocks', base: 228.4, vol: 0.0011, dp: 2 },
-  { symbol: 'NVDA', name: 'Nvidia', cls: 'Stocks', base: 118.6, vol: 0.0018, dp: 2 },
-  { symbol: 'TSLA', name: 'Tesla', cls: 'Stocks', base: 251.2, vol: 0.0019, dp: 2 },
-  { symbol: 'MSFT', name: 'Microsoft', cls: 'Stocks', base: 417.8, vol: 0.001, dp: 2 },
-  { symbol: 'JPM', name: 'JPMorgan Chase', cls: 'Stocks', base: 219.5, vol: 0.0009, dp: 2 },
+  { symbol: 'JPM', name: 'JPMorgan Chase', cls: 'Stocks', base: 302.9, vol: 0.0009, dp: 2 },
+  { symbol: 'XOM', name: 'Exxon Mobil', cls: 'Stocks', base: 152.54, vol: 0.001, dp: 2 },
+  { symbol: 'IBM', name: 'IBM', cls: 'Stocks', base: 275.3, vol: 0.0008, dp: 2 },
+  { symbol: 'DIS', name: 'Walt Disney', cls: 'Stocks', base: 131.7, vol: 0.0012, dp: 2 },
+  { symbol: 'BA', name: 'Boeing', cls: 'Stocks', base: 159.87, vol: 0.0014, dp: 2 },
   { symbol: 'XAU', name: 'Gold spot', cls: 'Metals', base: 2412.6, vol: 0.0008, dp: 2 },
   { symbol: 'XAG', name: 'Silver spot', cls: 'Metals', base: 29.42, vol: 0.0012, dp: 3 },
   { symbol: 'XPT', name: 'Platinum spot', cls: 'Metals', base: 962.1, vol: 0.0011, dp: 2 },
@@ -77,10 +107,83 @@ const DEFS: InstrumentDef[] = [
   { symbol: 'NG', name: 'Natural gas', cls: 'Energy', base: 2.684, vol: 0.0022, dp: 3 },
 ]
 
-const HISTORY = 320
+const HISTORY = 400
 
 /** The crypto symbols, derived once so the poller and the socket agree. */
 export const CRYPTO_SYMBOLS = DEFS.filter((d) => d.cls === 'Crypto').map((d) => d.symbol)
+
+/** US equities served by the NYSE market-data endpoint. */
+export const STOCK_SYMBOLS = DEFS.filter((d) => d.cls === 'Stocks').map((d) => d.symbol)
+
+const extraStockSymbols = new Set<string>()
+const extraCryptoSymbols = new Set<string>()
+const stockAliases = new Map<string, string>()
+const cryptoAliases = new Map<string, string>()
+const deskBySource = new Map<string, string>()
+const STOCK_CATALOG_SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/
+const CRYPTO_CATALOG_SYMBOL = /^[A-Z0-9]{1,12}$/
+
+/** True for a built-in or discovered US stock symbol. */
+export function isStockSymbol(symbol: string): boolean {
+  return STOCK_SYMBOLS.includes(symbol) || extraStockSymbols.has(symbol)
+}
+
+/** Every US stock symbol currently on the desk, including discovered assets. */
+export function stockSymbols(): string[] {
+  return [...STOCK_SYMBOLS, ...extraStockSymbols]
+}
+
+/** Every crypto symbol currently on the desk, including discovered assets. */
+export function cryptoSymbols(): string[] {
+  return [...new Set([...CRYPTO_SYMBOLS, ...extraCryptoSymbols])]
+}
+
+export function registerStockSymbol(symbol: string): void {
+  const clean = symbol.trim().toUpperCase()
+  if (STOCK_CATALOG_SYMBOL.test(clean)) extraStockSymbols.add(clean)
+}
+
+export function registerCryptoSymbol(symbol: string): void {
+  const clean = symbol.trim().toUpperCase()
+  if (CRYPTO_CATALOG_SYMBOL.test(clean)) extraCryptoSymbols.add(clean)
+}
+
+/** The venue ticker behind a collision-safe desk symbol. */
+export function providerSymbol(symbol: string): string {
+  return stockAliases.get(symbol) ?? cryptoAliases.get(symbol) ?? symbol
+}
+
+/** The desk symbol a venue ticker was assigned, if it had to be qualified. */
+export function deskSymbol(source: string, symbol: string): string {
+  return deskBySource.get(`${source}:${symbol}`) ?? symbol
+}
+
+function registerStockAlias(desk: string, provider: string): void {
+  stockAliases.set(desk, provider)
+  deskBySource.set(`NYSE:${provider}`, desk)
+  extraStockSymbols.add(desk)
+}
+
+function registerCryptoAlias(desk: string, provider: string, source: string): void {
+  cryptoAliases.set(desk, provider)
+  deskBySource.set(`${source}:${provider}`, desk)
+  extraCryptoSymbols.add(desk)
+}
+
+function catalogDp(cls: AssetClass, priceValue: number, hint?: number): number {
+  if (hint && hint > 0 && hint <= 8) return hint
+  if (cls === 'Crypto') return priceValue >= 1 ? 2 : priceValue >= 0.01 ? 4 : 6
+  return 2
+}
+
+function symbolBase(symbol: string): number {
+  let hash = 2166136261
+  for (let index = 0; index < symbol.length; index += 1) {
+    hash ^= symbol.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return 40 + (Math.abs(hash) % 460)
+}
 
 function randn(): number {
   let u = 0
@@ -90,37 +193,124 @@ function randn(): number {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v)
 }
 
+function makeInstrument(d: InstrumentDef): Instrument {
+  const history: number[] = []
+  let p = d.base * (1 + (Math.random() - 0.5) * 0.012)
+  for (let i = 0; i < HISTORY; i++) {
+    const shock = randn() * d.vol
+    const pull = ((d.base - p) / d.base) * 0.0035
+    p = Math.max(p * (1 + shock + pull), d.base * 0.4)
+    history.push(p)
+  }
+  const dp = d.cls === 'Fx' && d.base > 10 ? 3 : d.dp
+  return {
+    symbol: d.symbol,
+    name: d.name,
+    cls: d.cls,
+    dp,
+    price: history[history.length - 1],
+    prevClose: history[0],
+    history,
+    vol: d.vol,
+    base: d.base,
+    historyVerified: false,
+  }
+}
+
 export class MarketEngine {
   instruments: Instrument[]
+  private bySymbol = new Map<string, Instrument>()
 
   constructor() {
-    this.instruments = DEFS.map((d) => {
-      const history: number[] = []
-      let p = d.base * (1 + (Math.random() - 0.5) * 0.012)
-      for (let i = 0; i < HISTORY; i++) {
-        const shock = randn() * d.vol
-        const pull = ((d.base - p) / d.base) * 0.0035
-        p = Math.max(p * (1 + shock + pull), d.base * 0.4)
-        history.push(p)
+    this.instruments = DEFS.map(makeInstrument)
+    for (const instrument of this.instruments) this.bySymbol.set(instrument.symbol, instrument)
+  }
+
+  /**
+   * Merges venue directories into the desk. Existing symbols are left alone so
+   * a live quote or a verified series is never overwritten by a catalog row.
+   */
+  addCatalog(assets: CatalogAsset[]): number {
+    let added = 0
+    const bySymbol = this.bySymbol
+    for (const asset of assets) {
+      const provider = asset.symbol.trim().toUpperCase()
+      if (!provider) continue
+      const valid =
+        asset.cls === 'Crypto'
+          ? CRYPTO_CATALOG_SYMBOL.test(provider)
+          : STOCK_CATALOG_SYMBOL.test(provider)
+      if (!valid) continue
+      let symbol = provider
+      const existing = bySymbol.get(symbol)
+      if (existing) {
+        if (existing.cls === asset.cls) continue
+        const suffix = asset.cls === 'Stocks' ? '.US' : asset.source === 'Kraken' ? '.KR' : '.CB'
+        symbol = `${provider}${suffix}`
+        if (bySymbol.get(symbol)?.cls === asset.cls) continue
+        let serial = 2
+        while (bySymbol.has(symbol)) symbol = `${provider}${suffix}${serial++}`
       }
-      const dp = d.cls === 'Fx' && d.base > 10 ? 3 : d.dp
-      return {
-        symbol: d.symbol,
-        name: d.name,
-        cls: d.cls,
-        dp,
-        price: history[history.length - 1],
-        prevClose: history[0],
-        history,
-        vol: d.vol,
-        base: d.base,
-        historyVerified: false,
+      const base = asset.price > 0 ? asset.price : symbolBase(symbol)
+      const instrument = makeInstrument({
+        symbol,
+        name: asset.name.trim() || symbol,
+        cls: asset.cls,
+        base,
+        vol: asset.cls === 'Crypto' ? 0.0024 : 0.001,
+        dp: catalogDp(asset.cls, base, asset.dp),
+      })
+      if (asset.price > 0) {
+        const last = instrument.history[instrument.history.length - 1]
+        const ratio = asset.price / last
+        instrument.history = instrument.history.map((point) => point * ratio)
+        instrument.price = asset.price
+        instrument.prevClose =
+          asset.prevClose && asset.prevClose > 0 ? asset.prevClose : asset.price
+        instrument.live = true
+        instrument.quoteKind = 'snapshot'
+        instrument.source = asset.source
+        instrument.liveAt = Date.now()
       }
+      instrument.catalogRank = asset.rank
+      instrument.providerSymbol = provider
+      this.instruments.push(instrument)
+      bySymbol.set(symbol, instrument)
+      if (asset.cls === 'Stocks') {
+        if (symbol === provider) registerStockSymbol(symbol)
+        else registerStockAlias(symbol, provider)
+      }
+      if (asset.cls === 'Crypto') {
+        if (symbol === provider) registerCryptoSymbol(symbol)
+        else registerCryptoAlias(symbol, provider, asset.source)
+      }
+      added += 1
+    }
+    if (added > 0) this.instruments = [...this.instruments]
+    return added
+  }
+
+  /** Adds a user-selected US stock. Returns null when the symbol is invalid or already present. */
+  addStock(symbol: string, name?: string): Instrument | null {
+    const clean = symbol.trim().toUpperCase()
+    if (!/^[A-Z]{1,6}$/.test(clean) || this.get(clean)) return null
+    const instrument = makeInstrument({
+      symbol: clean,
+      name: name?.trim() || clean,
+      cls: 'Stocks',
+      base: symbolBase(clean),
+      vol: 0.001,
+      dp: 2,
     })
+    this.instruments.push(instrument)
+    this.instruments = [...this.instruments]
+    this.bySymbol.set(instrument.symbol, instrument)
+    registerStockSymbol(clean)
+    return instrument
   }
 
   get(symbol: string): Instrument | undefined {
-    return this.instruments.find((i) => i.symbol === symbol)
+    return this.bySymbol.get(symbol)
   }
 
   /**
@@ -153,6 +343,7 @@ export class MarketEngine {
       ins.live = true
       ins.source = quote.source
       ins.liveAt = quote.at
+      ins.quoteKind = quote.kind ?? 'stream'
       applied += 1
     }
     return applied

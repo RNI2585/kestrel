@@ -1,7 +1,7 @@
 {
   "name": "Kestrel — paper desk & broker bridge",
   "short_name": "Kestrel",
-  "description": "A self-contained paper desk for stocks, metals, FX, energy and crypto, with a broker bridge and a scan across seven strategies.",
+  "description": "A self-contained paper desk for stocks, metals, FX, energy and crypto, with a broker bridge and a scan across ten strategies.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

@@ -48,11 +48,11 @@ const ALIASES: Record<string, string> = {
   sterling: 'GBPUSD',
   pound: 'GBPUSD',
   yen: 'USDJPY',
-  apple: 'AAPL',
-  nvidia: 'NVDA',
-  tesla: 'TSLA',
-  microsoft: 'MSFT',
   jpmorgan: 'JPM',
+  exxon: 'XOM',
+  ibm: 'IBM',
+  disney: 'DIS',
+  boeing: 'BA',
 }
 
 const STRATEGY_WORDS: { pattern: RegExp; id: StrategyId }[] = [
@@ -155,7 +155,9 @@ export function describeStep(step: ScriptStep): string {
       return `Set ${parts.join(', ')}`
     }
     case 'route':
-      return step.to === 'paper' ? 'Route orders to the paper ledger' : 'Route orders to the linked broker'
+      return step.to === 'paper'
+        ? 'Route orders to the paper ledger'
+        : 'Route orders to the linked broker'
   }
 }
 
@@ -220,7 +222,9 @@ export function parseScript(description: string, symbols: string[]): ParsedScrip
     if (/\bbot\b/.test(text)) {
       if (/\b(?:stop|pause|halt|disable|turn off|switch off)\b/.test(text)) {
         steps.push({ kind: 'bot', running: false })
-      } else if (/\b(?:start|run|enable|resume|activate|begin|turn on|switch on|let)\b/.test(text)) {
+      } else if (
+        /\b(?:start|run|enable|resume|activate|begin|turn on|switch on|let)\b/.test(text)
+      ) {
         steps.push({ kind: 'bot', running: true })
       }
     }

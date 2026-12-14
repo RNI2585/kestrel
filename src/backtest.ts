@@ -42,6 +42,8 @@ export interface BacktestResult {
   symbol: string
   seed: number
   ticks: number
+  /** Whether the replay used supplied market bars or a synthetic tape. */
+  source: 'real' | 'synthetic'
   trades: number
   wins: number
   winRate: number | null
@@ -87,6 +89,8 @@ export function syntheticSeries(vol: number, start: number, ticks: number, seed:
 }
 
 const WARMUP = 60
+export const MIN_REAL_BARS = WARMUP + 10
+export const MIN_WALK_FORWARD_BARS = Math.ceil(MIN_REAL_BARS / 0.3)
 const TICKS = 600
 
 function downsample(points: number[], target = 140): number[] {
@@ -108,12 +112,18 @@ export function runBacktest(opts: {
   cfg: BotConfig
   seed: number
   ticks?: number
+  /** Real close series. When supplied, it replaces the synthetic tape. */
+  series?: number[]
   /** Estimated full spread width and one-way slippage, in basis points. */
   spreadBps?: number
   slippageBps?: number
 }): BacktestResult {
-  const ticks = opts.ticks ?? TICKS
-  const series = syntheticSeries(opts.vol, opts.startPrice, ticks, opts.seed)
+  const supplied = opts.series?.filter((value) => Number.isFinite(value) && value > 0)
+  const useReal = Boolean(supplied && supplied.length >= MIN_REAL_BARS)
+  const ticks = useReal ? supplied!.length : (opts.ticks ?? TICKS)
+  const series = useReal
+    ? supplied!.slice()
+    : syntheticSeries(opts.vol, opts.startPrice, ticks, opts.seed)
   let portfolio = startingPortfolio()
   let trades = 0
   let wins = 0
@@ -242,14 +252,13 @@ export function runBacktest(opts: {
     if (sd > 0) sharpe = mean / sd
   }
   const avgR =
-    rMultiples.length > 0
-      ? rMultiples.reduce((a, b) => a + b, 0) / rMultiples.length
-      : null
+    rMultiples.length > 0 ? rMultiples.reduce((a, b) => a + b, 0) / rMultiples.length : null
 
   return {
     symbol: opts.symbol,
     seed: opts.seed,
     ticks,
+    source: useReal ? 'real' : 'synthetic',
     trades,
     wins,
     winRate: sells > 0 ? (wins / sells) * 100 : null,
@@ -320,14 +329,18 @@ export function sweepCombo(opts: {
   takeProfitPct: number
   riskPct: number
   ticks?: number
+  series?: number[]
   spreadBps?: number
   slippageBps?: number
 }): SweepRow {
-  const cfg: BotConfig = withRisk({ ...opts.baseCfg }, {
-    riskPct: opts.riskPct,
-    stopLossPct: opts.stopPct,
-    takeProfitPct: opts.takeProfitPct,
-  })
+  const cfg: BotConfig = withRisk(
+    { ...opts.baseCfg },
+    {
+      riskPct: opts.riskPct,
+      stopLossPct: opts.stopPct,
+      takeProfitPct: opts.takeProfitPct,
+    },
+  )
   const runs = opts.seeds.map((seed) =>
     runBacktest({
       symbol: opts.symbol,
@@ -337,6 +350,7 @@ export function sweepCombo(opts: {
       cfg,
       seed,
       ticks: opts.ticks,
+      series: opts.series,
       spreadBps: opts.spreadBps,
       slippageBps: opts.slippageBps,
     }),
@@ -371,10 +385,9 @@ export interface WalkForwardResult {
 }
 
 /**
- * Fits stop, target and risk on one set of synthetic tapes, then scores the
- * winner on a disjoint set. A combination that only works on the tapes it was
- * chosen on is curve-fit, and the decay between the two columns is the honest
- * measure of that.
+ * Fits stop, target and risk on the training slice, then scores the winner on
+ * a disjoint slice. A combination that only works on the bars it was chosen on
+ * is curve-fit, and the decay between the two columns measures that.
  */
 export function walkForward(opts: {
   symbol: string
@@ -388,9 +401,18 @@ export function walkForward(opts: {
   trainSeeds: number[]
   testSeeds: number[]
   ticks?: number
+  /** Real close series. The first 70% is fitted, the last 30% is unseen. */
+  series?: number[]
   spreadBps?: number
   slippageBps?: number
 }): WalkForwardResult {
+  const supplied = opts.series?.filter((value) => Number.isFinite(value) && value > 0)
+  const split = supplied ? Math.floor(supplied.length * 0.7) : 0
+  const real = Boolean(
+    supplied && split >= MIN_REAL_BARS && supplied.length - split >= MIN_REAL_BARS,
+  )
+  const trainSeries = real ? supplied!.slice(0, split) : undefined
+  const testSeries = real ? supplied!.slice(split) : undefined
   let best: SweepRow | null = null
   for (const stopPct of opts.stopPcts) {
     for (const takeProfitPct of opts.takeProfitPcts) {
@@ -401,11 +423,12 @@ export function walkForward(opts: {
           vol: opts.vol,
           startPrice: opts.startPrice,
           baseCfg: opts.baseCfg,
-          seeds: opts.trainSeeds,
+          seeds: real ? [0] : opts.trainSeeds,
           stopPct,
           takeProfitPct,
           riskPct,
           ticks: opts.ticks,
+          series: trainSeries,
           spreadBps: opts.spreadBps,
           slippageBps: opts.slippageBps,
         })
@@ -424,38 +447,46 @@ export function walkForward(opts: {
 
   const fitted = best ?? { stopPct: 2.5, takeProfitPct: 6, riskPct: 3, returnPct: 0 }
   const inSample = averageBacktests(
-    opts.trainSeeds.map((seed) =>
+    (real ? [0] : opts.trainSeeds).map((seed) =>
       runBacktest({
         symbol: opts.symbol,
         assetClass: opts.assetClass,
         vol: opts.vol,
         startPrice: opts.startPrice,
-        cfg: withRisk({ ...opts.baseCfg }, {
-          riskPct: fitted.riskPct,
-          stopLossPct: fitted.stopPct,
-          takeProfitPct: fitted.takeProfitPct,
-        }),
+        cfg: withRisk(
+          { ...opts.baseCfg },
+          {
+            riskPct: fitted.riskPct,
+            stopLossPct: fitted.stopPct,
+            takeProfitPct: fitted.takeProfitPct,
+          },
+        ),
         seed,
         ticks: opts.ticks,
+        series: trainSeries,
         spreadBps: opts.spreadBps,
         slippageBps: opts.slippageBps,
       }),
     ),
   )
   const outOfSample = averageBacktests(
-    opts.testSeeds.map((seed) =>
+    (real ? [0] : opts.testSeeds).map((seed) =>
       runBacktest({
         symbol: opts.symbol,
         assetClass: opts.assetClass,
         vol: opts.vol,
         startPrice: opts.startPrice,
-        cfg: withRisk({ ...opts.baseCfg }, {
-          riskPct: fitted.riskPct,
-          stopLossPct: fitted.stopPct,
-          takeProfitPct: fitted.takeProfitPct,
-        }),
+        cfg: withRisk(
+          { ...opts.baseCfg },
+          {
+            riskPct: fitted.riskPct,
+            stopLossPct: fitted.stopPct,
+            takeProfitPct: fitted.takeProfitPct,
+          },
+        ),
         seed,
         ticks: opts.ticks,
+        series: testSeries,
         spreadBps: opts.spreadBps,
         slippageBps: opts.slippageBps,
       }),

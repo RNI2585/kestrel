@@ -12,6 +12,7 @@ const LABEL: Record<AuditKind, string> = {
   order: 'Order',
   halt: 'Halt',
   resume: 'Resume',
+  alert: 'Alert',
 }
 
 /**

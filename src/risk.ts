@@ -45,12 +45,7 @@ export const DEFAULT_RISK_LIMITS: RiskLimits = {
 }
 
 export type BlockCode =
-  | 'daily-loss'
-  | 'exposure'
-  | 'positions'
-  | 'trade-cap'
-  | 'streak'
-  | 'graduation'
+  'daily-loss' | 'exposure' | 'positions' | 'trade-cap' | 'streak' | 'graduation'
 
 export interface RiskBlock {
   code: BlockCode
@@ -182,10 +177,10 @@ export function checkBotEntry(input: BotEntryCheckInput): BotEntryBlock | null {
     }
   }
 
-  if (input.requiresLiveQuote && !instrument.live) {
+  if (input.requiresLiveQuote && (!instrument.live || instrument.quoteKind === 'snapshot')) {
     return {
       kind: 'stale',
-      reason: `${instrument.symbol} has no live quote; external orders require a live feed`,
+      reason: `${instrument.symbol} has only a snapshot quote; external orders require a live feed`,
     }
   }
 
@@ -264,9 +259,7 @@ export function rollDay(anchor: DayAnchor | null, equity: number, now: number): 
 
 /** How many closed losers the account has booked in a row. */
 export function consecutiveLosses(fills: Fill[]): number {
-  const closed = [...fills]
-    .filter((f) => typeof f.pnl === 'number')
-    .sort((a, b) => a.ts - b.ts)
+  const closed = [...fills].filter((f) => typeof f.pnl === 'number').sort((a, b) => a.ts - b.ts)
   let streak = 0
   for (let i = closed.length - 1; i >= 0; i -= 1) {
     const pnl = closed[i].pnl ?? 0
@@ -360,11 +353,7 @@ export function evaluateRisk(input: RiskInput): RiskBlock[] {
   }
 
   if (input.auto) {
-    const graduation = graduationBlock(
-      input.strategy.name,
-      input.strategy.record,
-      limits,
-    )
+    const graduation = graduationBlock(input.strategy.name, input.strategy.record, limits)
     if (graduation) blocks.push(graduation)
   }
 

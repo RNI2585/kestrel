@@ -242,12 +242,15 @@ export function parseVenueStatement(text: string): StatementResult | { error: st
     const price = Number(row.price ?? row.fill_price ?? row.avgPrice)
     const tsRaw = row.ts ?? row.time ?? row.timestamp ?? row.filled_at
     const ts =
-      typeof tsRaw === 'number'
-        ? tsRaw
-        : typeof tsRaw === 'string'
-          ? Date.parse(tsRaw)
-          : Number.NaN
-    if (!symbol || !side || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) {
+      typeof tsRaw === 'number' ? tsRaw : typeof tsRaw === 'string' ? Date.parse(tsRaw) : Number.NaN
+    if (
+      !symbol ||
+      !side ||
+      !Number.isFinite(qty) ||
+      qty <= 0 ||
+      !Number.isFinite(price) ||
+      price <= 0
+    ) {
       skipped += 1
       continue
     }

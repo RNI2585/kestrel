@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { STRATEGIES, type BotConfig } from '../bot'
 import { ASSET_CLASSES, CLASS_COLOR, type AssetClass, type Instrument } from '../market'
 import { price as fmtPrice, signedPct } from '../format'
@@ -7,25 +7,43 @@ import { scanMarkets } from '../scan'
 interface Props {
   instruments: Instrument[]
   bot: BotConfig
-  /** Changes on every market tick so the scan refreshes with the tape. */
-  tick: number
   onOpen: (symbol: string) => void
 }
 
 const ARROWS: Record<-1 | 0 | 1, string> = { 1: '▲', 0: '·', [-1]: '▼' }
+const MAX_ROWS = 250
+const REFRESH_MS = 5_000
 
-export default function ScanPanel({ instruments, bot, tick, onOpen }: Props) {
+export default function ScanPanel({ instruments, bot, onOpen }: Props) {
   const [filter, setFilter] = useState<AssetClass | 'All'>('All')
+  const [query, setQuery] = useState('')
+  const [scanTick, setScanTick] = useState(0)
+
+  useEffect(() => {
+    const id = window.setInterval(() => setScanTick((value) => value + 1), REFRESH_MS)
+    return () => window.clearInterval(id)
+  }, [])
 
   const rows = useMemo(
     () => scanMarkets(instruments, bot, filter),
-    // tick keeps the ranking in step with the live prices
+    // A full catalog scan is expensive; the five-second clock keeps the ranking
+    // in step with the tape without recomputing on every quote tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [instruments, bot, filter, tick],
+    [instruments, bot, filter, scanTick],
   )
 
-  const bullish = rows.filter((r) => r.bias === 'Bullish').length
-  const bearish = rows.filter((r) => r.bias === 'Bearish').length
+  const matches = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return rows
+    return rows.filter(
+      (row) =>
+        row.instrument.symbol.toLowerCase().includes(needle) ||
+        row.instrument.name.toLowerCase().includes(needle),
+    )
+  }, [query, rows])
+  const visibleRows = matches.slice(0, MAX_ROWS)
+  const bullish = matches.filter((r) => r.bias === 'Bullish').length
+  const bearish = matches.filter((r) => r.bias === 'Bearish').length
   const armed = STRATEGIES.find((s) => s.id === bot.strategy)?.name ?? bot.strategy
 
   return (
@@ -41,21 +59,36 @@ export default function ScanPanel({ instruments, bot, tick, onOpen }: Props) {
           </p>
         </div>
         <span className="view__meta">
+          {visibleRows.length < matches.length
+            ? `${visibleRows.length} of ${matches.length} ${query.trim() ? 'matches' : 'markets'} · `
+            : ''}
           {bullish} bullish · {bearish} bearish
         </span>
       </div>
 
-      <div className="scan__filters" role="group" aria-label="Filter markets by asset class">
-        {(['All', ...ASSET_CLASSES] as const).map((cls) => (
-          <button
-            key={cls}
-            className={filter === cls ? 'scan__filter is-active' : 'scan__filter'}
-            aria-pressed={filter === cls}
-            onClick={() => setFilter(cls)}
-          >
-            {cls}
-          </button>
-        ))}
+      <div className="scan__toolbar">
+        <div className="scan__filters" role="group" aria-label="Filter markets by asset class">
+          {(['All', ...ASSET_CLASSES] as const).map((cls) => (
+            <button
+              key={cls}
+              className={filter === cls ? 'scan__filter is-active' : 'scan__filter'}
+              aria-pressed={filter === cls}
+              onClick={() => setFilter(cls)}
+            >
+              {cls}
+            </button>
+          ))}
+        </div>
+        <label className="scan__search">
+          <span>Find</span>
+          <input
+            type="search"
+            value={query}
+            placeholder="Symbol or name"
+            aria-label="Search scanned markets"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
       </div>
 
       <div className="scan">
@@ -67,7 +100,12 @@ export default function ScanPanel({ instruments, bot, tick, onOpen }: Props) {
           <span className="scan__votes-head">Strategy votes</span>
         </div>
 
-        {rows.map((row) => {
+        {visibleRows.length === 0 && (
+          <div className="scan__empty" role="status">
+            No markets match {query.trim() ? `“${query.trim()}”` : 'this filter'}.
+          </div>
+        )}
+        {visibleRows.map((row) => {
           const { instrument } = row
           return (
             <button
@@ -92,10 +130,7 @@ export default function ScanPanel({ instruments, bot, tick, onOpen }: Props) {
                   {row.bias}
                 </span>
                 <span className="scan__regime">{row.regime}</span>
-                <span
-                  className="scan__fit"
-                  title={row.recommendation.reason}
-                >
+                <span className="scan__fit" title={row.recommendation.reason}>
                   {row.recommendation.strategy
                     ? `${STRATEGIES.find((s) => s.id === row.recommendation.strategy)?.name} · ${
                         instrument.historyVerified ? 'verified bars' : 'paper only'
@@ -141,11 +176,11 @@ export default function ScanPanel({ instruments, bot, tick, onOpen }: Props) {
       </div>
 
       <p className="scan__legend">
-        Score is the share of the strategies in scope pointing the same way, from 0 (all bearish)
-        to 100 (all bullish). Strategy fit is a heuristic, not a profitability forecast. Chart
-        history is simulated, so these fits are for paper research only; broker-routed bot entries
-        require verified bars. The pip model only covers FX and crypto. Hover or long-press a vote
-        for the strategy's reason. Tap a row to open it on the trade screen.
+        Score is the share of the strategies in scope pointing the same way, from 0 (all bearish) to
+        100 (all bullish). Strategy fit is a heuristic, not a profitability forecast. Chart history
+        is simulated, so these fits are for paper research only; broker-routed bot entries require
+        verified bars. The pip model only covers FX and crypto. Hover or long-press a vote for the
+        strategy's reason. Tap a row to open it on the trade screen.
       </p>
     </div>
   )

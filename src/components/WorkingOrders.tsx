@@ -15,7 +15,9 @@ export default function WorkingOrders({ orders, onCancel, onSelect }: Props) {
     <section className="card">
       <header className="card__head">
         <h3>Working orders</h3>
-        <span className="panel__meta">{working.length ? `${working.length} resting` : 'None resting'}</span>
+        <span className="panel__meta">
+          {working.length ? `${working.length} resting` : 'None resting'}
+        </span>
       </header>
 
       {working.length === 0 && done.length === 0 ? (
@@ -47,13 +49,17 @@ export default function WorkingOrders({ orders, onCancel, onSelect }: Props) {
                 <span className="orders__detail">{units(order.qty)}</span>
               </button>
               <span className="orders__route">{clockTime(order.ts)}</span>
-              <span className={`orders__state ${order.status === 'filled' ? 'up' : ''}`}>{order.status}</span>
+              <span className={`orders__state ${order.status === 'filled' ? 'up' : ''}`}>
+                {order.status}
+              </span>
             </li>
           ))}
         </ul>
       )}
       {done.length > 0 && working.length > 0 && (
-        <p className="ticket__hint">Filled and cancelled orders stay listed until you reset the account.</p>
+        <p className="ticket__hint">
+          Filled and cancelled orders stay listed until you reset the account.
+        </p>
       )}
     </section>
   )
