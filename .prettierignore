@@ -1,0 +1,5 @@
+dist
+android
+node_modules
+public/landing
+package-lock.json

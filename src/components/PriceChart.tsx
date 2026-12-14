@@ -11,6 +11,7 @@ import {
 import { candlesFromSeries } from '../candles'
 import { exponentialMovingAverage, simpleMovingAverage, studyPath } from '../chartStudies'
 import { panWindow, zoomWindow, type ChartWindow } from '../chartViewport'
+import type { ChartStudies } from '../chartPrefs'
 import type { PlanLevel } from '../chartPlan'
 import { price as fmtPrice, signedPct } from '../format'
 
@@ -34,7 +35,7 @@ interface Props {
   levels?: PlanLevel[]
   mode?: 'line' | 'candles'
   dp?: number
-  studies?: { sma?: boolean; ema?: boolean }
+  studies?: ChartStudies
 }
 
 export default function PriceChart({

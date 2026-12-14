@@ -19,6 +19,7 @@ jobs:
       # bundle with no runtime server, so dev-only build tooling (Capacitor CLI's
       # transitive tar/cross-spawn) must not fail the gate; the production tree
       # is what a deployed copy runs.
-      - run: npm audit --omit=dev --audit-level=high
+      - run: npm audit --production --audit-level=high
+      - run: npm run lint
       - run: npm test
       - run: npm run build

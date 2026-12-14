@@ -30,9 +30,13 @@ describe('Vela bar conversion', () => {
   })
 
   it('uses the timeframe that matches each range', () => {
-    expect(timeframeForRange('1H')).toBe('1m')
-    expect(timeframeForRange('1D')).toBe('5m')
-    expect(timeframeForRange('1W')).toBe('30m')
-    expect(RANGE_MS['1W']).toBe(7 * 24 * 60 * 60 * 1000)
+    expect(timeframeForRange('5m')).toBe('5m')
+    expect(timeframeForRange('15m')).toBe('15m')
+    expect(timeframeForRange('1H')).toBe('1h')
+    expect(timeframeForRange('4H')).toBe('4h')
+    expect(timeframeForRange('1D')).toBe('1D')
+    expect(timeframeForRange('1W')).toBe('1W')
+    expect(timeframeForRange('1M')).toBe('1M')
+    expect(RANGE_MS['1M']).toBe(30 * 24 * 60 * 60 * 1000)
   })
 })

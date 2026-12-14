@@ -10,6 +10,7 @@ API keys never reach the page, and `deploy/` publishes the static build.
 npm install
 npm run dev          # Vite dev server
 npm run typecheck    # tsc --noEmit
+npm run lint         # eslint src
 npm test             # vitest run
 npm run build        # production bundle in dist/
 node bridge/smoke.mjs  # bridge contract tests (no network)
@@ -38,6 +39,9 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/brokers.ts` — paper ledger and venue bridge client.
 - `src/alerts.ts` — price alerts, independent of positions.
 - `src/candles.ts` — OHLC aggregation used by the SVG chart fallback.
+- `src/chartPrefs.ts` — persisted chart symbol/range/style/study preferences.
+- `src/historicalBars.ts` — Coinbase OHLC candles for crypto charts.
+- `src/components/VelaPriceChart.tsx` — Vela chart, studies, zoom, PNG and click-to-price.
 - `src/chartStudies.ts` / `src/chartViewport.ts` — SMA/EMA overlays and chart zoom/pan math for the fallback chart.
 - `src/components/VelaPriceChart.tsx` — lazy-loads `@luxalgo/vela`, wires the terminal feed, native SMA/EMA studies, plan lines and the accessible price table. Keep the Vela attribution visible.
 - `src/velaBars.ts` / `src/velaFeed.ts` — convert tick history to OHLCV and stream forming bars into Vela without reloading the chart.

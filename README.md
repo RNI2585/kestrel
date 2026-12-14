@@ -16,6 +16,15 @@ Vite prints a local address (usually `http://localhost:5173`). `npm run build` t
 writes a static `dist/` folder you can serve from any static host; `npm run preview` serves that
 build. There is no backend, no database and no build-time secret.
 
+Useful checks:
+
+```bash
+npm run lint         # ESLint for src/
+npm test             # Vitest
+npm run build        # tsc + Vite production build
+npm run format       # Prettier
+```
+
 ## Install it on a phone (Android or iOS)
 
 The project ships a web app manifest (`public/manifest.webmanifest`) and a service worker
@@ -113,6 +122,21 @@ endpoint you configure. If you connect a real venue:
 
 The account is long-only by design: sells reduce or close an existing position.
 
+## Chart data
+
+The desk chart is powered by [Vela](https://velacharts.dev/). It supports line and candle views,
+5m / 15m / 1H / 4H / 1D / 1W / 1M ranges, zoom, a full-screen view, PNG export, a price table,
+click-to-price limit orders and a level alert shortcut. Chart preferences (symbol, range, style and
+studies) persist in local storage. Available studies are SMA, EMA, Bollinger Bands, VWAP, RSI,
+MACD, Stochastic, ATR, Volume, Supertrend, Keltner Channels, Donchian Channels and OBV;
+oscillator studies open their own pane.
+
+For crypto symbols the chart requests real OHLC candles from Coinbase Exchange. If that request
+fails, or for stocks, metals, FX and energy, the chart falls back to the simulated close history.
+Real crypto candles do not unlock broker-routed bot entries: the bot still requires verified
+historical candles for every asset class it trades, so that automation gate stays closed. Live
+quotes and chart candles are labelled separately in the market header.
+
 ## Market fit, risk and backtests
 
 The optional **Market fit** bot mode chooses from the existing strategies using a simple
@@ -133,8 +157,9 @@ not historical-market tests and do not predict future results.
 
 The strategy book also includes close-pivot support/resistance and ICT-style close-structure
 signals. These are original, explainable rule-based approximations, not copied TradingView scripts.
-This app currently has close-only simulated chart history, not OHLC candles: wick-based sweeps, fair
-value gaps and order blocks are therefore not calculated.
+Outside crypto, the chart history is close-only and simulated, so wick-based sweeps, fair value
+gaps and order blocks are not calculated for those markets. Crypto charts can show real Coinbase
+OHLC candles, but the bot's all-market historical-verification gate remains closed.
 
 The Cloudflare Worker adds baseline content-security and browser security headers. If you deploy
 the `dist/` folder on another static host, configure equivalent response headers there.
@@ -143,7 +168,7 @@ the `dist/` folder on another static host, configure equivalent response headers
 
 | Area | What it does |
 | --- | --- |
-| Watchlist / chart | Instruments across five asset classes, 1H / 1D / 1W ranges |
+| Watchlist / chart | Instruments across five asset classes; 5m–1M ranges, Vela candles/line, thirteen studies, zoom, PNG, click-to-price |
 | Trade setup | Market and limit orders, venue selector, open position |
 | Current trades | Account, positions, equity curve, working orders, activity |
 | Bot & backtest | Ten strategies with per-strategy risk, stop and target; sweep and apply |

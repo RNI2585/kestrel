@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FEE, type Holding, type OrderType, type Side } from '../trade'
 import type { Instrument } from '../market'
 import { defineBroker, paperConnection, venueSymbol, type BrokerConnection } from '../brokers'
@@ -16,6 +16,8 @@ interface Props {
   maxQuoteAgeSec: number
   /** The routed venue is the one saved for this instrument's asset class. */
   remembered: boolean
+  /** A price clicked on the chart; each pick opens a limit order at that level. */
+  pickedPrice?: { price: number; at: number } | null
   recommendation: {
     strategy: StrategyId | null
     dir: -1 | 0 | 1
@@ -42,6 +44,7 @@ export default function TradeTicket({
   activeBrokerId,
   maxQuoteAgeSec,
   remembered,
+  pickedPrice,
   recommendation,
   onRoute,
   onSubmit,
@@ -56,6 +59,23 @@ export default function TradeTicket({
   useEffect(() => {
     setError('')
   }, [side, type])
+
+  useEffect(() => {
+    if (!pickedPrice || !Number.isFinite(pickedPrice.price) || pickedPrice.price <= 0) return
+    setType('limit')
+    setLimitText(pickedPrice.price.toFixed(instrument.dp))
+    setError('')
+  }, [pickedPrice, instrument.dp])
+
+  const lastSymbolRef = useRef(instrument.symbol)
+  useEffect(() => {
+    if (lastSymbolRef.current === instrument.symbol) return
+    lastSymbolRef.current = instrument.symbol
+    setQtyText('')
+    setType('market')
+    setLimitText(instrument.price.toFixed(instrument.dp))
+    setError('')
+  }, [instrument.symbol, instrument.price, instrument.dp])
 
   const activeConn =
     connections.find((c) => c.id === activeBrokerId) ?? connections[0] ?? paperConnection()

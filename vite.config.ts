@@ -12,4 +12,15 @@ export default defineConfig({
   plugins: [react()],
   server: extraHosts.length > 0 ? { allowedHosts: extraHosts } : {},
   preview: extraHosts.length > 0 ? { allowedHosts: extraHosts } : {},
+  build: {
+    // Vela is a large canvas charting engine and is deliberately lazy-loaded.
+    // Keeping it in its own named chunk makes that boundary visible and avoids
+    // re-downloading it when only application code changes.
+    chunkSizeWarningLimit: 1600,
+    rollupOptions: {
+      output: {
+        manualChunks: { vela: ['@luxalgo/vela'] },
+      },
+    },
+  },
 })

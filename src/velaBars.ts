@@ -1,17 +1,14 @@
 import type { OHLCV } from '@luxalgo/vela'
+import { CHART_RANGES, type ChartRangeId } from './chartPrefs'
 
 /** The wall-clock span each chart range represents. */
-export const RANGE_MS: Record<string, number> = {
-  '1H': 60 * 60 * 1000,
-  '1D': 24 * 60 * 60 * 1000,
-  '1W': 7 * 24 * 60 * 60 * 1000,
-}
+export const RANGE_MS: Record<string, number> = Object.fromEntries(
+  CHART_RANGES.map((range) => [range.id, range.ms]),
+)
 
-/** Vela timeframe strings that match the sample cadence of each range. */
-export function timeframeForRange(range: string): string {
-  if (range === '1H') return '1m'
-  if (range === '1W') return '30m'
-  return '5m'
+/** Vela timeframe label for a chart range. */
+export function timeframeForRange(range: ChartRangeId | string): string {
+  return CHART_RANGES.find((item) => item.id === range)?.timeframe ?? '1D'
 }
 
 /**

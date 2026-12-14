@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { IndicatorHandle, Vela, VelaTheme } from '@luxalgo/vela'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { IndicatorHandle, OHLCV, Vela, VelaTheme } from '@luxalgo/vela'
+import type { ChartStudies, StudyId } from '../chartPrefs'
+import { STUDY_DEFS } from '../chartPrefs'
 import type { PlanLevel } from '../chartPlan'
 import { price as fmtPrice, signedPct } from '../format'
 import { KestrelFeed } from '../velaFeed'
@@ -11,9 +13,6 @@ const TONE: Record<PlanLevel['tone'], string> = {
   stop: '#ff4d5e',
   target: '#00c46a',
 }
-
-const SMA_COLOR = '#f5c451'
-const EMA_COLOR = '#8ec2ff'
 
 const VELA_THEME: VelaTheme = {
   background: '#0b0e0d',
@@ -33,7 +32,11 @@ interface Props {
   levels?: PlanLevel[]
   mode?: 'line' | 'candles'
   dp?: number
-  studies?: { sma?: boolean; ema?: boolean }
+  studies?: ChartStudies
+  bars?: OHLCV[]
+  source?: string
+  onPickPrice?: (price: number) => void
+  onCreateAlert?: (price: number) => void
 }
 
 /** Canvas/WebGL is unavailable in jsdom and in very old browsers; use the SVG chart there. */
@@ -65,48 +68,107 @@ export default function VelaPriceChart({
   mode = 'line',
   dp = 2,
   studies = {},
+  bars,
+  source,
+  onPickPrice,
+  onCreateAlert,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const chartRef = useRef<Vela | null>(null)
   const feedRef = useRef<KestrelFeed | null>(null)
-  const smaRef = useRef<IndicatorHandle | null>(null)
-  const emaRef = useRef<IndicatorHandle | null>(null)
+  const studyHandlesRef = useRef(new Map<StudyId, IndicatorHandle>())
   const levelIdsRef = useRef<string[]>([])
   const dataRef = useRef(data)
   const modeRef = useRef(mode)
   const colorRef = useRef(color)
   const studiesRef = useRef(studies)
   const levelsRef = useRef(levels)
+  const barsRef = useRef(bars)
+  const onPickPriceRef = useRef(onPickPrice)
   dataRef.current = data
   modeRef.current = mode
   colorRef.current = color
   studiesRef.current = studies
   levelsRef.current = levels
+  barsRef.current = bars
+  onPickPriceRef.current = onPickPrice
 
   const [tableOpen, setTableOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const [velaEpoch, setVelaEpoch] = useState(0)
   const [velaFailed, setVelaFailed] = useState(false)
   const canUseVela = useMemo(supportsVela, [])
 
-  const clean = useMemo(() => data.filter((value) => Number.isFinite(value)), [data])
+  const clean = useMemo(
+    () => (bars && bars.length > 0 ? bars.map((bar) => bar.close) : data).filter((value) => Number.isFinite(value)),
+    [bars, data],
+  )
   const first = clean[0] ?? 0
   const last = clean[clean.length - 1] ?? 0
   const change = first > 0 ? ((last - first) / first) * 100 : 0
   const levelKey = (levels ?? []).map((level) => `${level.tone}:${level.price}:${level.label}`).join('|')
+  const studyKey = STUDY_DEFS.filter((def) => studies[def.id]).map((def) => def.id).join('|')
+  const oscillatorCount = STUDY_DEFS.filter((def) => !def.overlay && studies[def.id]).length
   const hasData = clean.length >= 2
+
+  const syncStudies = useCallback((chart: Vela): void => {
+    const current = studiesRef.current
+    for (const def of STUDY_DEFS) {
+      const enabled = Boolean(current[def.id])
+      const existing = studyHandlesRef.current.get(def.id)
+      if (enabled && !existing) {
+        const handle = chart.addNativeIndicator(
+          def.velaType,
+          def.inputs ? { inputs: def.inputs } : undefined,
+        )
+        studyHandlesRef.current.set(def.id, handle)
+      } else if (!enabled && existing) {
+        existing.remove()
+        studyHandlesRef.current.delete(def.id)
+      }
+    }
+  }, [])
+
+  const syncLevels = useCallback(
+    (chart: Vela): void => {
+      for (const id of levelIdsRef.current) chart.drawings.remove(id)
+      levelIdsRef.current = []
+      const anchorTime = Date.now()
+      for (const level of levelsRef.current ?? []) {
+        const drawing = chart.drawings.add('hline', {
+          anchors: [{ time: anchorTime, price: level.price }],
+          style: { lineColor: TONE[level.tone], lineWidth: 1, lineStyle: 'dashed' },
+          text: {
+            value: `${level.label} ${fmtPrice(level.price, dp)}`,
+            size: 'small',
+            hAlign: 'right',
+            vAlign: 'top',
+          },
+        })
+        if (drawing) levelIdsRef.current.push(drawing.id)
+      }
+    },
+    [dp],
+  )
 
   useEffect(() => {
     if (!canUseVela || velaFailed || !hasData || !hostRef.current) return
     const host = hostRef.current
+    const studyHandles = studyHandlesRef.current
     let cancelled = false
     let chart: Vela | null = null
+    let offClick: (() => void) | null = null
     const feed = new KestrelFeed()
 
     const mount = async () => {
       const { Vela } = await import('@luxalgo/vela')
       if (cancelled || !host) return
 
-      feed.setBars(symbol, barsFromSeries(dataRef.current, label, modeRef.current))
+      const initialBars =
+        barsRef.current && barsRef.current.length > 1
+          ? barsRef.current
+          : barsFromSeries(dataRef.current, label, modeRef.current)
+      feed.setBars(symbol, initialBars)
       chart = new Vela(host, {
         symbol: `kestrel:${symbol}`,
         timeframe: timeframeForRange(label),
@@ -133,6 +195,11 @@ export default function VelaPriceChart({
       applyStyle(chart, modeRef.current, colorRef.current)
       syncStudies(chart)
       syncLevels(chart)
+      offClick = chart.renderer.onClick((event) => {
+        if (event.price === null || !Number.isFinite(event.price)) return
+        if (event.paneKind === 'study') return
+        onPickPriceRef.current?.(event.price)
+      })
       setVelaEpoch((value) => value + 1)
     }
 
@@ -142,14 +209,14 @@ export default function VelaPriceChart({
 
     return () => {
       cancelled = true
+      offClick?.()
       chart?.destroy()
       chartRef.current = null
       feedRef.current = null
-      smaRef.current = null
-      emaRef.current = null
+      studyHandles.clear()
       levelIdsRef.current = []
     }
-  }, [canUseVela, velaFailed, hasData, symbol, label, mode])
+  }, [canUseVela, velaFailed, hasData, symbol, label, mode, bars, syncStudies, syncLevels])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -161,13 +228,27 @@ export default function VelaPriceChart({
     const chart = chartRef.current
     if (!chart) return
     syncStudies(chart)
-  }, [studies.sma, studies.ema, velaEpoch])
+  }, [studyKey, velaEpoch, syncStudies])
 
   useEffect(() => {
     const chart = chartRef.current
     if (!chart) return
     syncLevels(chart)
-  }, [levelKey, dp, velaEpoch])
+  }, [levelKey, dp, velaEpoch, syncLevels])
+
+  useEffect(() => {
+    if (!expanded) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExpanded(false)
+    }
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [expanded])
 
   useEffect(() => {
     const feed = feedRef.current
@@ -176,8 +257,17 @@ export default function VelaPriceChart({
     const first = dataRef.current[0]
     if (!feed || price === undefined) return
 
+    if (barsRef.current && barsRef.current.length > 1) {
+      feed.push(symbol, price)
+      return
+    }
+
     if (chart && feed.needsRebase(symbol, first)) {
-      feed.setBars(symbol, barsFromSeries(dataRef.current, label, modeRef.current))
+      const initialBars =
+        barsRef.current && barsRef.current.length > 1
+          ? barsRef.current
+          : barsFromSeries(dataRef.current, label, modeRef.current)
+      feed.setBars(symbol, initialBars)
       void chart
         .setMarket({
           symbol: `kestrel:${symbol}`,
@@ -190,47 +280,7 @@ export default function VelaPriceChart({
       return
     }
     feed.push(symbol, price)
-  }, [data, symbol, label])
-
-  function syncStudies(chart: Vela): void {
-    const current = studiesRef.current
-    if (current.sma && !smaRef.current) {
-      smaRef.current = chart.addNativeIndicator('sma', {
-        inputs: { length: 20, color: SMA_COLOR },
-      })
-    } else if (!current.sma && smaRef.current) {
-      smaRef.current.remove()
-      smaRef.current = null
-    }
-
-    if (current.ema && !emaRef.current) {
-      emaRef.current = chart.addNativeIndicator('ema', {
-        inputs: { length: 50, color: EMA_COLOR },
-      })
-    } else if (!current.ema && emaRef.current) {
-      emaRef.current.remove()
-      emaRef.current = null
-    }
-  }
-
-  function syncLevels(chart: Vela): void {
-    for (const id of levelIdsRef.current) chart.drawings.remove(id)
-    levelIdsRef.current = []
-    const anchorTime = Date.now()
-    for (const level of levelsRef.current ?? []) {
-      const drawing = chart.drawings.add('hline', {
-        anchors: [{ time: anchorTime, price: level.price }],
-        style: { lineColor: TONE[level.tone], lineWidth: 1, lineStyle: 'dashed' },
-        text: {
-          value: `${level.label} ${fmtPrice(level.price, dp)}`,
-          size: 'small',
-          hAlign: 'right',
-          vAlign: 'top',
-        },
-      })
-      if (drawing) levelIdsRef.current.push(drawing.id)
-    }
-  }
+  }, [data, symbol, label, syncLevels])
 
   const zoom = (factor: number) => {
     const range = chartRef.current?.getVisibleRange()
@@ -244,6 +294,16 @@ export default function VelaPriceChart({
   }
 
   const reset = () => chartRef.current?.setVisibleRangePreset('ALL')
+
+  const savePng = () => {
+    const url = chartRef.current?.renderer.screenshot()
+    if (!url) return
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `kestrel-${symbol}-${label}-${mode}.png`
+    link.rel = 'noopener'
+    link.click()
+  }
 
   if (!canUseVela || velaFailed) {
     return (
@@ -269,11 +329,12 @@ export default function VelaPriceChart({
     .filter(({ index }) => index % tableStep === 0 || index === clean.length - 1)
 
   return (
-    <div className="chart chart--vela">
+    <div className={`chart chart--vela${expanded ? ' chart--expanded' : ''}`}>
       <div className="chart__toolbar">
         <div className="chart__legend" aria-live="polite">
-          {!studies.sma && !studies.ema && (
-            <span className="chart__legend-hint">Wheel to zoom · drag to pan</span>
+          {source && <span className="chart__legend-hint">{source}</span>}
+          {studyKey.length === 0 && (
+            <span className="chart__legend-hint">Wheel to zoom · drag to pan · click to set a price</span>
           )}
         </div>
         <div className="chart__tools" role="group" aria-label="Chart zoom and data">
@@ -294,22 +355,48 @@ export default function VelaPriceChart({
           >
             {tableOpen ? 'Hide table' : 'Table'}
           </button>
+          <button type="button" onClick={savePng} title="Download the chart as a PNG">
+            PNG
+          </button>
+          <button
+            type="button"
+            onClick={() => setExpanded((value) => !value)}
+            aria-pressed={expanded}
+            title={expanded ? 'Leave expanded chart' : 'Expand chart'}
+          >
+            {expanded ? 'Exit' : 'Expand'}
+          </button>
+          {onCreateAlert && (
+            <button
+              type="button"
+              onClick={() => onCreateAlert(last)}
+              disabled={last <= 0}
+              title="Create an alert at the latest price"
+            >
+              Alert
+            </button>
+          )}
         </div>
       </div>
 
       <div
         ref={hostRef}
-        className="chart__vela"
+        className={`chart__vela${
+          oscillatorCount > 0
+            ? ` chart__vela--panes chart__vela--panes-${Math.min(oscillatorCount, 3)}`
+            : ''
+        }`}
         role="img"
         aria-label={`${symbol} ${label} ${mode} chart powered by Vela: ${fmtPrice(
           first,
           dp,
-        )} at the open, ${fmtPrice(last, dp)} now, ${signedPct(change)} on the range.`}
+        )} at the open, ${fmtPrice(last, dp)} now, ${signedPct(change)} on the range. Click the price pane to set a limit price.`}
       />
 
       <p className="sr-only">
         Interactive Vela chart for {symbol}. Drag to pan, scroll or pinch to zoom, and use the
-        plus and minus buttons for keyboard zoom. The Table button lists the visible prices.
+        plus and minus buttons for keyboard zoom. Clicking the price pane copies that price into
+        the order ticket's limit field. The Table button lists the visible prices.
       </p>
 
       {tableOpen && (

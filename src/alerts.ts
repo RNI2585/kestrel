@@ -107,7 +107,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Reads a saved watch list, dropping anything that cannot be trusted. */
 export function loadAlerts(): PriceAlert[] {
-  let raw: string | null = null
+  let raw: string | null
   try {
     raw = localStorage.getItem(ALERTS_KEY)
   } catch {

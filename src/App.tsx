@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { OHLCV } from '@luxalgo/vela'
 import {
   ASSET_CLASSES,
   CLASS_COLOR,
@@ -59,6 +60,7 @@ import {
   type PriceAlert,
 } from './alerts'
 import { fetchLiveQuotes } from './liveQuotes'
+import { fetchCryptoCandles } from './historicalBars'
 import type { FeedHealth } from './feedHealth'
 import {
   activateMockPlan,
@@ -98,6 +100,16 @@ import {
 } from './settings'
 import type { KestrelApi, ScriptStep } from './scripts'
 import type { ChartPlan, PlanLevel } from './chartPlan'
+import {
+  CHART_RANGES,
+  DEFAULT_CHART_PREFS,
+  STUDY_DEFS,
+  loadChartPrefs,
+  saveChartPrefs,
+  type ChartMode,
+  type ChartRangeId,
+  type ChartStudies,
+} from './chartPrefs'
 import Watchlist from './components/Watchlist'
 import VelaPriceChart from './components/VelaPriceChart'
 import TradeTicket from './components/TradeTicket'
@@ -142,13 +154,6 @@ import {
 } from './quoteStream'
 
 
-const RANGES = [
-  { id: '1H', points: 60 },
-  { id: '1D', points: 288 },
-  { id: '1W', points: 336 },
-] as const
-
-type RangeId = (typeof RANGES)[number]['id']
 
 /** Best-effort desktop notification; the desk log is the source of truth. */
 function notifyPriceAlert(alert: PriceAlert): void {
@@ -289,17 +294,49 @@ export default function App() {
   const [routes, setRoutes] = useState<Partial<Record<AssetClass, string>>>(initial.routes)
   const routesRef = useRef(routes)
 
-  const [selected, setSelected] = useState('XAU')
+  const savedChart = useMemo(loadChartPrefs, [])
+  const [selected, setSelected] = useState(savedChart.symbol)
   const selectedRef = useRef(selected)
   const [filter, setFilter] = useState<AssetClass | 'All'>('All')
-  const [range, setRange] = useState<RangeId>('1D')
-  const [chartMode, setChartMode] = useState<'line' | 'candles'>('line')
-  const [chartStudies, setChartStudies] = useState({ sma: true, ema: false })
+  const [range, setRange] = useState<ChartRangeId>(savedChart.range)
+  const [chartMode, setChartMode] = useState<ChartMode>(savedChart.mode)
+  const [chartStudies, setChartStudies] = useState<ChartStudies>(savedChart.studies)
+  const [chartPick, setChartPick] = useState<{ price: number; at: number } | null>(null)
+  const [historicalBars, setHistoricalBars] = useState<{
+    symbol: string
+    range: ChartRangeId
+    bars: OHLCV[]
+  } | null>(null)
   const [view, setView] = useState<ViewId>('trade')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [planLevels, setPlanLevels] = useState<{ symbol: string; levels: PlanLevel[] } | null>(null)
   const [now, setNow] = useState(Date.now())
   const mainRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    if (!engine.get(selected)) setSelected(engine.instruments[0]?.symbol ?? DEFAULT_CHART_PREFS.symbol)
+  }, [engine, selected])
+
+  useEffect(() => {
+    saveChartPrefs({ symbol: selected, range, mode: chartMode, studies: chartStudies })
+  }, [selected, range, chartMode, chartStudies])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!CRYPTO_SYMBOLS.includes(selected)) {
+      setHistoricalBars(null)
+      return
+    }
+    const controller = new AbortController()
+    void fetchCryptoCandles(selected, range, controller.signal).then((bars) => {
+      if (cancelled) return
+      setHistoricalBars(bars && bars.length > 1 ? { symbol: selected, range, bars } : null)
+    })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [selected, range])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2040,7 +2077,7 @@ export default function App() {
       window.alert('That backup is too large to import (maximum 5 MB).')
       return
     }
-    let next: StoredState | null = null
+    let next: StoredState | null
     try {
       const parsed = JSON.parse(await file.text()) as { state?: unknown }
       const candidate = parsed && typeof parsed === 'object' && 'state' in parsed ? parsed.state : parsed
@@ -2062,7 +2099,7 @@ export default function App() {
 
   const change = changePct(instrument)
   const sessionStart = equitySeries[0]?.t ?? now
-  const rangePoints = RANGES.find((r) => r.id === range)?.points ?? 160
+  const rangePoints = CHART_RANGES.find((r) => r.id === range)?.points ?? 288
   const held = portfolio.holdings[instrument.symbol]
   const attached = held ? exits[instrument.symbol] : undefined
   const exitLevels: PlanLevel[] = attached
@@ -2075,7 +2112,17 @@ export default function App() {
     ...(planLevels?.symbol === instrument.symbol ? planLevels.levels : []),
     ...exitLevels,
   ]
-  const chartData = instrument.history.slice(-rangePoints)
+  const chartBars =
+    historicalBars?.symbol === instrument.symbol && historicalBars.range === range
+      ? historicalBars.bars
+      : undefined
+  const chartData = chartBars ? chartBars.map((bar) => bar.close) : instrument.history.slice(-rangePoints)
+  const chartHistoryVerified = Boolean(chartBars?.length) || Boolean(instrument.historyVerified)
+  const chartHistoryLabel = chartBars?.length
+    ? 'Coinbase candles'
+    : instrument.historyVerified
+      ? 'Verified bar history'
+      : 'Simulated chart history'
   const ticketRecommendation = useMemo(() => {
     const marketMatch = matchStrategyToMarket(instrument, bot)
     return {
@@ -2223,16 +2270,16 @@ export default function App() {
                           instrument.live
                             ? `${instrument.source} quote · updated ${clockTime(
                                 instrument.liveAt ?? now,
-                              )}; chart history is ${instrument.historyVerified ? 'verified' : 'simulated'}`
+                              )}; chart history is ${chartHistoryVerified ? 'verified' : 'simulated'}`
                             : 'No free key-less feed for this market — the tape is simulated'
                         }
                       >
                         {instrument.live ? `Live · ${instrument.source}` : 'Simulated'}
                       </span>
                       <span
-                        className={`market__history${instrument.historyVerified ? ' is-verified' : ''}`}
+                        className={`market__history${chartHistoryVerified ? ' is-verified' : ''}`}
                       >
-                        {instrument.historyVerified ? 'Verified bar history' : 'Simulated chart history'}
+                        {chartHistoryLabel}
                       </span>
                     </div>
                     <h1>{instrument.symbol}</h1>
@@ -2272,7 +2319,7 @@ export default function App() {
                       </select>
                     </label>
                     <div className="ranges" role="group" aria-label="Chart range">
-                      {RANGES.map((r) => (
+                      {CHART_RANGES.map((r) => (
                         <button
                           key={r.id}
                           className={range === r.id ? 'range is-active' : 'range'}
@@ -2301,27 +2348,36 @@ export default function App() {
                         Candles
                       </button>
                     </div>
-                    <div className="chartmode" role="group" aria-label="Chart studies">
-                      <button
-                        className={chartStudies.sma ? 'is-active' : ''}
-                        aria-pressed={chartStudies.sma}
-                        onClick={() => setChartStudies((prev) => ({ ...prev, sma: !prev.sma }))}
-                      >
-                        SMA 20
-                      </button>
-                      <button
-                        className={chartStudies.ema ? 'is-active' : ''}
-                        aria-pressed={chartStudies.ema}
-                        onClick={() => setChartStudies((prev) => ({ ...prev, ema: !prev.ema }))}
-                      >
-                        EMA 50
-                      </button>
-                    </div>
+                    <details className="chartmenu">
+                      <summary>
+                        Indicators
+                        <span>{STUDY_DEFS.filter((study) => chartStudies[study.id]).length}</span>
+                      </summary>
+                      <div className="chartmenu__panel">
+                        {STUDY_DEFS.map((study) => (
+                          <label key={study.id}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(chartStudies[study.id])}
+                              onChange={() =>
+                                setChartStudies((prev) => ({
+                                  ...prev,
+                                  [study.id]: !prev[study.id],
+                                }))
+                              }
+                            />
+                            <span>{study.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </details>
                   </div>
                 </div>
 
                 <VelaPriceChart
                   data={chartData}
+                  bars={chartBars}
+                  source={chartBars ? 'Coinbase candles' : undefined}
                   color={CLASS_COLOR[instrument.cls]}
                   label={range}
                   symbol={instrument.symbol}
@@ -2329,6 +2385,10 @@ export default function App() {
                   dp={instrument.dp}
                   studies={chartStudies}
                   levels={chartLevels.length > 0 ? chartLevels : undefined}
+                  onPickPrice={(price) => setChartPick({ price, at: Date.now() })}
+                  onCreateAlert={(price) =>
+                    createAlert(instrument.symbol, 'above', price, 'Chart level')
+                  }
                 />
 
                 <dl className="market__stats">
@@ -2362,6 +2422,7 @@ export default function App() {
                   maxQuoteAgeSec={settings.limits.maxQuoteAgeSec}
                   remembered={routes[instrument.cls] === activeBrokerConn.id}
                   recommendation={ticketRecommendation}
+                  pickedPrice={chartPick}
                   onRoute={routeBroker}
                   onSubmit={submitOrder}
                 />

@@ -33,7 +33,10 @@ const bridge: BrokerConnection = {
   message: '',
 }
 
-function renderTicket(ins: Instrument) {
+function renderTicket(
+  ins: Instrument,
+  pickedPrice: { price: number; at: number } | null = null,
+) {
   return render(
     <TradeTicket
       instrument={ins}
@@ -42,6 +45,7 @@ function renderTicket(ins: Instrument) {
       activeBrokerId={bridge.id}
       maxQuoteAgeSec={180}
       remembered={false}
+      pickedPrice={pickedPrice}
       recommendation={{
         strategy: null,
         dir: 0,
@@ -80,5 +84,12 @@ describe('order ticket summary', () => {
     // afford (5 at $200) as a dollar amount.
     expect(screen.getByText('$1,000.00')).toBeTruthy()
     expect(screen.queryByText('$5.00')).toBeNull()
+  })
+
+  it('opens a limit order at a price picked on the chart', () => {
+    renderTicket(instrument(Date.now()), { price: 187.25, at: 1 })
+
+    expect(screen.getByDisplayValue('187.25')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Limit' }).getAttribute('aria-pressed')).toBe('true')
   })
 })
