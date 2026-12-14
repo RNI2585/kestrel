@@ -37,8 +37,10 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/exits.ts` — stops, targets and trailing stops attached to positions.
 - `src/brokers.ts` — paper ledger and venue bridge client.
 - `src/alerts.ts` — price alerts, independent of positions.
-- `src/candles.ts` — OHLC aggregation for the candle chart mode.
-- `src/chartStudies.ts` / `src/chartViewport.ts` — SMA/EMA overlays and chart zoom/pan math.
+- `src/candles.ts` — OHLC aggregation used by the SVG chart fallback.
+- `src/chartStudies.ts` / `src/chartViewport.ts` — SMA/EMA overlays and chart zoom/pan math for the fallback chart.
+- `src/components/VelaPriceChart.tsx` — lazy-loads `@luxalgo/vela`, wires the terminal feed, native SMA/EMA studies, plan lines and the accessible price table. Keep the Vela attribution visible.
+- `src/velaBars.ts` / `src/velaFeed.ts` — convert tick history to OHLCV and stream forming bars into Vela without reloading the chart.
 - `src/csv.ts` — CSV escaping and browser download helper for desk exports.
 - `src/feedHealth.ts` — shared feed-health shape used by Settings and the top bar.
 - `src/plans.ts` — public paid tiers; every tier is free during the beta.

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
+  ASSET_CLASSES,
   CLASS_COLOR,
   CRYPTO_SYMBOLS,
   MarketEngine,
@@ -98,7 +99,7 @@ import {
 import type { KestrelApi, ScriptStep } from './scripts'
 import type { ChartPlan, PlanLevel } from './chartPlan'
 import Watchlist from './components/Watchlist'
-import PriceChart from './components/PriceChart'
+import VelaPriceChart from './components/VelaPriceChart'
 import TradeTicket from './components/TradeTicket'
 import PositionCard from './components/PositionCard'
 import AccountPanel from './components/AccountPanel'
@@ -143,8 +144,8 @@ import {
 
 const RANGES = [
   { id: '1H', points: 60 },
-  { id: '1D', points: 160 },
-  { id: '1W', points: 320 },
+  { id: '1D', points: 288 },
+  { id: '1W', points: 336 },
 ] as const
 
 type RangeId = (typeof RANGES)[number]['id']
@@ -2250,17 +2251,38 @@ export default function App() {
                 </div>
 
                 <div className="chartcontrols">
-                  <div className="ranges" role="group" aria-label="Chart range">
-                    {RANGES.map((r) => (
-                      <button
-                        key={r.id}
-                        className={range === r.id ? 'range is-active' : 'range'}
-                        aria-pressed={range === r.id}
-                        onClick={() => setRange(r.id)}
+                  <div className="chartcontrols__left">
+                    <label className="chartpick">
+                      <span className="sr-only">Chart instrument</span>
+                      <select
+                        value={instrument.symbol}
+                        onChange={(event) => setSelected(event.target.value)}
                       >
-                        {r.id}
-                      </button>
-                    ))}
+                        {ASSET_CLASSES.map((cls) => (
+                          <optgroup key={cls} label={cls}>
+                            {engine.instruments
+                              .filter((item) => item.cls === cls)
+                              .map((item) => (
+                                <option key={item.symbol} value={item.symbol}>
+                                  {item.symbol} · {item.name}
+                                </option>
+                              ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="ranges" role="group" aria-label="Chart range">
+                      {RANGES.map((r) => (
+                        <button
+                          key={r.id}
+                          className={range === r.id ? 'range is-active' : 'range'}
+                          aria-pressed={range === r.id}
+                          onClick={() => setRange(r.id)}
+                        >
+                          {r.id}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div className="chartcontrols__right">
                     <div className="chartmode" role="group" aria-label="Chart style">
@@ -2298,10 +2320,11 @@ export default function App() {
                   </div>
                 </div>
 
-                <PriceChart
+                <VelaPriceChart
                   data={chartData}
                   color={CLASS_COLOR[instrument.cls]}
                   label={range}
+                  symbol={instrument.symbol}
                   mode={chartMode}
                   dp={instrument.dp}
                   studies={chartStudies}

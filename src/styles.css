@@ -5930,6 +5930,16 @@ body::before {
 .chart__svg { display: block; width: 100%; height: 300px; overflow: visible; }
 .view--trade .chart__svg { height: 244px; }
 
+.chart__vela {
+  position: relative;
+  height: 300px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.014), transparent 45%);
+}
+.view--trade .chart__vela { height: 244px; }
+.chart__vela canvas { display: block; }
+
 .chart__grid-label {
   position: absolute;
   right: 0;
@@ -6489,6 +6499,29 @@ body::before {
   justify-content: space-between;
   gap: 12px;
   padding: 0 24px 2px;
+}
+.chartcontrols__left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.chartpick select {
+  height: 24px;
+  max-width: 190px;
+  padding: 0 24px 0 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+.chartpick select:hover {
+  border-color: var(--line);
+  color: var(--bone);
 }
 .chartcontrols__right {
   display: inline-flex;

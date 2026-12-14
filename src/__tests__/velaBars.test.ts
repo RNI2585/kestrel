@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest'
+import { barsFromSeries, RANGE_MS, timeframeForRange } from '../velaBars'
+
+const series = Array.from({ length: 288 }, (_, i) => 100 + Math.sin(i / 9) * 4)
+
+describe('Vela bar conversion', () => {
+  it('maps every line sample to a flat OHLCV bar with ascending times', () => {
+    const now = Date.UTC(2026, 11, 13, 12)
+    const bars = barsFromSeries(series, '1D', 'line', now)
+
+    expect(bars).toHaveLength(series.length)
+    expect(bars[0].open).toBe(series[0])
+    expect(bars[0].high).toBe(series[0])
+    expect(bars[0].low).toBe(series[0])
+    expect(bars[0].close).toBe(series[0])
+    expect(bars[0].time).toBeLessThan(bars[bars.length - 1].time)
+    expect(bars[bars.length - 1].time).toBeLessThanOrEqual(now)
+    expect(bars[bars.length - 1].time).toBeGreaterThan(now - 5 * 60 * 1000)
+  })
+
+  it('groups candle mode into 72 valid OHLC bars', () => {
+    const bars = barsFromSeries(series, '1D', 'candles', Date.UTC(2026, 11, 13, 12))
+
+    expect(bars).toHaveLength(72)
+    for (const bar of bars) {
+      expect(bar.high).toBeGreaterThanOrEqual(Math.max(bar.open, bar.close))
+      expect(bar.low).toBeLessThanOrEqual(Math.min(bar.open, bar.close))
+    }
+    expect(bars[0].time).toBeLessThan(bars[bars.length - 1].time)
+  })
+
+  it('uses the timeframe that matches each range', () => {
+    expect(timeframeForRange('1H')).toBe('1m')
+    expect(timeframeForRange('1D')).toBe('5m')
+    expect(timeframeForRange('1W')).toBe('30m')
+    expect(RANGE_MS['1W']).toBe(7 * 24 * 60 * 60 * 1000)
+  })
+})

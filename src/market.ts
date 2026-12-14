@@ -77,7 +77,7 @@ const DEFS: InstrumentDef[] = [
   { symbol: 'NG', name: 'Natural gas', cls: 'Energy', base: 2.684, vol: 0.0022, dp: 3 },
 ]
 
-const HISTORY = 320
+const HISTORY = 400
 
 /** The crypto symbols, derived once so the poller and the socket agree. */
 export const CRYPTO_SYMBOLS = DEFS.filter((d) => d.cls === 'Crypto').map((d) => d.symbol)
