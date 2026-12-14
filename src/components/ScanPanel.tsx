@@ -16,6 +16,7 @@ const REFRESH_MS = 5_000
 
 export default function ScanPanel({ instruments, bot, onOpen }: Props) {
   const [filter, setFilter] = useState<AssetClass | 'All'>('All')
+  const [query, setQuery] = useState('')
   const [scanTick, setScanTick] = useState(0)
 
   useEffect(() => {
@@ -31,9 +32,18 @@ export default function ScanPanel({ instruments, bot, onOpen }: Props) {
     [instruments, bot, filter, scanTick],
   )
 
-  const visibleRows = rows.slice(0, MAX_ROWS)
-  const bullish = rows.filter((r) => r.bias === 'Bullish').length
-  const bearish = rows.filter((r) => r.bias === 'Bearish').length
+  const matches = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return rows
+    return rows.filter(
+      (row) =>
+        row.instrument.symbol.toLowerCase().includes(needle) ||
+        row.instrument.name.toLowerCase().includes(needle),
+    )
+  }, [query, rows])
+  const visibleRows = matches.slice(0, MAX_ROWS)
+  const bullish = matches.filter((r) => r.bias === 'Bullish').length
+  const bearish = matches.filter((r) => r.bias === 'Bearish').length
   const armed = STRATEGIES.find((s) => s.id === bot.strategy)?.name ?? bot.strategy
 
   return (
@@ -49,24 +59,36 @@ export default function ScanPanel({ instruments, bot, onOpen }: Props) {
           </p>
         </div>
         <span className="view__meta">
-          {visibleRows.length < rows.length
-            ? `${visibleRows.length} of ${rows.length} markets · `
+          {visibleRows.length < matches.length
+            ? `${visibleRows.length} of ${matches.length} ${query.trim() ? 'matches' : 'markets'} · `
             : ''}
           {bullish} bullish · {bearish} bearish
         </span>
       </div>
 
-      <div className="scan__filters" role="group" aria-label="Filter markets by asset class">
-        {(['All', ...ASSET_CLASSES] as const).map((cls) => (
-          <button
-            key={cls}
-            className={filter === cls ? 'scan__filter is-active' : 'scan__filter'}
-            aria-pressed={filter === cls}
-            onClick={() => setFilter(cls)}
-          >
-            {cls}
-          </button>
-        ))}
+      <div className="scan__toolbar">
+        <div className="scan__filters" role="group" aria-label="Filter markets by asset class">
+          {(['All', ...ASSET_CLASSES] as const).map((cls) => (
+            <button
+              key={cls}
+              className={filter === cls ? 'scan__filter is-active' : 'scan__filter'}
+              aria-pressed={filter === cls}
+              onClick={() => setFilter(cls)}
+            >
+              {cls}
+            </button>
+          ))}
+        </div>
+        <label className="scan__search">
+          <span>Find</span>
+          <input
+            type="search"
+            value={query}
+            placeholder="Symbol or name"
+            aria-label="Search scanned markets"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
       </div>
 
       <div className="scan">
@@ -78,6 +100,11 @@ export default function ScanPanel({ instruments, bot, onOpen }: Props) {
           <span className="scan__votes-head">Strategy votes</span>
         </div>
 
+        {visibleRows.length === 0 && (
+          <div className="scan__empty" role="status">
+            No markets match {query.trim() ? `“${query.trim()}”` : 'this filter'}.
+          </div>
+        )}
         {visibleRows.map((row) => {
           const { instrument } = row
           return (

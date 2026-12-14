@@ -39,6 +39,14 @@ describe('catalog cache', () => {
     expect(loadCatalogCache(1000 + 7 * 60 * 60 * 1000)?.stale).toBe(true)
   })
 
+  it('keeps a partial directory but retries it on the next load', () => {
+    saveCatalogCache([asset], [{ name: 'NYSE', detail: '1 listed' }], ['Kraken unavailable'], 1000)
+    const loaded = loadCatalogCache(2000)
+    expect(loaded?.assets).toEqual([asset])
+    expect(loaded?.failed).toEqual(['Kraken unavailable'])
+    expect(loaded?.stale).toBe(true)
+  })
+
   it('discards corrupt, empty and expired caches', () => {
     localStorage.setItem('kestrel.catalog.v1', '{bad')
     expect(loadCatalogCache()).toBeNull()

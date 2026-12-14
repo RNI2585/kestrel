@@ -2641,13 +2641,71 @@ h3 {
   box-shadow: 0 0 0 3px var(--panel);
 }
 
+.catalog-pending {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  background: rgba(34, 211, 238, 0.08);
+  color: var(--bone);
+  font-size: 12px;
+}
+
+.scan__empty {
+  padding: 24px 14px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
 /* ---------- market scan ---------- */
+
+.scan__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
 
 .scan__filters {
   display: flex;
   flex-wrap: wrap;
   gap: 2px;
-  margin-bottom: 12px;
+}
+
+.scan__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 220px;
+  flex: 1 1 220px;
+  max-width: 320px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.scan__search span {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.scan__search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--bone);
+  font: inherit;
+  font-size: 12px;
+}
+
+.scan__search input::placeholder {
+  color: var(--faint);
 }
 
 .scan__filter {

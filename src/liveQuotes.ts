@@ -149,6 +149,13 @@ async function fxQuotes(at: number, failed: string[]): Promise<Record<string, Qu
   }
 }
 
+/** Later sources win; this is the precedence used by the desk. */
+export function mergeQuoteSources(
+  ...sources: Record<string, QuoteUpdate>[]
+): Record<string, QuoteUpdate> {
+  return Object.assign({}, ...sources)
+}
+
 /** Pulls every live quote the terminal can reach. Never throws. */
 export async function fetchLiveQuotes(): Promise<LiveSnapshot> {
   const at = Date.now()
@@ -163,7 +170,7 @@ export async function fetchLiveQuotes(): Promise<LiveSnapshot> {
   if (stocks.missed > 0) failed.push(`NYSE missed ${stocks.missed} stock quotes`)
   if (kraken.missed > 0) failed.push(`Kraken missed ${kraken.missed} USD pairs`)
   // Kraken fills gaps; Coinbase stays authoritative for its listed products.
-  const quotes = { ...kraken.quotes, ...stocks.quotes, ...crypto, ...metals, ...fx }
+  const quotes = mergeQuoteSources(kraken.quotes, stocks.quotes, crypto, metals, fx)
   const latestAt = (updates: Record<string, QuoteUpdate>) =>
     Object.values(updates).reduce((latest, quote) => Math.max(latest, quote.at), 0)
   const sources: { name: string; detail: string; at?: number }[] = []

@@ -144,8 +144,10 @@ screener, every USD product on Coinbase Exchange, and every USD pair on Kraken t
 not already list. The watchlist is searchable, virtualises the rendered rows and lets you pin
 favourites, so thousands of symbols do not slow the tape. The chart, alert and script market
 pickers are searchable and render at most 60 matches instead of native option lists. The market
-scan ranks every instrument but renders the top 250 rows. The venue directories and the Kraken
-pair registry are cached in local storage for six hours; after that the next load refreshes them.
+scan ranks every instrument, supports symbol/name search, reuses one strategy pass for both the
+vote column and the recommendation, and renders the top 250 rows. The venue directories and the
+Kraken pair registry are cached in local storage for six hours; a partial directory is kept for
+an instant start but marked stale so the next load retries the failed venue.
 A single Nasdaq screener request quotes the whole NYSE list, one Coinbase stats request quotes its
 USD products, and Kraken tickers are fetched in batches. If the Nasdaq screener fails, the last
 good NYSE snapshot is used for up to fifteen minutes instead of dropping the stock tape.
@@ -181,7 +183,8 @@ profitability ranking. When the bot starts it hydrates verified 1D closes in a p
 (up to 80 stocks and 80 crypto markets per pass) through the same provider path as the chart, then
 scans those bars. The Trading bot panel shows how many markets are verified, and scans use each
 market as it verifies rather than waiting for the whole pass. Verified daily series are persisted
-for 12 hours, so a reload does not re-download that batch. Broker-routed
+for 12 hours, so a reload does not re-download that batch. The store keeps the newest 80 series
+and re-fetches older ones when needed. Broker-routed
 entries still require both verified bars and a streaming live quote, so snapshot-only markets stay
 blocked; paper trading and manual orders are not affected by that automation gate.
 

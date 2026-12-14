@@ -782,33 +782,33 @@ export function marketCondition(history: number[]): MarketCondition {
   return { regime: 'Ranging', volatilityPct }
 }
 
+/** Strategies that are rule-compatible with the current market regime. */
+export function preferredStrategies(regime: MarketRegime): StrategyId[] {
+  return regime === 'Uptrend' || regime === 'Downtrend'
+    ? ['ict', 'momentum', 'breakout', 'macd', 'dip']
+    : ['support', 'meanrev', 'rsi']
+}
+
 /**
- * Selects a rule-compatible setup for the current tape. This is a heuristic
- * fit, not a performance forecast; simulated history remains paper-only.
+ * Selects a setup from signals that a caller has already computed. The scan
+ * uses this so it does not run the same strategies twice per instrument.
  */
-export function matchStrategyToMarket(instrument: Instrument, cfg: BotConfig): StrategyMatch {
-  const condition = marketCondition(instrument.history)
+export function matchStrategyFromSignals(
+  instrument: Instrument,
+  condition: MarketCondition,
+  signals: Partial<Record<StrategyId, Pick<Signal, 'dir' | 'note'>>>,
+): StrategyMatch {
   if (condition.regime === 'Warming up' || condition.regime === 'High volatility') {
     return { ...condition, strategy: null, dir: 0, reason: 'No setup: wait for a clearer market' }
   }
 
-  const preferred: StrategyId[] =
-    condition.regime === 'Uptrend' || condition.regime === 'Downtrend'
-      ? ['ict', 'momentum', 'breakout', 'macd', 'dip']
-      : ['support', 'meanrev', 'rsi']
   const expectedDir = condition.regime === 'Downtrend' ? -1 : 1
   let fallback: StrategyMatch | null = null
 
-  for (const strategy of preferred) {
+  for (const strategy of preferredStrategies(condition.regime)) {
     if (!tradesClass(strategy, instrument.cls)) continue
-    const tuning = { ...defaultParams(strategy), ...(cfg.params[strategy] ?? {}) }
-    const signal = signalFor(
-      strategy,
-      instrument.history,
-      tuning,
-      pipSize(instrument.price, instrument.cls),
-      instrument.historyBars,
-    )
+    const signal = signals[strategy]
+    if (!signal) continue
     const match: StrategyMatch = {
       ...condition,
       strategy,
@@ -830,6 +830,30 @@ export function matchStrategyToMarket(instrument: Instrument, cfg: BotConfig): S
       reason: `No supported strategy for ${instrument.cls}`,
     }
   )
+}
+
+/**
+ * Selects a rule-compatible setup for the current tape. This is a heuristic
+ * fit, not a performance forecast; simulated history remains paper-only.
+ */
+export function matchStrategyToMarket(instrument: Instrument, cfg: BotConfig): StrategyMatch {
+  const condition = marketCondition(instrument.history)
+  if (condition.regime === 'Warming up' || condition.regime === 'High volatility') {
+    return matchStrategyFromSignals(instrument, condition, {})
+  }
+  const signals: Partial<Record<StrategyId, Pick<Signal, 'dir' | 'note'>>> = {}
+  for (const strategy of preferredStrategies(condition.regime)) {
+    if (!tradesClass(strategy, instrument.cls)) continue
+    const tuning = { ...defaultParams(strategy), ...(cfg.params[strategy] ?? {}) }
+    signals[strategy] = signalFor(
+      strategy,
+      instrument.history,
+      tuning,
+      pipSize(instrument.price, instrument.cls),
+      instrument.historyBars,
+    )
+  }
+  return matchStrategyFromSignals(instrument, condition, signals)
 }
 
 /** Cash exposure that keeps the configured stop loss within the risk budget. */

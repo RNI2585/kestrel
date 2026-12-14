@@ -4,7 +4,6 @@ import {
   CLASS_COLOR,
   MarketEngine,
   changePct,
-  cryptoSymbols,
   pipSize,
   providerSymbol,
   type AssetClass,
@@ -62,7 +61,12 @@ import {
   type PriceAlert,
 } from './alerts'
 import { fetchLiveQuotes } from './liveQuotes'
-import { fetchAssetCatalog, krakenPairs, registerKrakenPairs } from './assetCatalog'
+import {
+  coinbaseSymbols,
+  fetchAssetCatalog,
+  krakenPairs,
+  registerKrakenPairs,
+} from './assetCatalog'
 import { loadCatalogCache, saveCatalogCache } from './catalogStore'
 import { fetchHistoricalCandles, isHistorySymbol, previousSessionClose } from './historicalBars'
 import { MIN_VERIFIED_BARS, applyVerifiedHistory } from './verifiedHistory'
@@ -361,6 +365,7 @@ export default function App() {
     added: number
     sources: { name: string; detail: string }[]
     failed: string[]
+    loading?: boolean
   }>({ at: 0, added: 0, sources: [], failed: [] })
   const [brokers, setBrokers] = useState<BrokerConnection[]>(initial.brokers)
   const brokersRef = useRef(brokers)
@@ -411,9 +416,9 @@ export default function App() {
   useEffect(() => {
     // A saved catalog symbol is not in the engine until the directory loads.
     // Wait for that pass before replacing an unknown selection with the default.
-    if (engine.get(selected) || catalogStatus.at === 0) return
+    if (engine.get(selected) || catalogStatus.at === 0 || catalogStatus.loading) return
     setSelected(engine.instruments[0]?.symbol ?? DEFAULT_CHART_PREFS.symbol)
-  }, [engine, selected, catalogStatus.at])
+  }, [engine, selected, catalogStatus.at, catalogStatus.loading])
 
   // A reload should not re-download every daily series before the bot can scan.
   // Re-run when the catalog adds saved symbols so their stored series apply too.
@@ -619,6 +624,7 @@ export default function App() {
     return () => {
       cancelled = true
       controller.abort()
+      setHistoryHydration((state) => (state.running ? { ...state, running: false } : state))
     }
   }, [bot.running, engine, catalogStatus.at])
 
@@ -669,13 +675,17 @@ export default function App() {
         added,
         sources: cached.sources,
         failed: cached.failed,
+        loading: cached.stale,
       })
     }
     if (cached && !cached.stale && catalogRefresh === 0) return
+    setCatalogStatus((state) => ({ ...state, loading: true }))
     void fetchAssetCatalog().then((result) => {
       if (cancelled) return
       const added = engine.addCatalog(result.assets)
-      if (result.assets.length > 0 && result.failed.length === 0) {
+      if (result.assets.length > 0) {
+        // Cache partial directories too: they give the next reload a usable
+        // desk immediately, and `failed` marks the cache stale for a retry.
         saveCatalogCache(result.assets, result.sources, result.failed, Date.now(), krakenPairs())
       }
       if (cached && result.assets.length === 0) {
@@ -684,9 +694,16 @@ export default function App() {
           added,
           sources: cached.sources,
           failed: result.failed,
+          loading: false,
         })
       } else {
-        setCatalogStatus({ at: Date.now(), added, sources: result.sources, failed: result.failed })
+        setCatalogStatus({
+          at: Date.now(),
+          added,
+          sources: result.sources,
+          failed: result.failed,
+          loading: false,
+        })
       }
       if (added > 0) {
         setNow(Date.now())
@@ -743,7 +760,18 @@ export default function App() {
     const push = (quotes: Record<string, QuoteUpdate>) => {
       Object.assign(pendingQuotesRef.current, quotes)
     }
-    const streamSymbols = [...new Set(cryptoSymbols().map(providerSymbol))].slice(0, 80)
+    const listed = coinbaseSymbols()
+    const streamSymbols = [
+      ...new Set(
+        listed.length > 0
+          ? listed
+          : engine.instruments
+              .filter(
+                (instrument) => instrument.cls === 'Crypto' && instrument.source === 'Coinbase',
+              )
+              .map((instrument) => instrument.providerSymbol ?? providerSymbol(instrument.symbol)),
+      ),
+    ].slice(0, 80)
     const stopSocket = startCoinbaseStream(streamSymbols, {
       onQuotes: push,
       onStatus: setStreamStatus,
@@ -759,7 +787,7 @@ export default function App() {
       stopSocket()
       stopBridge()
     }
-  }, [settings.streamUrl, feedNonce])
+  }, [settings.streamUrl, feedNonce, engine.instruments])
 
   // Applied on a short clock rather than per frame, so a busy tape cannot
   // cause a render per trade.
@@ -1778,6 +1806,8 @@ export default function App() {
     }
   }, [])
 
+  const selectedPending =
+    !engine.get(selected) && (catalogStatus.at === 0 || Boolean(catalogStatus.loading))
   const instrument = engine.get(selected) ?? engine.instruments[0]
 
   const holdingRows: { instrument: Instrument; holding: Holding; value: number }[] = []
@@ -3297,6 +3327,12 @@ export default function App() {
               )}
               {view === 'trade' && (
                 <div className="view view--trade">
+                  {selectedPending && (
+                    <div className="catalog-pending" role="status">
+                      Loading {selected} from the venue directory. The desk will switch when it
+                      arrives.
+                    </div>
+                  )}
                   <div className="market">
                     <div className="market__head">
                       <div>

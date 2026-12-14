@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ScanPanel from '../components/ScanPanel'
 import { DEFAULT_BOT } from '../bot'
@@ -32,5 +32,11 @@ describe('ScanPanel', () => {
     )
     expect(container.querySelectorAll('.scan__row')).toHaveLength(250)
     expect(screen.getByText(/250 of 260 markets/)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Search scanned markets'), {
+      target: { value: 'T259' },
+    })
+    expect(container.querySelectorAll('.scan__row')).toHaveLength(1)
+    expect(screen.getByText('T259')).toBeTruthy()
   })
 })

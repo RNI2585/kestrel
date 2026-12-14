@@ -124,6 +124,58 @@ describe('the terminal shell', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'AAPL' })).toBeTruthy())
   }, 30_000)
 
+  it('keeps a saved symbol while a partial catalog retries its failed venue', async () => {
+    localStorage.setItem(
+      'kestrel.profile.v1',
+      JSON.stringify({ name: 'Alex Mercer', email: '', since: Date.now() }),
+    )
+    localStorage.setItem(
+      'kestrel.chart.v1',
+      JSON.stringify({ symbol: 'AAPL', range: '1D', mode: 'candles', studies: {} }),
+    )
+    localStorage.setItem(
+      'kestrel.catalog.v1',
+      JSON.stringify({
+        at: Date.now(),
+        assets: [
+          {
+            symbol: 'MSFT',
+            name: 'Microsoft',
+            cls: 'Stocks',
+            price: 420,
+            source: 'NYSE',
+            rank: 0,
+          },
+        ],
+        sources: [{ name: 'NYSE', detail: '1 listed' }],
+        failed: ['Coinbase unavailable'],
+        krakenPairs: [],
+      }),
+    )
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        const body = url.includes('provider=nasdaq')
+          ? {
+              data: {
+                table: {
+                  rows: [{ symbol: 'AAPL', name: 'Apple', lastsale: '$230', netchange: '1' }],
+                },
+              },
+            }
+          : {}
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }),
+    )
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'AAPL' })).toBeTruthy())
+  }, 30_000)
+
   it('moves the day anchor with a deposit so "today" stays flat', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Continue as guest' }))

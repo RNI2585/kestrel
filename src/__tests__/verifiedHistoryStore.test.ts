@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { MarketEngine, type Instrument } from '../market'
 import {
+  MAX_STORED_SERIES,
   clearVerifiedHistory,
   restoreVerifiedHistory,
   saveVerifiedHistory,
@@ -85,6 +86,20 @@ describe('verified history persistence', () => {
 
     localStorage.setItem('kestrel.verifiedHistory.v1', '{bad')
     expect(restoreVerifiedHistory(engine)).toBe(0)
+  })
+
+  it('keeps only the newest bounded number of series', () => {
+    for (let index = 0; index < MAX_STORED_SERIES + 10; index++) {
+      saveVerifiedHistory(
+        { ...instrument(), symbol: `S${index}` },
+        { bars: bars(), source: 'Yahoo Finance', timeframe: '1D' },
+        1000 + index,
+      )
+    }
+    const target = instrument()
+    target.symbol = 'S0'
+    const engine = { instruments: [target] } as MarketEngine
+    expect(restoreVerifiedHistory(engine, 2000)).toBe(0)
   })
 
   it('does not save short or invalid bars', () => {

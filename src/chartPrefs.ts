@@ -148,7 +148,7 @@ export function loadChartPrefs(): ChartPrefs {
     typeof parsed.symbol === 'string' &&
     parsed.symbol.trim().length > 0 &&
     parsed.symbol.length <= MAX_SYMBOL_LENGTH
-      ? parsed.symbol.trim()
+      ? parsed.symbol.trim().toUpperCase()
       : DEFAULT_CHART_PREFS.symbol
 
   return {
@@ -163,7 +163,10 @@ export function loadChartPrefs(): ChartPrefs {
 /** Saves the chart setup; a full storage quota must not break the desk. */
 export function saveChartPrefs(prefs: ChartPrefs): boolean {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({ ...prefs, symbol: prefs.symbol.trim().toUpperCase() }),
+    )
     return true
   } catch {
     return false

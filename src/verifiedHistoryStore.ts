@@ -6,6 +6,8 @@ import { MAX_BOT_BARS, applyVerifiedHistory, validBars } from './verifiedHistory
 const KEY = 'kestrel.verifiedHistory.v1'
 const MAX_BYTES = 2_000_000
 const MAX_AGE_MS = 12 * 60 * 60 * 1000
+/** Keep the newest series; older ones are re-fetched when needed. */
+export const MAX_STORED_SERIES = 80
 
 interface StoredEntry {
   source: string
@@ -39,17 +41,29 @@ function read(): Store {
       if (!source || !Number.isFinite(at) || at <= 0 || !bars || !validBars(bars)) continue
       entries[symbol] = { source, at, bars: bars.slice(-MAX_BOT_BARS) }
     }
-    return { version: 1, entries }
+    const newest = Object.entries(entries)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, MAX_STORED_SERIES)
+    return { version: 1, entries: Object.fromEntries(newest) }
   } catch {
     return empty()
   }
 }
 
 function trim(store: Store): void {
-  while (JSON.stringify(store).length > MAX_BYTES) {
+  const entries = Object.entries(store.entries)
+  if (entries.length > MAX_STORED_SERIES) {
+    entries
+      .sort((a, b) => a[1].at - b[1].at)
+      .slice(0, entries.length - MAX_STORED_SERIES)
+      .forEach(([symbol]) => delete store.entries[symbol])
+  }
+  let raw = JSON.stringify(store)
+  while (raw.length > MAX_BYTES) {
     const oldest = Object.entries(store.entries).sort((a, b) => a[1].at - b[1].at)[0]
     if (!oldest) return
     delete store.entries[oldest[0]]
+    raw = JSON.stringify(store)
   }
 }
 

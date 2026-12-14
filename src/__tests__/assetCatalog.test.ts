@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { parseCoinbaseCatalog, parseKrakenCatalog, parseNyseCatalog } from '../assetCatalog'
+import {
+  clearKrakenPairs,
+  fetchKrakenQuotes,
+  parseCoinbaseCatalog,
+  parseKrakenCatalog,
+  parseNyseCatalog,
+  registerKrakenPairs,
+} from '../assetCatalog'
 import { clearHistoryCache, fetchHistoricalCandles, isHistorySymbol } from '../historicalBars'
 import { MarketEngine, cryptoSymbols, deskSymbol, providerSymbol, stockSymbols } from '../market'
 import { fetchNyseHistory } from '../nyse'
 
 afterEach(() => {
   clearHistoryCache()
+  clearKrakenPairs()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -96,6 +105,32 @@ describe('venue asset catalogs', () => {
       { symbol: 'DOGE', pair: 'XDGUSD' },
       { symbol: 'ETH', pair: 'XETHZUSD' },
     ])
+  })
+
+  it('batches Kraken ticker requests in groups of fifty', async () => {
+    registerKrakenPairs(
+      Array.from({ length: 120 }, (_, index) => ({
+        symbol: `P${index}`,
+        pair: `P${index}USD`,
+      })),
+    )
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const pairs = (url.searchParams.get('pairs') ?? '').split(',').filter(Boolean)
+      const result = Object.fromEntries(
+        pairs.map((pair, index) => [pair, { c: [String(10 + index)], o: '9' }]),
+      )
+      return new Response(JSON.stringify({ result }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await fetchKrakenQuotes(1000)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(Object.keys(result.quotes)).toHaveLength(120)
+    expect(result.missed).toBe(0)
   })
 
   it('merges a catalog into the engine and registers its symbols', () => {

@@ -28,6 +28,11 @@ describe('chart preferences', () => {
     expect(loadChartPrefs()).toEqual(prefs)
   })
 
+  it('normalizes saved symbols to upper case', () => {
+    saveChartPrefs({ ...DEFAULT_CHART_PREFS, symbol: ' aapl ' })
+    expect(loadChartPrefs().symbol).toBe('AAPL')
+    expect(localStorage.getItem(KEY)).toContain('"symbol":"AAPL"')
+  })
   it('drops unknown ranges, modes and studies', () => {
     localStorage.setItem(
       KEY,

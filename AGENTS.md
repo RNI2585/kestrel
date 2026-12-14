@@ -50,19 +50,19 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/components/Proposals.tsx` — reviewed proposal inbox with desk opinions and a hard approval gate.
 - `src/market.ts` — instruments, dynamic symbol registry, catalog merge, collision-safe desk symbols (`ABT` vs `ABT.CB`) and the simulated tape; `liveQuotes.ts` and `quoteStream.ts` add the key-less feeds.
 - `src/assetCatalog.ts` — loads every NYSE listing from Nasdaq's screener, every Coinbase USD product and every extra Kraken USD pair; `/api/feed` proxies Nasdaq and Kraken. Kraken's legacy XBT/XDG codes are normalized to BTC/DOGE, and the full Kraken pair registry is kept so Coinbase outages can fall back. The watchlist is searchable and virtualised because the catalog is thousands of symbols.
-- `src/catalogStore.ts` — six-hour local-storage cache of the venue directories and the Kraken pair registry, with validation and stale-cache startup; legacy caches without the pair registry are discarded.
-- `src/liveQuotes.ts` — one Nasdaq screener request quotes the full NYSE list, one Coinbase stats request quotes its USD products, and Kraken tickers are batched.
+- `src/catalogStore.ts` — six-hour local-storage cache of the venue directories and the Kraken pair registry, with validation and stale-cache startup; partial directories are kept but marked stale so failed venues retry on the next load; legacy caches without the pair registry are discarded.
+- `src/liveQuotes.ts` — one Nasdaq screener request quotes the full NYSE list, one Coinbase stats request quotes its USD products, and Kraken tickers are batched. Later sources override earlier ones, so Coinbase stays authoritative; the socket stream is filtered to Coinbase-listed products when the catalog is known.
 - `src/bot.ts` / `src/risk.ts` — strategies, sizing and the entry governor.
 - `src/exits.ts` — stops, targets and trailing stops attached to positions.
 - `src/brokers.ts` — paper ledger and venue bridge client.
 - `src/alerts.ts` — price alerts, independent of positions.
 - `src/candles.ts` — OHLC aggregation used by the SVG chart fallback.
-- `src/chartPrefs.ts` — persisted chart symbol/range/style/study preferences.
+- `src/chartPrefs.ts` — persisted chart symbol/range/style/study preferences; symbols are normalized to upper case on load and save.
 - `src/historicalBars.ts` — OHLC history: Coinbase then Kraken for crypto, NYSE daily for stock 1W/1M, Yahoo via `/api/history` for intraday stocks and other markets, with query2 fallback, one retry after a rate limit, short cache, stale-cache fallback and 4H aggregation.
 - `src/nyse.ts` — NYSE quote/history parser, daily fetch and stock snapshot poller; the bulk screener keeps a fifteen-minute last-good cache and backs off after failures.
 - `src/components` — grouped Nexus rail is rendered in `App.tsx`; the dock is the phone-only shortcut.
 - `src/verifiedHistory.ts` — validates provider bars, copies the close series onto an instrument, and keeps the OHLCV bars for OHLC-aware tools; this is what sets `historyVerified`.
-- `src/verifiedHistoryStore.ts` — bounded 12-hour local-storage persistence for verified daily series, restored on reload.
+- `src/verifiedHistoryStore.ts` — bounded 12-hour local-storage persistence for verified daily series, keeping the newest 80 series and restoring them on reload.
 - `src/chartDrawings.ts` — per-symbol drawing documents in local storage.
 - `src/chartViewportStore.ts` — per-symbol/range visible time window in local storage.
 - `src/components/VelaPriceChart.tsx` — Vela chart, studies, zoom, PNG, click-to-price, alerts at the picked level, drawing groups, toolbar state, viewport restore and the live position entry/stop/target levels plus P&L badge.
@@ -87,7 +87,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `supabase/migrations/` — billing tables; `supabase/functions/billing-webhook/` — signed Paddle/Paystack webhook.
 - `src/components/CommandPalette.tsx` — Cmd/Ctrl+K navigation and actions.
 - `src/components/InstrumentPicker.tsx` — searchable chart/alert/script market picker; renders at most 60 rows so the full catalog never becomes thousands of native options. `MarketEngine` replaces its `instruments` array after catalog additions so React sees the change.
-- `src/components/ScanPanel.tsx` — ranks the full catalog but renders the top 250 rows; the expensive full scan refreshes on a five-second clock rather than on every quote tick.
+- `src/components/ScanPanel.tsx` — ranks the full catalog, supports symbol/name search, and renders the top 250 rows; the expensive full scan refreshes on a five-second clock rather than on every quote tick. `scanMarkets` reuses its strategy signals for the vote column and the recommendation.
 - `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host and `/api/history` proxy.
 - `public/landing/` — static marketing, pricing and legal pages served at `/landing/` for Paddle review.
 

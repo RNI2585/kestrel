@@ -72,15 +72,18 @@ export function loadCatalogCache(now = Date.now()): CatalogCache | null {
     if (!Array.isArray(parsed.assets) || !Array.isArray(parsed.krakenPairs)) return null
     const assets = parsed.assets.filter(isAsset).slice(0, MAX_ASSETS)
     if (assets.length === 0) return null
+    const failed = Array.isArray(parsed.failed)
+      ? parsed.failed.filter((item): item is string => typeof item === 'string')
+      : []
     return {
       at: parsed.at,
       assets,
       sources: Array.isArray(parsed.sources) ? parsed.sources.filter(isSource) : [],
-      failed: Array.isArray(parsed.failed)
-        ? parsed.failed.filter((item): item is string => typeof item === 'string')
-        : [],
+      failed,
       krakenPairs: parsed.krakenPairs.filter(isKrakenPair).slice(0, 2000),
-      stale: now - parsed.at > TTL_MS,
+      // A partial directory is useful for an instant start, but it must be
+      // refreshed on the next load so the failed venue gets another chance.
+      stale: now - parsed.at > TTL_MS || failed.length > 0,
     }
   } catch {
     return null
