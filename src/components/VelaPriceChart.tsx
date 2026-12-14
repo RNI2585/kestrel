@@ -299,13 +299,15 @@ export default function VelaPriceChart({
   const reset = () => chartRef.current?.setVisibleRangePreset('ALL')
 
   const savePng = () => {
-    const url = chartRef.current?.renderer.screenshot()
+    const url = chartRef.current?.renderer.screenshot?.()
     if (!url) return
     const link = document.createElement('a')
     link.href = url
     link.download = `kestrel-${symbol}-${label}-${mode}.png`
     link.rel = 'noopener'
+    document.body.appendChild(link)
     link.click()
+    link.remove()
   }
 
   if (!canUseVela || velaFailed) {
