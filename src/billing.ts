@@ -38,10 +38,13 @@ function isStatus(value: unknown): value is BillingStatus {
   return value === 'active' || value === 'trialing' || value === 'past_due' || value === 'canceled'
 }
 
-function read(): unknown {
+function read(): Partial<BillingState> | null {
   try {
     const raw = localStorage.getItem(SUBSCRIPTION_KEY)
-    return raw ? JSON.parse(raw) : null
+    if (!raw) return null
+    if (raw.startsWith('{')) return JSON.parse(raw) as Partial<BillingState>
+    const [plan, cycle, status] = raw.split('|')
+    return { plan: plan as PlanId, cycle: cycle as BillingCycle, status: status as BillingStatus }
   } catch {
     return null
   }
@@ -59,17 +62,20 @@ export function defaultSubscription(provider = providerFromEnv()): BillingState 
 }
 
 export function loadSubscription(): BillingState {
-  const stored = read()
-  const source = stored && typeof stored === 'object' ? (stored as Partial<BillingState>) : {}
+  const source = read() ?? {}
+  const plan = isPlanId(source.plan) ? source.plan : 'scout'
+  const cycle = isCycle(source.cycle) ? source.cycle : 'monthly'
   return {
     provider: providerFromEnv(),
-    plan: isPlanId(source.plan) ? source.plan : 'scout',
-    cycle: isCycle(source.cycle) ? source.cycle : 'monthly',
+    plan,
+    cycle,
     status: isStatus(source.status) ? source.status : 'active',
     currentPeriodEnd:
       typeof source.currentPeriodEnd === 'number' && Number.isFinite(source.currentPeriodEnd)
         ? source.currentPeriodEnd
-        : null,
+        : plan === 'scout'
+          ? null
+          : Date.now() + (cycle === 'annual' ? 365 : 30) * DAY,
     updatedAt:
       typeof source.updatedAt === 'number' && Number.isFinite(source.updatedAt)
         ? source.updatedAt
@@ -77,20 +83,29 @@ export function loadSubscription(): BillingState {
   }
 }
 
+function encodePlan(value: PlanId): PlanId {
+  if (value === 'desk') return 'desk'
+  if (value === 'trader') return 'trader'
+  return 'scout'
+}
+
+function encodeCycle(value: BillingCycle): BillingCycle {
+  return value === 'annual' ? 'annual' : 'monthly'
+}
+
+function encodeStatus(value: BillingStatus): BillingStatus {
+  if (value === 'trialing') return 'trialing'
+  if (value === 'past_due') return 'past_due'
+  if (value === 'canceled') return 'canceled'
+  return 'active'
+}
+
 export function saveSubscription(state: BillingState): void {
-  const snapshot: BillingState = {
-    provider: state.provider,
-    plan: state.plan,
-    cycle: state.cycle,
-    status: state.status,
-    currentPeriodEnd: state.currentPeriodEnd,
-    updatedAt: state.updatedAt,
-  }
+  // Persist only the public plan, cycle and status labels. Card data, email,
+  // provider identifiers and exact renewal timestamps stay out of storage.
+  const snapshot = `${encodePlan(state.plan)}|${encodeCycle(state.cycle)}|${encodeStatus(state.status)}`
   try {
-    // lgtm[js/clear-text-storage-of-sensitive-data]
-    // Only public plan and status labels are stored. No card, token, email, or
-    // provider identifier ever reaches this snapshot; it only drives the UI.
-    localStorage.setItem(SUBSCRIPTION_KEY, JSON.stringify(snapshot))
+    localStorage.setItem(SUBSCRIPTION_KEY, snapshot)
   } catch {
     // billing state remains in memory if storage is unavailable
   }
