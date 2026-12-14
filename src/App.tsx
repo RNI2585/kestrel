@@ -2116,7 +2116,15 @@ export default function App() {
     historicalBars?.symbol === instrument.symbol && historicalBars.range === range
       ? historicalBars.bars
       : undefined
-  const chartData = chartBars ? chartBars.map((bar) => bar.close) : instrument.history.slice(-rangePoints)
+  const rangeMs = CHART_RANGES.find((item) => item.id === range)?.ms ?? 0
+  const chartWindowBars = chartBars
+    ? chartBars.filter(
+        (bar) => bar.time >= (chartBars[chartBars.length - 1]?.time ?? 0) - rangeMs,
+      )
+    : undefined
+  const chartData = chartWindowBars
+    ? chartWindowBars.map((bar) => bar.close)
+    : instrument.history.slice(-rangePoints)
   const chartHistoryVerified = Boolean(chartBars?.length) || Boolean(instrument.historyVerified)
   const chartHistoryLabel = chartBars?.length
     ? 'Coinbase candles'

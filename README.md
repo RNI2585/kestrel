@@ -131,7 +131,8 @@ studies) persist in local storage. Available studies are SMA, EMA, Bollinger Ban
 MACD, Stochastic, ATR, Volume, Supertrend, Keltner Channels, Donchian Channels and OBV;
 oscillator studies open their own pane.
 
-For crypto symbols the chart requests real OHLC candles from Coinbase Exchange. If that request
+For crypto symbols the chart requests real OHLC candles from Coinbase Exchange, including extra
+history so studies such as SMA 20 and RSI 14 have enough bars on short ranges. If that request
 fails, or for stocks, metals, FX and energy, the chart falls back to the simulated close history.
 Real crypto candles do not unlock broker-routed bot entries: the bot still requires verified
 historical candles for every asset class it trades, so that automation gate stays closed. Live

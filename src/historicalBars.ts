@@ -66,7 +66,8 @@ export async function fetchCryptoCandles(
   const granularity = GRANULARITY[range]
   if (!window || !granularity) return null
 
-  const start = new Date(now - window.ms).toISOString()
+  const historyMs = Math.max(window.ms, 300 * granularity * 1000)
+  const start = new Date(now - historyMs).toISOString()
   const end = new Date(now).toISOString()
   const url =
     `https://api.exchange.coinbase.com/products/${symbol}-USD/candles` +

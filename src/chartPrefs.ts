@@ -73,7 +73,7 @@ export const STUDY_DEFS: StudyDef[] = [
   { id: 'macd', label: 'MACD', velaType: 'macd', overlay: false },
   { id: 'stochastic', label: 'Stochastic', velaType: 'stochastic', overlay: false },
   { id: 'atr', label: 'ATR 14', velaType: 'average-true-range', overlay: false },
-  { id: 'volume', label: 'Volume', velaType: 'volume', overlay: false },
+  { id: 'volume', label: 'Volume', velaType: 'volume', overlay: true },
   { id: 'supertrend', label: 'Supertrend', velaType: 'supertrend', overlay: true },
   { id: 'keltner', label: 'Keltner Channels', velaType: 'keltner-channels', overlay: true },
   { id: 'donchian', label: 'Donchian Channels', velaType: 'donchian-channels', overlay: true },

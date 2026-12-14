@@ -5,7 +5,7 @@ import { STUDY_DEFS } from '../chartPrefs'
 import type { PlanLevel } from '../chartPlan'
 import { price as fmtPrice, signedPct } from '../format'
 import { KestrelFeed } from '../velaFeed'
-import { barsFromSeries, timeframeForRange } from '../velaBars'
+import { barsFromSeries, RANGE_MS, timeframeForRange } from '../velaBars'
 import PriceChart from './PriceChart'
 
 const TONE: Record<PlanLevel['tone'], string> = {
@@ -99,10 +99,16 @@ export default function VelaPriceChart({
   const [velaFailed, setVelaFailed] = useState(false)
   const canUseVela = useMemo(supportsVela, [])
 
-  const clean = useMemo(
-    () => (bars && bars.length > 0 ? bars.map((bar) => bar.close) : data).filter((value) => Number.isFinite(value)),
-    [bars, data],
-  )
+  const rangeMs = RANGE_MS[label] ?? RANGE_MS['1D']
+  const clean = useMemo(() => {
+    const source =
+      bars && bars.length > 0
+        ? bars
+            .filter((bar) => bar.time >= bars[bars.length - 1].time - rangeMs)
+            .map((bar) => bar.close)
+        : data
+    return source.filter((value) => Number.isFinite(value))
+  }, [bars, data, rangeMs])
   const first = clean[0] ?? 0
   const last = clean[clean.length - 1] ?? 0
   const change = first > 0 ? ((last - first) / first) * 100 : 0
@@ -164,10 +170,9 @@ export default function VelaPriceChart({
       const { Vela } = await import('@luxalgo/vela')
       if (cancelled || !host) return
 
-      const initialBars =
-        barsRef.current && barsRef.current.length > 1
-          ? barsRef.current
-          : barsFromSeries(dataRef.current, label, modeRef.current)
+      const realBars = barsRef.current && barsRef.current.length > 1 ? barsRef.current : null
+      const initialBars = realBars ?? barsFromSeries(dataRef.current, label, modeRef.current)
+      const lastBar = initialBars[initialBars.length - 1]
       feed.setBars(symbol, initialBars)
       chart = new Vela(host, {
         symbol: `kestrel:${symbol}`,
@@ -178,7 +183,9 @@ export default function VelaPriceChart({
         drawings: false,
         currentPriceLine: true,
         animations: { intro: false },
-        visibleRange: 'ALL',
+        visibleRange: realBars
+          ? { from: lastBar.time - rangeMs, to: lastBar.time }
+          : 'ALL',
       })
       chart.data.registerProvider('kestrel', feed)
       chartRef.current = chart
@@ -216,7 +223,7 @@ export default function VelaPriceChart({
       studyHandles.clear()
       levelIdsRef.current = []
     }
-  }, [canUseVela, velaFailed, hasData, symbol, label, mode, bars, syncStudies, syncLevels])
+  }, [canUseVela, velaFailed, hasData, symbol, label, mode, bars, rangeMs, syncStudies, syncLevels])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -263,11 +270,7 @@ export default function VelaPriceChart({
     }
 
     if (chart && feed.needsRebase(symbol, first)) {
-      const initialBars =
-        barsRef.current && barsRef.current.length > 1
-          ? barsRef.current
-          : barsFromSeries(dataRef.current, label, modeRef.current)
-      feed.setBars(symbol, initialBars)
+      feed.setBars(symbol, barsFromSeries(dataRef.current, label, modeRef.current))
       void chart
         .setMarket({
           symbol: `kestrel:${symbol}`,
