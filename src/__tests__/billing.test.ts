@@ -2,18 +2,18 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   activateMockPlan,
-  cancelBilling,
+  cancelSubscription,
   checkoutReady,
-  defaultBilling,
-  loadBilling,
-  saveBilling,
+  defaultSubscription,
+  loadSubscription,
+  saveSubscription,
 } from '../billing'
 
 beforeEach(() => localStorage.clear())
 
 describe('billing', () => {
   it('starts on the free plan in local test mode', () => {
-    const billing = loadBilling()
+    const billing = loadSubscription()
     expect(billing.provider).toBe('mock')
     expect(billing.plan).toBe('scout')
     expect(billing.status).toBe('active')
@@ -29,14 +29,14 @@ describe('billing', () => {
   })
 
   it('persists and reloads the selected plan', () => {
-    saveBilling(activateMockPlan('desk', 'annual', 'mock'))
-    const loaded = loadBilling()
+    saveSubscription(activateMockPlan('desk', 'annual', 'mock'))
+    const loaded = loadSubscription()
     expect(loaded.plan).toBe('desk')
     expect(loaded.cycle).toBe('annual')
   })
 
   it('cancels back to the free plan', () => {
-    const billing = cancelBilling('mock')
+    const billing = cancelSubscription('mock')
     expect(billing.plan).toBe('scout')
     expect(billing.status).toBe('canceled')
     expect(billing.currentPeriodEnd).toBeNull()
@@ -50,13 +50,13 @@ describe('billing', () => {
 
   it('ignores malformed stored state', () => {
     localStorage.setItem('kestrel.billing.v1', JSON.stringify({ plan: 'nope', cycle: 'weekly' }))
-    const billing = loadBilling()
+    const billing = loadSubscription()
     expect(billing.plan).toBe('scout')
     expect(billing.cycle).toBe('monthly')
   })
 
   it('exposes a default shape for tests and callers', () => {
-    expect(defaultBilling('paystack')).toMatchObject({
+    expect(defaultSubscription('paystack')).toMatchObject({
       provider: 'paystack',
       plan: 'scout',
       cycle: 'monthly',

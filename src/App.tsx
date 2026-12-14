@@ -74,11 +74,11 @@ import { restoreVerifiedHistory, saveVerifiedHistory } from './verifiedHistorySt
 import type { FeedHealth } from './feedHealth'
 import {
   activateMockPlan,
-  cancelBilling as cancelBillingState,
-  loadBilling,
+  cancelSubscription as cancelSubscriptionState,
+  loadSubscription,
   openPaddleCheckout,
   openPaystackCheckout,
-  saveBilling,
+  saveSubscription,
   type BillingCycle,
   type BillingState,
   type PaidPlanId,
@@ -640,7 +640,7 @@ export default function App() {
   }, [])
 
   const [profile, setProfile] = useState<Profile | null>(loadProfile)
-  const [billing, setBilling] = useState<BillingState>(loadBilling)
+  const [subscription, setSubscription] = useState<BillingState>(loadSubscription)
   const [billingNotice, setBillingNotice] = useState('')
   const [settings, setSettings] = useState<Settings>(loadSettings)
   const settingsRef = useRef(settings)
@@ -2826,28 +2826,28 @@ export default function App() {
     setView('trade')
   }
 
-  const commitBilling = (next: BillingState) => {
-    saveBilling(next)
-    setBilling(next)
+  const commitSubscription = (next: BillingState) => {
+    saveSubscription(next)
+    setSubscription(next)
   }
 
   const activateMockBilling = (plan: PaidPlanId, cycle: BillingCycle) => {
-    const next = activateMockPlan(plan, cycle, billing.provider)
-    commitBilling(next)
+    const next = activateMockPlan(plan, cycle, subscription.provider)
+    commitSubscription(next)
     setBillingNotice(
       `${PLANS.find((entry) => entry.id === plan)?.name ?? plan} test plan active. No card was charged.`,
     )
   }
 
   const cancelBillingPlan = () => {
-    commitBilling(cancelBillingState(billing.provider))
+    commitSubscription(cancelSubscriptionState(subscription.provider))
     setBillingNotice('Plan canceled. The desk is back on Scout.')
   }
 
   const startCheckout = async (plan: PaidPlanId, cycle: BillingCycle) => {
     if (!profile) throw new Error('Sign in before starting checkout.')
     setBillingNotice('')
-    if (billing.provider === 'paddle') {
+    if (subscription.provider === 'paddle') {
       await openPaddleCheckout(plan, cycle, profile.email, () => {
         activateMockBilling(plan, cycle)
         setBillingNotice('Paddle sandbox payment completed. The test plan is now active.')
@@ -2856,7 +2856,7 @@ export default function App() {
       setBillingNotice(message)
       return message
     }
-    if (billing.provider === 'paystack') {
+    if (subscription.provider === 'paystack') {
       await openPaystackCheckout(
         plan,
         cycle,
@@ -3606,7 +3606,7 @@ export default function App() {
                     setFeedNonce((n) => n + 1)
                     setCatalogRefresh((n) => n + 1)
                   }}
-                  billing={billing}
+                  billing={subscription}
                   billingNotice={billingNotice}
                   onCheckout={startCheckout}
                   onActivateMock={activateMockBilling}

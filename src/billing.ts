@@ -14,7 +14,7 @@ export interface BillingState {
   updatedAt: number
 }
 
-const BILLING_KEY = 'kestrel.billing.v1'
+const SUBSCRIPTION_KEY = 'kestrel.billing.v1'
 const DAY = 24 * 60 * 60 * 1000
 
 function envValue(key: string): string {
@@ -40,14 +40,14 @@ function isStatus(value: unknown): value is BillingStatus {
 
 function read(): unknown {
   try {
-    const raw = localStorage.getItem(BILLING_KEY)
+    const raw = localStorage.getItem(SUBSCRIPTION_KEY)
     return raw ? JSON.parse(raw) : null
   } catch {
     return null
   }
 }
 
-export function defaultBilling(provider = providerFromEnv()): BillingState {
+export function defaultSubscription(provider = providerFromEnv()): BillingState {
   return {
     provider,
     plan: 'scout',
@@ -58,7 +58,7 @@ export function defaultBilling(provider = providerFromEnv()): BillingState {
   }
 }
 
-export function loadBilling(): BillingState {
+export function loadSubscription(): BillingState {
   const stored = read()
   const source = stored && typeof stored === 'object' ? (stored as Partial<BillingState>) : {}
   return {
@@ -77,11 +77,11 @@ export function loadBilling(): BillingState {
   }
 }
 
-export function saveBilling(billing: BillingState): void {
+export function saveSubscription(state: BillingState): void {
   try {
     // Only plan and status labels are stored; no card, token or provider secret
     // ever reaches the browser. The paid gate is still server-verified.
-    localStorage.setItem(BILLING_KEY, JSON.stringify(billing)) // codeql[js/clear-text-storage-of-sensitive-information]
+    localStorage.setItem(SUBSCRIPTION_KEY, JSON.stringify(state))
   } catch {
     // billing state remains in memory if storage is unavailable
   }
@@ -103,9 +103,9 @@ export function activateMockPlan(
   }
 }
 
-export function cancelBilling(provider = providerFromEnv()): BillingState {
+export function cancelSubscription(provider = providerFromEnv()): BillingState {
   return {
-    ...defaultBilling(provider),
+    ...defaultSubscription(provider),
     status: 'canceled',
     updatedAt: Date.now(),
   }

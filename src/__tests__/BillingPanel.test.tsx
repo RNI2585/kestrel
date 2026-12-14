@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import BillingPanel from '../components/BillingPanel'
-import { activateMockPlan, defaultBilling } from '../billing'
+import { activateMockPlan, defaultSubscription } from '../billing'
 
 afterEach(cleanup)
 
@@ -10,7 +10,7 @@ describe('BillingPanel', () => {
   it('shows the current plan and local test mode', () => {
     render(
       <BillingPanel
-        billing={defaultBilling('mock')}
+        billing={defaultSubscription('mock')}
         onCheckout={vi.fn()}
         onActivateMock={vi.fn()}
         onCancel={vi.fn()}
@@ -25,7 +25,7 @@ describe('BillingPanel', () => {
     const onActivateMock = vi.fn()
     render(
       <BillingPanel
-        billing={defaultBilling('mock')}
+        billing={defaultSubscription('mock')}
         onCheckout={vi.fn()}
         onActivateMock={onActivateMock}
         onCancel={vi.fn()}
@@ -42,7 +42,7 @@ describe('BillingPanel', () => {
     const onActivateMock = vi.fn()
     render(
       <BillingPanel
-        billing={defaultBilling('mock')}
+        billing={defaultSubscription('mock')}
         onCheckout={vi.fn()}
         onActivateMock={onActivateMock}
         onCancel={vi.fn()}
