@@ -8,7 +8,13 @@ afterEach(cleanup)
 const commands: Command[] = [
   { id: 'desk', label: 'Desk', hint: 'Chart & ticket', group: 'Go to', run: vi.fn() },
   { id: 'scan', label: 'Scan', hint: 'Ranked signals', group: 'Go to', run: vi.fn() },
-  { id: 'reset', label: 'Reset day anchor', hint: 'Start a fresh risk day', group: 'Actions', run: vi.fn() },
+  {
+    id: 'reset',
+    label: 'Reset day anchor',
+    hint: 'Start a fresh risk day',
+    group: 'Actions',
+    run: vi.fn(),
+  },
 ]
 
 function renderPalette(open = true) {

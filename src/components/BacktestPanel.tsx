@@ -1,17 +1,24 @@
 import { useId, useState } from 'react'
 import {
+  MIN_REAL_BARS,
+  MIN_WALK_FORWARD_BARS,
   runBacktest,
   walkForward,
   type BacktestResult,
   type WalkForwardResult,
 } from '../backtest'
-import { STRATEGIES, type BotConfig } from '../bot'
+import { STRATEGIES, withRisk, type BotConfig } from '../bot'
 import type { Instrument } from '../market'
 import { money, signedPct } from '../format'
 
 interface Props {
   instrument: Instrument
   bot: BotConfig
+  /** Real closes for the selected instrument, when the chart has provider bars. */
+  history?: number[]
+  historySource?: string
+  /** Starts the tested model on the paper ledger. */
+  onExecute: (config: BotConfig, mode: 'auto' | 'approval', label: string) => void
 }
 
 interface CostRow {
@@ -29,15 +36,31 @@ const COST_LADDER = [
   { label: '40 bps', spreadBps: 40, slippageBps: 40 },
 ]
 
-export default function BacktestPanel({ instrument, bot }: Props) {
+export default function BacktestPanel({
+  instrument,
+  bot,
+  history,
+  historySource,
+  onExecute,
+}: Props) {
   const [result, setResult] = useState<BacktestResult | null>(null)
   const [costs, setCosts] = useState<CostRow[]>([])
   const [walk, setWalk] = useState<WalkForwardResult | null>(null)
   const [running, setRunning] = useState<'backtest' | 'walk' | null>(null)
+  const [executed, setExecuted] = useState<{ label: string; mode: 'auto' | 'approval' } | null>(
+    null,
+  )
+  const [testedConfig, setTestedConfig] = useState<BotConfig | null>(null)
+  const [walkConfig, setWalkConfig] = useState<BotConfig | null>(null)
   const strategy = STRATEGIES.find((s) => s.id === bot.strategy)
+  const realSeries = history && history.length >= MIN_REAL_BARS ? history : undefined
+  const walkSeries = history && history.length >= MIN_WALK_FORWARD_BARS ? history : undefined
+  const sourceLabel = realSeries ? (historySource ?? 'verified bars') : 'synthetic tape'
 
   const run = () => {
     const seed = Math.floor(Math.random() * 2 ** 30)
+    setExecuted(null)
+    setTestedConfig(bot)
     setRunning('backtest')
     // let the button show its state before the replay blocks the frame
     window.setTimeout(() => {
@@ -50,6 +73,7 @@ export default function BacktestPanel({ instrument, bot }: Props) {
           startPrice: instrument.base,
           cfg: bot,
           seed,
+          series: realSeries,
           spreadBps: cost.spreadBps,
           slippageBps: cost.slippageBps,
         }),
@@ -62,6 +86,8 @@ export default function BacktestPanel({ instrument, bot }: Props) {
 
   /** Fits exits on one set of tapes and scores the winner on unseen ones. */
   const runWalkForward = () => {
+    setExecuted(null)
+    setWalkConfig(bot)
     setRunning('walk')
     window.setTimeout(() => {
       setWalk(
@@ -77,6 +103,7 @@ export default function BacktestPanel({ instrument, bot }: Props) {
           trainSeeds: [11, 12, 13],
           testSeeds: [91, 92, 93],
           ticks: 400,
+          series: walkSeries,
           spreadBps: 5,
           slippageBps: 5,
         }),
@@ -86,6 +113,35 @@ export default function BacktestPanel({ instrument, bot }: Props) {
   }
 
   const positive = (result?.returnPct ?? 0) >= 0
+  const tested = testedConfig ?? bot
+  const testedStrategy = STRATEGIES.find((s) => s.id === tested.strategy)
+  const fittedBase = walkConfig ?? bot
+  const executionTargets = [
+    ...(result
+      ? [
+          {
+            id: 'tested',
+            label: 'Tested setup',
+            detail: `${testedStrategy?.name ?? tested.strategy} · ${result.trades} trades · ${signedPct(result.returnPct)}`,
+            config: tested,
+          },
+        ]
+      : []),
+    ...(walk
+      ? [
+          {
+            id: 'fitted',
+            label: 'Walk-forward fit',
+            detail: `${walk.fitted.stopPct}% stop · ${walk.fitted.takeProfitPct}% target · ${walk.fitted.riskPct}% risk`,
+            config: withRisk(fittedBase, {
+              riskPct: walk.fitted.riskPct,
+              stopLossPct: walk.fitted.stopPct,
+              takeProfitPct: walk.fitted.takeProfitPct,
+            }),
+          },
+        ]
+      : []),
+  ]
   const walkScale = walk
     ? Math.max(Math.abs(walk.inSample.returnPct), Math.abs(walk.outOfSample.returnPct), 1)
     : 1
@@ -95,16 +151,21 @@ export default function BacktestPanel({ instrument, bot }: Props) {
       <header className="card__head">
         <h3>Strategy backtest</h3>
         <span className="panel__meta">
-          {result ? `${result.symbol} · ${result.ticks} ticks` : `${instrument.symbol} · 600 ticks`}
+          {result
+            ? `${result.symbol} · ${result.ticks} ${result.source === 'real' ? 'bars' : 'ticks'}`
+            : `${instrument.symbol} · ${sourceLabel}`}
         </span>
       </header>
 
       <div className="backtest__run">
         <div>
           <p className="backtest__blurb">
-            {strategy?.name} over a synthetic tape using your current strategy settings. Fills
-            include the ledger commission plus an estimated 5 bps full spread and 5 bps slippage
-            each way. The cost ladder re-runs the same tape at wider frictions.
+            {strategy?.name} over{' '}
+            {realSeries ? `${realSeries.length} real ${sourceLabel} bars` : 'a synthetic tape'}{' '}
+            using your current strategy settings. Fills include the ledger commission plus an
+            estimated 5 bps full spread and 5 bps slippage each way. The cost ladder re-runs the
+            same
+            {realSeries ? ' bars' : ' tape'} at wider frictions.
           </p>
         </div>
         <button className="submit backtest__btn" onClick={run} disabled={running !== null}>
@@ -135,7 +196,9 @@ export default function BacktestPanel({ instrument, bot }: Props) {
               <span>In sample</span>
               <i
                 className={walk.inSample.returnPct >= 0 ? 'is-up' : 'is-down'}
-                style={{ width: `${Math.max(4, (Math.abs(walk.inSample.returnPct) / walkScale) * 100)}%` }}
+                style={{
+                  width: `${Math.max(4, (Math.abs(walk.inSample.returnPct) / walkScale) * 100)}%`,
+                }}
               />
               <em>{signedPct(walk.inSample.returnPct)}</em>
             </div>
@@ -173,8 +236,9 @@ export default function BacktestPanel({ instrument, bot }: Props) {
             </div>
           </dl>
           <p className="ticket__hint">
-            Exits are chosen on three synthetic tapes, then scored on three the fit never saw.
-            Modelled trading costs are included; this is not historical-market validation.
+            {walkSeries
+              ? 'Exits are fitted on the first 70% of the real bars, then scored on the unseen last 30%. Modelled trading costs are included.'
+              : 'Exits are chosen on three synthetic tapes, then scored on three the fit never saw. Modelled trading costs are included; this is not historical-market validation.'}
           </p>
         </div>
       )}
@@ -184,11 +248,15 @@ export default function BacktestPanel({ instrument, bot }: Props) {
           <dl className="backtest__stats">
             <div>
               <dt>Bot return</dt>
-              <dd className={result.returnPct >= 0 ? 'up' : 'down'}>{signedPct(result.returnPct)}</dd>
+              <dd className={result.returnPct >= 0 ? 'up' : 'down'}>
+                {signedPct(result.returnPct)}
+              </dd>
             </div>
             <div>
               <dt>Buy &amp; hold</dt>
-              <dd className={result.buyHoldPct >= 0 ? 'up' : 'down'}>{signedPct(result.buyHoldPct)}</dd>
+              <dd className={result.buyHoldPct >= 0 ? 'up' : 'down'}>
+                {signedPct(result.buyHoldPct)}
+              </dd>
             </div>
             <div>
               <dt>Trades</dt>
@@ -205,14 +273,14 @@ export default function BacktestPanel({ instrument, bot }: Props) {
             <div>
               <dt>Avg R</dt>
               <dd className={(result.avgR ?? 0) >= 0 ? 'up' : 'down'}>
-                {result.avgR === null ? '—' : `${result.avgR >= 0 ? '+' : ''}${result.avgR.toFixed(2)}R`}
+                {result.avgR === null
+                  ? '—'
+                  : `${result.avgR >= 0 ? '+' : ''}${result.avgR.toFixed(2)}R`}
               </dd>
             </div>
             <div>
               <dt>Profit factor</dt>
-              <dd>
-                {result.profitFactor === null ? '—' : result.profitFactor.toFixed(2)}
-              </dd>
+              <dd>{result.profitFactor === null ? '—' : result.profitFactor.toFixed(2)}</dd>
             </div>
             <div>
               <dt>Sharpe / tick</dt>
@@ -270,6 +338,59 @@ export default function BacktestPanel({ instrument, bot }: Props) {
             educational only; they cannot establish a real-market edge.
           </p>
         </>
+      )}
+
+      {executionTargets.length > 0 && (
+        <div className="backtest__execute">
+          <div className="backtest__execute-head">
+            <div>
+              <span className="scripts__label">Execute backtested strategy</span>
+              <strong>Run the tested model on the paper ledger</strong>
+            </div>
+            <span className="backtest__execute-meta">No broker order is sent</span>
+          </div>
+          <div className="backtest__execute-grid">
+            {executionTargets.map((target) => (
+              <article key={target.id} className="backtest__execute-card">
+                <div>
+                  <strong>{target.label}</strong>
+                  <span>{target.detail}</span>
+                </div>
+                <div className="backtest__execute-actions">
+                  <button
+                    className="submit"
+                    onClick={() => {
+                      onExecute(target.config, 'auto', target.label)
+                      setExecuted({ label: target.label, mode: 'auto' })
+                    }}
+                  >
+                    Execute paper
+                  </button>
+                  <button
+                    className="mini-btn"
+                    onClick={() => {
+                      onExecute(target.config, 'approval', target.label)
+                      setExecuted({ label: target.label, mode: 'approval' })
+                    }}
+                  >
+                    Queue approval
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+          <p className="ticket__hint">
+            Auto execution still obeys the desk’s graduation and risk gates. If entries are paused,
+            queue the setup for approval or approve the proposals manually.
+          </p>
+          {executed && (
+            <p className="ticket__hint">
+              {executed.mode === 'auto'
+                ? `Started ${executed.label} on the paper ledger. The bot will scan the enabled classes; open Test lab → Bot settings to narrow them.`
+                : `Queued ${executed.label} for approval. The bot will scan and put entries in the proposal inbox instead of filling them automatically.`}
+            </p>
+          )}
+        </div>
       )}
     </section>
   )

@@ -178,10 +178,11 @@ export default function StrategiesTab({
               onChange={(trailPct) => onChange(patchRisk(bot, { trailPct }))}
             />
             <p className="hint">
-              The stop and take profit are stamped on a trade once, from the setting that opened it
-              — a bot entry on auto, or a proposal you approve. It keeps those levels until it
-              closes, so arming a different strategy never moves an open trade’s target. A trailing
-              stop only tightens, and only after the trade is in profit; the target never moves.
+              The five-agent desk proposes the stop and take profit when a trade is prepared. A bot
+              entry on auto, a proposal you approve, a script or a manual ticket locks those levels
+              once the position opens, so arming a different strategy never moves an open trade’s
+              target. A trailing stop only tightens, and only after the trade is in profit; the
+              target never moves.
             </p>
             <p className="hint">
               Risk per trade is the loss budget at the stop, not the amount invested. Position
@@ -202,11 +203,13 @@ export default function StrategiesTab({
               <span className="panel__meta">{openTrades.length} positions</span>
             </header>
             {openTrades.length === 0 ? (
-              <p className="hint">No open positions. A trade gets its target the moment it opens.</p>
+              <p className="hint">
+                No open positions. A trade gets its target the moment it opens.
+              </p>
             ) : (
               <div className="exits">
                 {openTrades.map(({ symbol, held, ins, exit }) => {
-                  const away = ins && exit ? ((exit.takeProfit / ins.price - 1) * 100) : null
+                  const away = ins && exit ? (exit.takeProfit / ins.price - 1) * 100 : null
                   return (
                     <div key={symbol} className="exit">
                       <div>
@@ -243,9 +246,7 @@ export default function StrategiesTab({
         <div className="stack">
           <section className="panel">
             <header className="panel__head">
-              <h2>
-                {instrument.symbol} indicators
-              </h2>
+              <h2>{instrument.symbol} indicators</h2>
               <span className="panel__meta">
                 {scan ? `${scan.regime} · ${scan.atrPct.toFixed(2)}% noise` : 'warming up'}
               </span>
@@ -260,9 +261,9 @@ export default function StrategiesTab({
                 ' This chart history is simulated; use the fit for paper research only.'}
             </p>
             <p className="hint">
-              Support / resistance uses confirmed close pivots. ICT-style structure and failed-break
-              readings are also close-only proxies; fair value gaps, wick sweeps and order blocks need
-              OHLC candles, which this app does not currently have. These are original rule-based
+              Support / resistance uses confirmed close pivots. ICT uses verified OHLC wick sweeps
+              and reclaims when the chart has them, otherwise it falls back to a close-only proxy.
+              Fair value gaps and order blocks are not modelled. These are original rule-based
               implementations, not copied TradingView scripts.
             </p>
             {readings.length === 0 ? (
@@ -361,8 +362,7 @@ export default function StrategiesTab({
               <p className="scan__legend">
                 The pip model only covers FX and crypto; the vote column leaves it out on markets it
                 cannot trade. Arming a model changes what the live bot trades and which settings a
-                new trade is stamped with — positions already open keep their own stops and
-                targets.
+                new trade is stamped with — positions already open keep their own stops and targets.
               </p>
             )}
           </section>

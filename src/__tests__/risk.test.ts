@@ -177,6 +177,20 @@ describe('evaluateRisk', () => {
           requiresLiveQuote: true,
         })?.reason,
       ).toContain('older than 180s')
+
+      const snapshot: Instrument = {
+        ...entryInstrument,
+        live: true,
+        liveAt: entryInput.now,
+        quoteKind: 'snapshot',
+      }
+      expect(
+        checkBotEntry({
+          ...entryInput,
+          instrument: snapshot,
+          requiresLiveQuote: true,
+        })?.reason,
+      ).toContain('snapshot quote')
     })
 
     it('refuses buys while the instrument market is closed', () => {
@@ -203,12 +217,7 @@ describe('evaluateRisk', () => {
       tradesToday: 30,
       losingStreak: 4,
     })
-    expect(blocks.map((b) => b.code)).toEqual([
-      'exposure',
-      'positions',
-      'trade-cap',
-      'streak',
-    ])
+    expect(blocks.map((b) => b.code)).toEqual(['exposure', 'positions', 'trade-cap', 'streak'])
   })
 
   it('applies graduation only to hands-off execution', () => {

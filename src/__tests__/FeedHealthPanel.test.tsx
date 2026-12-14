@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import FeedHealthPanel from '../components/FeedHealthPanel'
 import type { FeedHealth } from '../feedHealth'
+import { clockTime } from '../format'
 
 afterEach(cleanup)
 
@@ -11,7 +12,7 @@ function health(overrides: Partial<FeedHealth> = {}): FeedHealth {
     at: 1_700_000_000_000,
     live: 12,
     stale: 0,
-    sources: [{ name: 'Coinbase', detail: '7 crypto pairs' }],
+    sources: [{ name: 'Coinbase', detail: '7 crypto pairs', at: 1_700_000_060_000 }],
     failed: [],
     stream: { state: 'live', detail: 'Streaming 7 crypto pairs', at: 1_700_000_000_000 },
     bridge: { state: 'idle', detail: 'No bridge configured', at: 0 },
@@ -27,6 +28,7 @@ describe('FeedHealthPanel', () => {
     expect(screen.getByText('Tape healthy')).toBeTruthy()
     expect(screen.getByText('12')).toBeTruthy()
     expect(screen.getByText('Coinbase')).toBeTruthy()
+    expect(screen.getByText(clockTime(1_700_000_060_000))).toBeTruthy()
     expect(screen.queryByText('Your bridge')).toBeNull()
   })
 

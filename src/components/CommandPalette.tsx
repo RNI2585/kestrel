@@ -87,7 +87,14 @@ export default function CommandPalette({ open, commands, onClose }: Props) {
       >
         <div className="palette__search">
           <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.7" />
+            <circle
+              cx="10.5"
+              cy="10.5"
+              r="6.2"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+            />
             <path d="m15.2 15.2 4.1 4.1" stroke="currentColor" strokeWidth="1.7" />
           </svg>
           <input

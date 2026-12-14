@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { Instrument } from '../market'
 import { clockTime, price as fmtPrice } from '../format'
 import { alertDistance, type AlertDirection, type PriceAlert } from '../alerts'
+import InstrumentPicker from './InstrumentPicker'
 
 interface Props {
   instruments: Instrument[]
@@ -63,7 +64,8 @@ export default function AlertsPanel({
   const latestHit = useMemo(() => {
     let hit: PriceAlert | null = null
     for (const alert of alerts) {
-      if (alert.triggeredAt && (!hit?.triggeredAt || alert.triggeredAt > hit.triggeredAt)) hit = alert
+      if (alert.triggeredAt && (!hit?.triggeredAt || alert.triggeredAt > hit.triggeredAt))
+        hit = alert
     }
     return hit
   }, [alerts])
@@ -121,8 +123,8 @@ export default function AlertsPanel({
         </span>
       </header>
       <p className="hint">
-        Watch a level without opening a position. A hit lands in the desk log; browser
-        notifications are optional. Snooze a level before news, or re-arm a hit to watch it again.
+        Watch a level without opening a position. A hit lands in the desk log; browser notifications
+        are optional. Snooze a level before news, or re-arm a hit to watch it again.
       </p>
 
       {latestHit?.triggeredAt ? (
@@ -133,16 +135,10 @@ export default function AlertsPanel({
       ) : null}
 
       <div className="alerts__form">
-        <label className="field">
+        <div className="field">
           <span>Market</span>
-          <select value={symbol} onChange={(event) => setSymbol(event.target.value)}>
-            {instruments.map((ins) => (
-              <option key={ins.symbol} value={ins.symbol}>
-                {ins.symbol} · {ins.name}
-              </option>
-            ))}
-          </select>
-        </label>
+          <InstrumentPicker instruments={instruments} selected={symbol} onSelect={setSymbol} />
+        </div>
         <label className="field">
           <span>Direction</span>
           <select

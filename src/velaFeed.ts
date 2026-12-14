@@ -10,7 +10,10 @@ export class KestrelFeed implements DataProvider {
   private readonly listeners = new Map<string, Set<(bar: OHLCV) => void>>()
 
   setBars(ticker: string, bars: OHLCV[]): void {
-    this.bars.set(ticker, bars.map((bar) => ({ ...bar })))
+    this.bars.set(
+      ticker,
+      bars.map((bar) => ({ ...bar })),
+    )
   }
 
   getBars(ticker: string): Promise<OHLCV[]> {

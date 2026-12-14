@@ -48,8 +48,7 @@ export default function PerformanceChart({
   const sessionFlows = flows
     .filter((flow) => flow.ts >= startTs && flow.ts <= nowTs)
     .sort((a, b) => a.ts - b.ts)
-  const contributedAtStart =
-    deposited - sessionFlows.reduce((sum, flow) => sum + flow.amount, 0)
+  const contributedAtStart = deposited - sessionFlows.reduce((sum, flow) => sum + flow.amount, 0)
   const min = Math.min(contributedAtStart, deposited, ...values)
   const max = Math.max(contributedAtStart, deposited, ...values)
   const span = max - min || Math.abs(max) * 0.001 || 1
@@ -160,9 +159,7 @@ export default function PerformanceChart({
         <span>
           Now <strong className={change >= 0 ? 'up' : 'down'}>{money(last)}</strong>
         </span>
-        <span className={change >= 0 ? 'up' : 'down'}>
-          {signedMoney(change)} on the session
-        </span>
+        <span className={change >= 0 ? 'up' : 'down'}>{signedMoney(change)} on the session</span>
         <span className="perf__dd">max drawdown {drawdown.toFixed(2)}%</span>
         <button className="mini-btn perf__export" onClick={exportCsv}>
           Export CSV
@@ -333,11 +330,7 @@ export default function PerformanceChart({
           {ticks.map((tick) => {
             const tx = positionOf(startTs + tick.ms, startTs, ticks)
             return (
-              <span
-                key={tick.ms}
-                className="chart__tick"
-                style={{ left: `${tx * 100}%` }}
-              >
+              <span key={tick.ms} className="chart__tick" style={{ left: `${tx * 100}%` }}>
                 {tick.label}
               </span>
             )
@@ -374,9 +367,8 @@ export default function PerformanceChart({
 
       <p className="perf__note">
         Time runs on a stepped axis so the opening minute and the hours after it both stay legible:
-        15s to 1m in 15s steps, 15m to the hourly mark in 15m steps, then every 4 hours. The
-        dashed grey line is net contributed capital; deposits and withdrawals are marked on the
-        tape.
+        15s to 1m in 15s steps, 15m to the hourly mark in 15m steps, then every 4 hours. The dashed
+        grey line is net contributed capital; deposits and withdrawals are marked on the tape.
       </p>
     </div>
   )

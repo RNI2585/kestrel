@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  FEE,
-  START_CASH,
-  adjustCash,
-  applyOrder,
-  limitReached,
-  startingPortfolio,
-} from '../trade'
+import { FEE, START_CASH, adjustCash, applyOrder, limitReached, startingPortfolio } from '../trade'
 import { exitHit, exitsFrom, trailExit } from '../exits'
 import type { WorkingOrder } from '../trade'
 
@@ -41,10 +34,7 @@ describe('applyOrder', () => {
     if (!sold.ok) return
     expect(sold.pnl).toBeCloseTo(100 - 1100 * FEE, 8)
     expect(sold.portfolio.holdings.BTC).toBeUndefined()
-    expect(sold.portfolio.cash).toBeCloseTo(
-      START_CASH - 1000 - 1000 * FEE + 1100 - 1100 * FEE,
-      8,
-    )
+    expect(sold.portfolio.cash).toBeCloseTo(START_CASH - 1000 - 1000 * FEE + 1100 - 1100 * FEE, 8)
   })
 
   it('weights the average cost when adding to a position', () => {

@@ -12,8 +12,9 @@ import { candlesFromSeries } from '../candles'
 import { exponentialMovingAverage, simpleMovingAverage, studyPath } from '../chartStudies'
 import { panWindow, zoomWindow, type ChartWindow } from '../chartViewport'
 import type { ChartStudies } from '../chartPrefs'
-import type { PlanLevel } from '../chartPlan'
+import type { ChartTrade, PlanLevel } from '../chartPlan'
 import { price as fmtPrice, signedPct } from '../format'
+import ChartTradeBadge from './ChartTradeBadge'
 
 const TONE: Record<PlanLevel['tone'], string> = {
   entry: '#4da3ff',
@@ -36,6 +37,7 @@ interface Props {
   mode?: 'line' | 'candles'
   dp?: number
   studies?: ChartStudies
+  trade?: ChartTrade
 }
 
 export default function PriceChart({
@@ -46,6 +48,7 @@ export default function PriceChart({
   mode = 'line',
   dp = 2,
   studies = {},
+  trade,
 }: Props) {
   const gradientId = useId().replace(/:/g, '')
   const helpId = useId().replace(/:/g, '')
@@ -72,8 +75,7 @@ export default function PriceChart({
   const end = Math.max(start + 1, Math.min(base.end, total - 1))
   const view = clean.slice(start, end + 1)
   const candles = mode === 'candles' ? candlesFromSeries(view, 48) : []
-  const prices =
-    levels && levels.length > 0 ? [...view, ...levels.map((l) => l.price)] : view
+  const prices = levels && levels.length > 0 ? [...view, ...levels.map((l) => l.price)] : view
   const rangePrices = candles.length
     ? [...prices, ...candles.map((c) => c.high), ...candles.map((c) => c.low)]
     : prices
@@ -203,6 +205,7 @@ export default function PriceChart({
     <div className="chart">
       <div className="chart__toolbar">
         <div className="chart__legend" aria-live="polite">
+          <ChartTradeBadge trade={trade} dp={dp} />
           {studies.sma && (
             <span>
               <i style={{ background: SMA_COLOR }} aria-hidden="true" />

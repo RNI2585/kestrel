@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  aggregateBars,
   clearHistoryCache,
   fetchHistoricalCandles,
   isHistorySymbol,
   parseCoinbaseCandles,
   parseKrakenCandles,
   parseYahooCandles,
+  parseYahooQuote,
   previousSessionClose,
 } from '../historicalBars'
 
@@ -13,6 +15,11 @@ const yahooBody = {
   chart: {
     result: [
       {
+        meta: {
+          regularMarketPrice: 102.5,
+          chartPreviousClose: 100,
+          regularMarketTime: 1700000120,
+        },
         timestamp: [1700000000, 1700000060, 1700000120],
         indicators: {
           quote: [
@@ -73,7 +80,13 @@ describe('historical candle parsing', () => {
     })
 
     expect(bars).toHaveLength(2)
-    expect(bars[0]).toMatchObject({ time: 1700000000000, open: 100, high: 105, low: 99, close: 104 })
+    expect(bars[0]).toMatchObject({
+      time: 1700000000000,
+      open: 100,
+      high: 105,
+      low: 99,
+      close: 104,
+    })
     expect(bars[1].volume).toBe(8)
   })
 
@@ -81,8 +94,59 @@ describe('historical candle parsing', () => {
     const bars = parseYahooCandles(yahooBody)
 
     expect(bars).toHaveLength(2)
-    expect(bars[0]).toMatchObject({ time: 1700000000000, open: 100, high: 102, low: 99, close: 101 })
+    expect(bars[0]).toMatchObject({
+      time: 1700000000000,
+      open: 100,
+      high: 102,
+      low: 99,
+      close: 101,
+    })
     expect(bars[1].volume).toBe(0)
+  })
+
+  it('aggregates 1h bars into 4h candles', () => {
+    const hour = 3_600_000
+    const bars = [
+      { time: 0, open: 100, high: 102, low: 99, close: 101, volume: 1 },
+      { time: hour, open: 101, high: 104, low: 100, close: 103, volume: 2 },
+      { time: 2 * hour, open: 103, high: 103, low: 98, close: 99, volume: 3 },
+      { time: 3 * hour, open: 99, high: 101, low: 97, close: 100, volume: 4 },
+      { time: 4 * hour, open: 100, high: 105, low: 100, close: 104, volume: 5 },
+    ]
+    const out = aggregateBars(bars, 4 * hour)
+    expect(out).toHaveLength(2)
+    expect(out[0]).toMatchObject({ open: 100, high: 104, low: 97, close: 100, volume: 10 })
+    expect(out[1]).toMatchObject({ open: 100, high: 105, low: 100, close: 104, volume: 5 })
+  })
+
+  it('reads the Yahoo last-price snapshot from chart metadata', () => {
+    const quote = parseYahooQuote(yahooBody)
+    expect(quote).toMatchObject({
+      price: 102.5,
+      prevClose: 100,
+      at: 1700000120000,
+      source: 'Yahoo Finance',
+      kind: 'snapshot',
+    })
+  })
+
+  it('prefers the daily previous close over the range-start close', () => {
+    const body = {
+      chart: {
+        result: [
+          {
+            meta: {
+              regularMarketPrice: 338,
+              chartPreviousClose: 246,
+              previousClose: 337,
+              regularMarketTime: 1700000120,
+            },
+          },
+        ],
+      },
+    }
+
+    expect(parseYahooQuote(body)?.prevClose).toBe(337)
   })
 
   it('finds the previous session close for intraday bars', () => {
@@ -147,6 +211,56 @@ describe('historical candle fetching', () => {
     expect(first?.timeframe).toBe('5m')
     expect(second).toEqual(first)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries query2 when query1 fails', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 429 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(yahooBody), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await fetchHistoricalCandles('AAPL', '1D', undefined, 1700000100000)
+    expect(result?.bars).toHaveLength(2)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(String(fetchMock.mock.calls[1][0])).toContain('query2.finance.yahoo.com')
+  })
+
+  it('retries once after both Yahoo hosts are rate limited', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 429 }))
+      .mockResolvedValueOnce(new Response('', { status: 429 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(yahooBody), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await fetchHistoricalCandles('AAPL', '5m', undefined, 1700000200000)
+
+    expect(result?.bars).toHaveLength(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns the last good cached bars when a refresh fails', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(yahooBody), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValue(new Response('', { status: 503 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await fetchHistoricalCandles('AAPL', '1D', undefined, Date.now())
+    const stale = await fetchHistoricalCandles('AAPL', '1D', undefined, Date.now() + 60_000)
+    expect(stale?.stale).toBe(true)
+    expect(stale?.source).toContain('(cached)')
   })
 
   it('returns null when every provider is unavailable', async () => {

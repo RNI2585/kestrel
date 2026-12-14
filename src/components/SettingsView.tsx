@@ -29,7 +29,14 @@ const RISK_FIELDS: {
   },
   { key: 'maxPositions', label: 'Max open positions', unit: '', min: 1, max: 50, step: 1 },
   { key: 'maxTradesPerDay', label: 'Max entries a day', unit: '', min: 1, max: 500, step: 1 },
-  { key: 'maxConsecutiveLosses', label: 'Pause after losers in a row', unit: '', min: 1, max: 50, step: 1 },
+  {
+    key: 'maxConsecutiveLosses',
+    label: 'Pause after losers in a row',
+    unit: '',
+    min: 1,
+    max: 50,
+    step: 1,
+  },
   { key: 'graduationTrades', label: 'Graduation bar', unit: ' closed', min: 1, max: 200, step: 1 },
   { key: 'maxQuoteAgeSec', label: 'Max quote age', unit: 's', min: 15, max: 3600, step: 15 },
 ]
@@ -88,7 +95,9 @@ export default function SettingsView({
       <div className="view__head">
         <div>
           <h1 className="view__title">Settings</h1>
-          <p className="view__sub">Your profile, how the bot hands over trades, and this account.</p>
+          <p className="view__sub">
+            Your profile, how the bot hands over trades, and this account.
+          </p>
         </div>
         <span className="view__meta">{money(equity)} paper equity</span>
       </div>
@@ -332,9 +341,9 @@ export default function SettingsView({
             <span className="panel__meta">v0.1.0</span>
           </header>
           <p className="hint">
-            Kestrel is a paper desk: prices are simulated, fills are simulated, and the
-            ten-strategy bot trades the same cash balance you do. Orders only leave the browser
-            when you route them to a broker you connected yourself.
+            Kestrel is a paper desk: prices are simulated, fills are simulated, and the ten-strategy
+            bot trades the same cash balance you do. Orders only leave the browser when you route
+            them to a broker you connected yourself.
           </p>
         </section>
       </div>

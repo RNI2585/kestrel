@@ -65,7 +65,10 @@ export default function RiskPanel({
 
   const classPct = new Map<AssetClass, number>()
   for (const row of rows) {
-    classPct.set(row.cls, (classPct.get(row.cls) ?? 0) + (equity > 0 ? (row.value / equity) * 100 : 0))
+    classPct.set(
+      row.cls,
+      (classPct.get(row.cls) ?? 0) + (equity > 0 ? (row.value / equity) * 100 : 0),
+    )
   }
   const largestClass = [...classPct.entries()].sort((a, b) => b[1] - a[1])[0]
 
@@ -85,12 +88,7 @@ export default function RiskPanel({
     ),
     budgetRow('Open positions', rows.length, limits.maxPositions, (value) => `${value}`),
     budgetRow('Entries today', tradesToday, limits.maxTradesPerDay, (value) => `${value}`),
-    budgetRow(
-      'Losing streak',
-      losingStreak,
-      limits.maxConsecutiveLosses,
-      (value) => `${value}`,
-    ),
+    budgetRow('Losing streak', losingStreak, limits.maxConsecutiveLosses, (value) => `${value}`),
   ]
 
   return (
@@ -98,8 +96,8 @@ export default function RiskPanel({
       <header className="panel__head">
         <h2>Portfolio risk</h2>
         <span className="panel__meta">
-          {rows.length} position{rows.length === 1 ? '' : 's'} · gross{' '}
-          {risk.grossPct.toFixed(0)}% of equity
+          {rows.length} position{rows.length === 1 ? '' : 's'} · gross {risk.grossPct.toFixed(0)}%
+          of equity
         </span>
       </header>
 

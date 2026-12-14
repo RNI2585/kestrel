@@ -53,21 +53,25 @@ export function scanMarkets(
     const pip = pipSize(instrument.price, instrument.cls)
     // The pip model only reads FX and crypto, so it stays out of the vote on
     // markets it cannot trade rather than counting as a flat opinion.
-    const votes: Vote[] = STRATEGIES.filter((s) => tradesClass(s.id, instrument.cls)).map(
-      (s) => {
-        const signalForStrategy = signalFor(s.id, instrument.history, bot.params[s.id], pip)
-        return {
-          strategy: s.id,
-          name: s.name,
-          dir: signalForStrategy.dir,
-          // The armed strategy's note already reflects the bot's live tuning.
-          note:
-            s.id === bot.strategy
-              ? signalFor(s.id, instrument.history, tuning, pip).note
-              : signalForStrategy.note,
-        }
-      },
-    )
+    const votes: Vote[] = STRATEGIES.filter((s) => tradesClass(s.id, instrument.cls)).map((s) => {
+      const signalForStrategy = signalFor(
+        s.id,
+        instrument.history,
+        bot.params[s.id],
+        pip,
+        instrument.historyBars,
+      )
+      return {
+        strategy: s.id,
+        name: s.name,
+        dir: signalForStrategy.dir,
+        // The armed strategy's note already reflects the bot's live tuning.
+        note:
+          s.id === bot.strategy
+            ? signalFor(s.id, instrument.history, tuning, pip, instrument.historyBars).note
+            : signalForStrategy.note,
+      }
+    })
     const condition = marketCondition(instrument.history)
     const recommendation = matchStrategyToMarket(instrument, bot)
     const bulls = votes.filter((v) => v.dir > 0).length

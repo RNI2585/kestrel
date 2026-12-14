@@ -43,10 +43,10 @@ describe('AccountPanel capital controls', () => {
   })
 
   it('shows the most recent capital flows', () => {
-    panel(vi.fn(() => null), [
-      newCashFlow(5_000, 1_700_000_000_000),
-      newCashFlow(-2_000, 1_700_000_060_000),
-    ])
+    panel(
+      vi.fn(() => null),
+      [newCashFlow(5_000, 1_700_000_000_000), newCashFlow(-2_000, 1_700_000_060_000)],
+    )
     expect(screen.getByText('Capital flows')).toBeTruthy()
     expect(screen.getByText('+$5,000.00')).toBeTruthy()
     expect(screen.getByText('-$2,000.00')).toBeTruthy()

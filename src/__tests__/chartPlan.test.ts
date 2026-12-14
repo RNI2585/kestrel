@@ -63,6 +63,6 @@ describe('chart plans', () => {
     expect(next.exitsFrom).toBe('sweep')
     expect(next.stop).toBeCloseTo(Number((plan.entry! * 0.99).toFixed(plan.read.dp)), 2)
     expect(next.target).toBeCloseTo(Number((plan.entry! * 1.02).toFixed(plan.read.dp)), 2)
-    expect(next.summary).toMatch(/best result of the sweep/i)
+    expect(next.summary).toMatch(/selected sweep combo/i)
   })
 })

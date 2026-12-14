@@ -22,8 +22,14 @@ Useful checks:
 npm run lint         # ESLint for src/
 npm test             # Vitest
 npm run build        # tsc + Vite production build
+npm run test:e2e     # Playwright smoke test against a preview build
 npm run format       # Prettier
 ```
+
+`npm run test:e2e` starts a preview server and needs Chromium (set `CHROME_PATH` if it is not at
+`/usr/bin/chromium`). It replaces the public provider responses with deterministic fixtures by
+default; set `E2E_LIVE=1` to exercise the real feeds instead. Set `E2E_PYNECORE=1` to include the
+optional PyneCore sidecar step.
 
 ## Install it on a phone (Android or iOS)
 
@@ -47,12 +53,12 @@ do not need to run `cap add android` again.
 
 You need, on your own machine:
 
-| Requirement | Version |
-| --- | --- |
-| Node.js | 22 or newer |
-| Android Studio | Otter 2025.2.1 or newer (bundles JDK 21) |
-| Android SDK platform | API 36, plus SDK Build Tools 36 |
-| Minimum Android version | 7.0 (API 24) |
+| Requirement             | Version                                  |
+| ----------------------- | ---------------------------------------- |
+| Node.js                 | 22 or newer                              |
+| Android Studio          | Otter 2025.2.1 or newer (bundles JDK 21) |
+| Android SDK platform    | API 36, plus SDK Build Tools 36          |
+| Minimum Android version | 7.0 (API 24)                             |
 
 The JDK comes with Android Studio; do not install one separately. This machine has no Android
 SDK, so the APK itself has to be built where Android Studio is installed.
@@ -124,33 +130,60 @@ The account is long-only by design: sells reduce or close an existing position.
 
 ## Chart data
 
-The desk chart is powered by [Vela](https://velacharts.dev/). It supports line and candle views,
+The visual language follows the Nexus desk: navy canvas, cyan accent, Space Grotesk display type and IBM Plex Mono numerals. The desk chart is powered by [Vela](https://velacharts.dev/). It supports line and candle views,
 5m / 15m / 1H / 4H / 1D / 1W / 1M ranges, zoom, a full-screen view, PNG export, a price table,
-click-to-price limit orders, alerts at the clicked level, and an optional drawing toolbar
-(trend line, horizontal line, ray, box and text). Chart preferences (symbol, range, style and
-studies) persist in local storage; drawings are stored per symbol. Available studies are SMA,
-EMA, Bollinger Bands, VWAP, RSI, MACD, Stochastic, ATR, Volume, Supertrend, Keltner Channels,
-Donchian Channels and OBV; oscillator studies open their own pane.
+click-to-price limit orders, alerts at the clicked level, an OHLC strip, and a drawing rail with
+line, shape, text, Fibonacci, smart-money and pattern groups. Chart preferences (symbol, range, style, studies
+and toolbar visibility) persist in local storage; drawings and the visible time window are stored
+per symbol and range. Available studies are SMA, EMA, Bollinger Bands, VWAP, RSI, MACD,
+Stochastic, ATR, Volume, Supertrend, Keltner Channels, Donchian Channels and OBV; oscillator
+studies open their own pane.
+
+The feed loads the full venue directories on startup: every NYSE listing from Nasdaq's public
+screener, every USD product on Coinbase Exchange, and every USD pair on Kraken that Coinbase does
+not already list. The watchlist is searchable, virtualises the rendered rows and lets you pin
+favourites, so thousands of symbols do not slow the tape. The chart, alert and script market
+pickers are searchable and render at most 60 matches instead of native option lists. The market
+scan ranks every instrument but renders the top 250 rows. The venue directories and the Kraken
+pair registry are cached in local storage for six hours; after that the next load refreshes them.
+A single Nasdaq screener request quotes the whole NYSE list, one Coinbase stats request quotes its
+USD products, and Kraken tickers are fetched in batches. If the Nasdaq screener fails, the last
+good NYSE snapshot is used for up to fifteen minutes instead of dropping the stock tape.
+
+US stocks use NYSE data. The same-origin `/api/nyse` proxy reads NYSE's public quote endpoint,
+which supplies a consolidated last/previous snapshot and five years of daily OHLC bars. Stock
+quotes and 1W/1M charts therefore come from NYSE; lower chart ranges (5m–1D) use the existing
+Yahoo intraday fallback because the public NYSE endpoint does not publish intraday bars. The
+source label on the chart and feed badge makes that split explicit. Nasdaq and Kraken directories
+go through the same-origin `/api/feed` proxy. When a stock and a crypto asset share a ticker, the
+crypto desk symbol is qualified (`ABT` and `ABT.CB`) while both keep their own venue quote and
+history feeds.
 
 For crypto symbols the chart requests real OHLC candles from Coinbase Exchange, with Kraken as a
-secondary feed. Every other asset class uses the same-origin `/api/history` proxy backed by Yahoo
-Finance. The Vite dev and preview servers implement that proxy for local work; the Cloudflare
-Worker in `deploy/worker.js` implements it for production. Set `VITE_HISTORY_PROXY` to point at a
-different proxy when needed. History responses are cached briefly and duplicate requests are
-coalesced; if every provider is unavailable, the chart falls back to the simulated close history.
+secondary feed. FX and energy use the same-origin `/api/history` proxy backed by Yahoo Finance.
+The Vite dev and preview servers implement both proxies for local work; the Cloudflare Worker in
+`deploy/worker.js` implements them for production. Set `VITE_HISTORY_PROXY`, `VITE_NYSE_PROXY` or `VITE_FEED_PROXY`
+to point at different proxies when needed. History responses are cached briefly, duplicate
+requests are coalesced, query1 falls back to query2, and an expired cache keeps the last good
+chart alive if a refresh fails. 4H candles are aggregated from 1H provider bars; 1W uses daily
+bars.
 
-Real chart candles do not unlock broker-routed bot entries: the bot still requires verified
-historical candles in `instrument.history` for every asset class it trades, so that automation
-gate stays closed. Live quotes and chart candles are labelled separately in the market header.
+The header labels a delayed provider snapshot as **Snapshot**; only a streaming feed is labelled
+**Live**. Metals use gold-api snapshots, FX uses the daily open.er-api fix, stocks use NYSE
+snapshots, and energy uses Yahoo snapshots; crypto upgrades from a Coinbase poll to the Coinbase
+socket when it connects. A snapshot never satisfies the broker-routing live-quote gate.
 
 ## Market fit, risk and backtests
 
 The optional **Market fit** bot mode chooses from the existing strategies using a simple
 trend/range and volatility heuristic. The fit is an educational rule match, not a forecast or
-profitability ranking. It reads the bot's internal `instrument.history`; that series is still simulated, even when the
-chart above it is showing real candles and the latest quote is live. Broker-routed automated
-entries therefore remain paused until verified historical candles feed that series too. Paper
-trading and manual orders are not affected by that automation gate.
+profitability ranking. When the bot starts it hydrates verified 1D closes in a prioritized batch
+(up to 80 stocks and 80 crypto markets per pass) through the same provider path as the chart, then
+scans those bars. The Trading bot panel shows how many markets are verified, and scans use each
+market as it verifies rather than waiting for the whole pass. Verified daily series are persisted
+for 12 hours, so a reload does not re-download that batch. Broker-routed
+entries still require both verified bars and a streaming live quote, so snapshot-only markets stay
+blocked; paper trading and manual orders are not affected by that automation gate.
 
 Bot position sizes use a configurable equity-risk budget at the stop distance, with size reduced
 when recent price movement implies a wider risk distance and always capped by cash and the
@@ -158,30 +191,58 @@ allocation limit. An asset-class exposure cap blocks bot entries and approved bo
 would exceed the configured concentration limit. These controls limit modeled exposure; gaps,
 slippage, venue behavior and other risks can still produce larger losses.
 
-Backtests replay synthetic price paths with configurable estimated spread and slippage. They are
-not historical-market tests and do not predict future results.
+Backtests use the selected market's verified close series when one is available, and fall back to
+a synthetic tape when it is not. Walk-forward fits exits on the first 70% of real bars and scores
+the unseen last 30%. Estimated spread and slippage are configurable. Results are still
+educational, not a prediction or a production historical-validation suite.
 
-The strategy book also includes close-pivot support/resistance and ICT-style close-structure
-signals. These are original, explainable rule-based approximations, not copied TradingView scripts.
-Outside crypto, the chart history is close-only and simulated, so wick-based sweeps, fair value
-gaps and order blocks are not calculated for those markets. Crypto charts can show real Coinbase
-OHLC candles, but the bot's all-market historical-verification gate remains closed.
+The strategy book also includes close-pivot support/resistance and ICT-style structure signals.
+These are original, explainable rule-based approximations, not copied TradingView scripts. When
+verified OHLC bars are available, the ICT rule uses wick sweeps and reclaims; without them it
+falls back to a close-only proxy. Fair value gaps and order blocks are still not modelled, which
+remains a strategy-depth gap rather than a market-data gap.
 
 The Cloudflare Worker adds baseline content-security and browser security headers. If you deploy
 the `dist/` folder on another static host, configure equivalent response headers there.
 
 ## Layout
 
-| Area | What it does |
-| --- | --- |
-| Watchlist / chart | Instruments across five asset classes; 5m–1M ranges, Vela candles/line, thirteen studies, zoom, PNG, click-to-price |
-| Trade setup | Market and limit orders, venue selector, open position |
-| Current trades | Account, positions, equity curve, working orders, activity |
-| Bot & backtest | Ten strategies with per-strategy risk, stop and target; sweep and apply |
-| Broker connections | Local venue list, keys, connection test, routing |
-| Scripts | Chart-derived plans and plain-English instructions |
+| Area               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Markets / chart    | Markets view holds the full watchlist, including any 1–6 letter ticker you add; the Desk chart uses a compact instrument selector, 5m–1M ranges with a stable 72-candle window, Vela candles/line, OHLC strip, thirteen studies, drawing rail, zoom, PNG and click-to-price. The chart also carries the live position entry line, stop/target lines and a P&L badge for the selected market                                                                                                                                                                                                                                                                                    |
+| Nexus rail         | Grouped left navigation (Trading, Desk, Tools, Account) on desktop; compact bottom dock on phones                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Trade setup        | Market and limit orders, venue selector, open position                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Current trades     | Account, positions, grouped open-trade charts by asset class, equity curve, working orders, activity                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Bot & backtest     | Ten strategies with per-strategy risk, stop and target; verified-bar hydration, real-bar backtests, walk-forward fitting, sweep and apply, plus one-click execution of the tested or fitted model on the paper ledger                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Agent desk         | Five independent mandates (research, design, risk, sentiment, execution) review every bot proposal and manual entry; a reject blocks approval. The desk also proposes the stop and target for every trade, and those levels are locked onto the position when it opens. Auto desk launch scores every strategy for a chosen market, picks the highest-ranked long setup, runs the five-agent review and can execute it on the paper ledger or queue it for approval. Auto execution only fires when all five agents approve; a split desk queues instead. Click any agent or ask the whole desk a market question and get a live read from price, model risk and quote context |
+| Broker connections | Local venue list, keys, connection test, routing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Scripts            | Chart-derived plans, plain-English instructions and the optional PyneCore strategy lab                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## Notes
 
 - Fonts load from Google Fonts; offline the terminal falls back to system fonts.
-- Prices are simulated with a local model, not real quotes. Nothing here is investment advice.
+- Crypto, metals and FX use public live feeds; every NYSE listing is quoted from Nasdaq's public
+  screener and daily bars come from NYSE; energy uses a real delayed Yahoo snapshot. Any market
+  without a provider quote falls back to a simulated tape, clearly labelled. The session badge
+  follows New York market hours, NYSE holidays and the common 13:00 ET half-days. Nothing here is
+  investment advice.
+- [Nexus merge and five-agent review](docs/nexus-merge.md): visual mapping, mandate rules,
+  execution gate and the remaining roadmap.
+- [NYSE market data](docs/nyse-data.md): endpoint, proxy, range coverage and fallback rules.
+- [PyneCore integration](docs/pynecore-integration.md): PyneCore is Apache-2.0 Python, not browser
+  code. The optional local sidecar in `services/pynecore/` runs reviewed strategies against the
+  selected chart's OHLCV bars; the app remains fully usable when it is offline.
+
+### Optional PyneCore sidecar
+
+The Scripts view shows a PyneCore panel when the sidecar is reachable. Start it separately:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r services/pynecore/requirements.txt
+.venv/bin/python services/pynecore/server.py
+```
+
+It binds to `127.0.0.1:8765` and executes only the strategy files in
+`services/pynecore/strategies/`. Point the app at another address with `VITE_PYNECORE_URL`; see
+`services/pynecore/README.md` for the API, CORS allowlist and security notes.

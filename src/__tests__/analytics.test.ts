@@ -113,8 +113,7 @@ describe('grouping', () => {
 })
 
 describe('session sharpe', () => {
-  const curve = (values: number[]): EquityPoint[] =>
-    values.map((v, i) => ({ t: i * 1000, v }))
+  const curve = (values: number[]): EquityPoint[] => values.map((v, i) => ({ t: i * 1000, v }))
 
   it('is null for a flat or too-short curve', () => {
     expect(sharpe([])).toBeNull()

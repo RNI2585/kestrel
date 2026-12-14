@@ -83,7 +83,8 @@ const PAPER_DEF: BrokerDef = {
   kind: 'paper',
   name: 'Paper ledger',
   group: 'Local',
-  blurb: 'The terminal’s own simulated account. Instant fills, no keys, nothing leaves this browser.',
+  blurb:
+    'The terminal’s own simulated account. Instant fills, no keys, nothing leaves this browser.',
   auth: 'none',
   defaultEndpoint: '',
   accountPath: '',
@@ -244,13 +245,7 @@ const VENUE_PAIRS: Partial<Record<BrokerKind, Record<string, string>>> = {
   'primexbt-bridge': { BTC: 'BTC/USD', ETH: 'ETH/USD', SOL: 'SOL/USD' },
 }
 
-const STRICT_VENUES: BrokerKind[] = [
-  'bybit',
-  'binance',
-  'kraken',
-  'primexbt',
-  'primexbt-bridge',
-]
+const STRICT_VENUES: BrokerKind[] = ['bybit', 'binance', 'kraken', 'primexbt', 'primexbt-bridge']
 
 /**
  * The terminal's symbol translated into the venue's instrument name, or null
@@ -344,7 +339,8 @@ async function sha256(message: string): Promise<Uint8Array> {
 
 function requireCreds(conn: BrokerConnection, def: BrokerDef) {
   if (!conn.key.trim()) throw new ConfigError(`Add your ${def.keyLabel || 'API key'} first.`)
-  if (def.secretLabel && !conn.secret.trim()) throw new ConfigError(`Add your ${def.secretLabel} first.`)
+  if (def.secretLabel && !conn.secret.trim())
+    throw new ConfigError(`Add your ${def.secretLabel} first.`)
 }
 
 interface BuiltRequest {
@@ -430,7 +426,9 @@ async function krakenRequest(
   try {
     secret = fromBase64(conn.secret)
   } catch {
-    throw new ConfigError('Kraken’s private key must be the base64 value shown on the API key page.')
+    throw new ConfigError(
+      'Kraken’s private key must be the base64 value shown on the API key page.',
+    )
   }
   const nonce = `${Date.now()}`
   const body = new URLSearchParams()
@@ -554,20 +552,13 @@ async function buildOrderRequest(
         },
       }
     case 'bybit':
-      return bybitRequest(
-        conn,
-        base,
-        path,
-        'POST',
-        null,
-        {
-          category: 'spot',
-          symbol,
-          side: order.side === 'buy' ? 'Buy' : 'Sell',
-          orderType: 'Market',
-          qty: String(qty),
-        },
-      )
+      return bybitRequest(conn, base, path, 'POST', null, {
+        category: 'spot',
+        symbol,
+        side: order.side === 'buy' ? 'Buy' : 'Sell',
+        orderType: 'Market',
+        qty: String(qty),
+      })
     case 'binance':
       return binanceRequest(conn, base, path, 'POST', {
         symbol,
@@ -665,10 +656,7 @@ function firstValue(objects: Record<string, unknown>[], keys: string[]): unknown
 }
 
 /** Extracts a confirmed fill only when the response gives execution data. */
-export function parseBrokerOrderAck(
-  raw: unknown,
-  requestedQty: number,
-): BrokerOrderAck {
+export function parseBrokerOrderAck(raw: unknown, requestedQty: number): BrokerOrderAck {
   const root = object(raw)
   const result = root && object(root.result)
   const data = root && object(root.data)
@@ -709,7 +697,9 @@ export function parseBrokerOrderAck(
     filledQty <= requestedQty + 1e-8 &&
     Number.isFinite(averagePrice) &&
     averagePrice > 0 &&
-    (['filled', 'closed', 'complete', 'completed', 'executed', 'partially_filled'].includes(status) ||
+    (['filled', 'closed', 'complete', 'completed', 'executed', 'partially_filled'].includes(
+      status,
+    ) ||
       filledQty >= requestedQty - 1e-8)
 
   if (!hasExecution) return { status: 'accepted', orderId }
@@ -795,7 +785,8 @@ function positionList(json: unknown): Record<string, unknown>[] {
   const body = json as Record<string, unknown>
   for (const key of ['positions', 'data', 'result', 'items']) {
     const value = body[key]
-    if (Array.isArray(value)) return value.filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+    if (Array.isArray(value))
+      return value.filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
     if (value && typeof value === 'object') {
       const nested = positionList(value)
       if (nested.length > 0) return nested
@@ -838,7 +829,10 @@ export async function closeVenuePosition(
   try {
     const res = await withTimeout(`${base}/close`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...bearerHeaders(conn.key.trim(), conn.secret) },
+      headers: {
+        'content-type': 'application/json',
+        ...bearerHeaders(conn.key.trim(), conn.secret),
+      },
       body: JSON.stringify({
         symbol: position.symbol,
         positionId: position.id,
@@ -874,9 +868,13 @@ export async function venueFillPrice(
     })
     if (!res.ok) return null
     const rows = positionList(safeJson(await res.text()))
-    const row = rows.find((r) => String(pick(r, ['symbol', 'pair', 'instrument', 'market']) ?? '') === wanted)
+    const row = rows.find(
+      (r) => String(pick(r, ['symbol', 'pair', 'instrument', 'market']) ?? '') === wanted,
+    )
     if (!row) return null
-    const price = Number(pick(row, ['entryPrice', 'avgPrice', 'averagePrice', 'openPrice', 'price']))
+    const price = Number(
+      pick(row, ['entryPrice', 'avgPrice', 'averagePrice', 'openPrice', 'price']),
+    )
     return Number.isFinite(price) && price > 0 ? price : null
   } catch {
     return null
@@ -928,7 +926,13 @@ export async function submitBrokerOrder(
   order: BrokerOrder,
 ): Promise<BrokerOrderResult> {
   if (conn.kind === 'paper') {
-    return { ok: true, status: 'filled', message: 'Filled on the paper ledger.', filledQty: order.qty, averagePrice: order.price }
+    return {
+      ok: true,
+      status: 'filled',
+      message: 'Filled on the paper ledger.',
+      filledQty: order.qty,
+      averagePrice: order.price,
+    }
   }
   const def = defineBroker(conn.kind)
   if (!endpointOf(conn)) {
@@ -963,7 +967,11 @@ export async function submitBrokerOrder(
     }
     const problem = venueError(body)
     if (problem) {
-      return { ok: false, status: 'rejected', message: `${def.name} rejected ${symbol}: ${problem}` }
+      return {
+        ok: false,
+        status: 'rejected',
+        message: `${def.name} rejected ${symbol}: ${problem}`,
+      }
     }
     const ack = parseBrokerOrderAck(body, order.qty)
     const orderLabel = ack.orderId ? ` ${ack.orderId}` : ''

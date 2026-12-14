@@ -16,7 +16,11 @@ describe('chart studies', () => {
   })
 
   it('breaks the SVG path across warm-up gaps', () => {
-    const path = studyPath([null, 2, 3, null, 5], (i) => i * 10, (value) => 100 - value)
+    const path = studyPath(
+      [null, 2, 3, null, 5],
+      (i) => i * 10,
+      (value) => 100 - value,
+    )
     expect(path).toBe('M10.00,98.00 L20.00,97.00 M40.00,95.00')
   })
 })

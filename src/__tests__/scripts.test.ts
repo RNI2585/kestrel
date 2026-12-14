@@ -58,9 +58,9 @@ describe('plain-English scripts', () => {
 
 describe('script code rendering', () => {
   it('renders a limit order with a quoted symbol and price', () => {
-    expect(
-      stepCode({ kind: 'order', symbol: 'ETH', side: 'sell', qty: 0.5, limit: 2300 }),
-    ).toBe("await kestrel.limit('ETH', 'sell', 0.5, 2300)")
+    expect(stepCode({ kind: 'order', symbol: 'ETH', side: 'sell', qty: 0.5, limit: 2300 })).toBe(
+      "await kestrel.limit('ETH', 'sell', 0.5, 2300)",
+    )
   })
 
   it('describes steps in plain English', () => {

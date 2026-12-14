@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { OHLCV } from '@luxalgo/vela'
 import {
-  ASSET_CLASSES,
   CLASS_COLOR,
-  CRYPTO_SYMBOLS,
   MarketEngine,
   changePct,
+  cryptoSymbols,
   pipSize,
+  providerSymbol,
   type AssetClass,
   type Instrument,
   type QuoteUpdate,
@@ -15,9 +15,11 @@ import {
   STRATEGIES,
   defaultParams,
   indicatorReadings,
+  marketCondition,
   matchStrategyToMarket,
   patchRisk,
   riskFor,
+  sizeForStopRisk,
   runBotStep,
   type BotConfig,
   type BotIntent,
@@ -47,7 +49,7 @@ import {
   venueSymbol,
   type BrokerConnection,
 } from './brokers'
-import { clockTime, money, price as fmtPrice, signedPct } from './format'
+import { clockTime, money, price as fmtPrice, signedPct, units } from './format'
 import { exitHit, exitsFrom, trailExit, type ExitBook } from './exits'
 import {
   evaluateAlerts,
@@ -60,12 +62,11 @@ import {
   type PriceAlert,
 } from './alerts'
 import { fetchLiveQuotes } from './liveQuotes'
-import {
-  fetchHistoricalCandles,
-  isCryptoHistorySymbol,
-  isHistorySymbol,
-  previousSessionClose,
-} from './historicalBars'
+import { fetchAssetCatalog, krakenPairs, registerKrakenPairs } from './assetCatalog'
+import { loadCatalogCache, saveCatalogCache } from './catalogStore'
+import { fetchHistoricalCandles, isHistorySymbol, previousSessionClose } from './historicalBars'
+import { MIN_VERIFIED_BARS, applyVerifiedHistory } from './verifiedHistory'
+import { restoreVerifiedHistory, saveVerifiedHistory } from './verifiedHistoryStore'
 import type { FeedHealth } from './feedHealth'
 import {
   activateMockPlan,
@@ -90,7 +91,7 @@ import {
   type DayAnchor,
   type RiskBlock,
 } from './risk'
-import { quoteStale } from './session'
+import { closedNote, marketState, quoteStale } from './session'
 import { noteOnce, type AuditEvent, type AuditKind } from './audit'
 import type { EquityPoint } from './timeline'
 import {
@@ -104,7 +105,17 @@ import {
   type Settings,
 } from './settings'
 import type { KestrelApi, ScriptStep } from './scripts'
-import type { ChartPlan, PlanLevel } from './chartPlan'
+import type { ChartPlan, ChartTrade, PlanLevel } from './chartPlan'
+import {
+  buildProposalReviews,
+  deskIsGreen,
+  rankStrategyCandidates,
+  reviewBlockReason,
+  proposeExitLevels,
+  reviewSummary,
+  type AgentQuestionContext,
+  type ProposalReview,
+} from './agents'
 import {
   CHART_RANGES,
   DEFAULT_CHART_PREFS,
@@ -116,9 +127,11 @@ import {
   type ChartStudies,
 } from './chartPrefs'
 import Watchlist from './components/Watchlist'
+import InstrumentPicker from './components/InstrumentPicker'
 import VelaPriceChart from './components/VelaPriceChart'
 import TradeTicket from './components/TradeTicket'
 import PositionCard from './components/PositionCard'
+import TradeCharts from './components/TradeCharts'
 import AccountPanel from './components/AccountPanel'
 import AlertsPanel from './components/AlertsPanel'
 import TradeLog from './components/TradeLog'
@@ -129,14 +142,23 @@ import WorkingOrders from './components/WorkingOrders'
 import Brokers from './components/Brokers'
 import BacktestPanel from './components/BacktestPanel'
 import ScriptsPanel from './components/ScriptsPanel'
+import PynecorePanel from './components/PynecorePanel'
 import ScanPanel from './components/ScanPanel'
 import StrategiesTab from './components/StrategiesTab'
 import PerformanceChart from './components/PerformanceChart'
 import DeskLog from './components/DeskLog'
 import Proposals from './components/Proposals'
+import AgentsPanel from './components/AgentsPanel'
 import SettingsView from './components/SettingsView'
 import LoginScreen from './components/LoginScreen'
 import Topbar from './components/Topbar'
+import {
+  loadExtraStocks,
+  loadFavorites,
+  saveExtraStocks,
+  saveFavorites,
+  toggleFavorite,
+} from './watchlistStore'
 import CommandPalette, { type Command } from './components/CommandPalette'
 import AnalyticsPanel from './components/AnalyticsPanel'
 import RiskPanel from './components/RiskPanel'
@@ -152,13 +174,9 @@ import {
   type StoredState,
 } from './storage'
 import { catchUp, humanSpan, requestWakeLock, TICK_MS } from './scheduler'
-import {
-  startBridgeStream,
-  startCoinbaseStream,
-  type StreamStatus,
-} from './quoteStream'
+import { startBridgeStream, startCoinbaseStream, type StreamStatus } from './quoteStream'
 
-
+const MAX_SPARKLINE_STOCKS = 40
 
 /** Best-effort desktop notification; the desk log is the source of truth. */
 function notifyPriceAlert(alert: PriceAlert): void {
@@ -174,28 +192,48 @@ function notifyPriceAlert(alert: PriceAlert): void {
 
 type ViewId =
   | 'trade'
+  | 'markets'
   | 'scan'
   | 'strategies'
   | 'trades'
   | 'bot'
-  | 'brokers'
+  | 'agents'
   | 'scripts'
+  | 'brokers'
   | 'settings'
 
 const VIEWS: { id: ViewId; label: string; short: string; hint: string }[] = [
   { id: 'trade', label: 'Desk', short: 'Desk', hint: 'Chart & ticket' },
+  { id: 'markets', label: 'Markets', short: 'Markets', hint: 'Quotes & watchlist' },
   { id: 'scan', label: 'Scan', short: 'Scan', hint: 'Ranked signals' },
   { id: 'strategies', label: 'Strategies', short: 'Models', hint: 'Models & indicators' },
   { id: 'trades', label: 'Trades', short: 'Trades', hint: 'Positions & fills' },
   { id: 'bot', label: 'Test lab', short: 'Test', hint: 'Strategy & backtest' },
+  { id: 'agents', label: 'Agents', short: 'Agents', hint: 'Five-agent review' },
   { id: 'scripts', label: 'Scripts', short: 'Scripts', hint: 'Chart or plain English' },
   { id: 'brokers', label: 'Brokers', short: 'Brokers', hint: 'Venues & keys' },
   { id: 'settings', label: 'Setup', short: 'Setup', hint: 'Profile & approvals' },
 ]
 
+/** Nexus-style grouped navigation. The mobile dock keeps the flat shortcut row. */
+const RAIL_GROUPS: { label: string; ids: ViewId[] }[] = [
+  { label: 'Trading', ids: ['trade', 'markets', 'scan', 'trades'] },
+  { label: 'Desk', ids: ['agents', 'bot'] },
+  { label: 'Tools', ids: ['strategies', 'scripts', 'brokers'] },
+  { label: 'Account', ids: ['settings'] },
+]
+
 /** One compact stroke icon per tab, drawn to match the rest of the chrome. */
 const DOCK_ICONS: Record<ViewId, ReactNode> = {
   trade: <polyline points="3 13 7 13 10 5.5 14 18.5 17 11 21 11" />,
+  markets: (
+    <>
+      <path d="M4 6h16" />
+      <path d="M4 12h16" />
+      <path d="M4 18h10" />
+      <circle cx="18" cy="18" r="2" />
+    </>
+  ),
   strategies: (
     <>
       <circle cx="12" cy="12" r="8.4" />
@@ -227,6 +265,16 @@ const DOCK_ICONS: Record<ViewId, ReactNode> = {
       <path d="M7.6 15h8.8" />
     </>
   ),
+  agents: (
+    <>
+      <circle cx="12" cy="5.5" r="2.2" />
+      <circle cx="5" cy="15.5" r="2.2" />
+      <circle cx="19" cy="15.5" r="2.2" />
+      <path d="M12 7.7v4.1" />
+      <path d="m10.4 11.1-3.9 2.6" />
+      <path d="m13.6 11.1 3.9 2.6" />
+    </>
+  ),
   scripts: (
     <>
       <path d="m8.5 8-4.5 4 4.5 4" />
@@ -255,8 +303,25 @@ const DOCK_ICONS: Record<ViewId, ReactNode> = {
 
 export default function App() {
   const engineRef = useRef<MarketEngine | null>(null)
-  if (!engineRef.current) engineRef.current = new MarketEngine()
+  if (!engineRef.current) {
+    const next = new MarketEngine()
+    for (const stock of loadExtraStocks()) next.addStock(stock.symbol, stock.name)
+    engineRef.current = next
+  }
   const engine = engineRef.current
+  const [compactNav, setCompactNav] = useState(
+    () =>
+      typeof window !== 'undefined' && window.matchMedia?.('(max-width: 960px)').matches === true,
+  )
+
+  useEffect(() => {
+    const query = window.matchMedia?.('(max-width: 960px)')
+    if (!query) return
+    const sync = () => setCompactNav(query.matches)
+    sync()
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
+  }, [])
 
   const [initial] = useState(loadState)
   const [storageWarning, setStorageWarning] = useState(false)
@@ -286,10 +351,17 @@ export default function App() {
   const [quoteFeed, setQuoteFeed] = useState<{
     at: number
     live: number
-    sources: { name: string; detail: string }[]
+    sources: { name: string; detail: string; at?: number }[]
     failed: string[]
   }>({ at: 0, live: 0, sources: [], failed: [] })
   const [feedNonce, setFeedNonce] = useState(0)
+  const [catalogRefresh, setCatalogRefresh] = useState(0)
+  const [catalogStatus, setCatalogStatus] = useState<{
+    at: number
+    added: number
+    sources: { name: string; detail: string }[]
+    failed: string[]
+  }>({ at: 0, added: 0, sources: [], failed: [] })
   const [brokers, setBrokers] = useState<BrokerConnection[]>(initial.brokers)
   const brokersRef = useRef(brokers)
   const [activeBroker, setActiveBroker] = useState<string>(initial.activeBroker)
@@ -302,10 +374,21 @@ export default function App() {
   const savedChart = useMemo(loadChartPrefs, [])
   const [selected, setSelected] = useState(savedChart.symbol)
   const selectedRef = useRef(selected)
+  const selectedInstrument = engine.get(selected)
+  const instrumentCount = engine.instruments.length
   const [filter, setFilter] = useState<AssetClass | 'All'>('All')
+  const [favorites, setFavorites] = useState<string[]>(loadFavorites)
+  const toggleWatchFavorite = useCallback((symbol: string) => {
+    setFavorites((current) => {
+      const next = toggleFavorite(current, symbol)
+      saveFavorites(next)
+      return next
+    })
+  }, [])
   const [range, setRange] = useState<ChartRangeId>(savedChart.range)
   const [chartMode, setChartMode] = useState<ChartMode>(savedChart.mode)
   const [chartStudies, setChartStudies] = useState<ChartStudies>(savedChart.studies)
+  const [chartDrawTools, setChartDrawTools] = useState(Boolean(savedChart.drawTools))
   const [chartPick, setChartPick] = useState<{ price: number; at: number } | null>(null)
   const [historicalBars, setHistoricalBars] = useState<{
     symbol: string
@@ -314,6 +397,11 @@ export default function App() {
     source: string
     timeframe: string
   } | null>(null)
+  const [historyHydration, setHistoryHydration] = useState({
+    running: false,
+    verified: 0,
+    total: 0,
+  })
   const [view, setView] = useState<ViewId>('trade')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [planLevels, setPlanLevels] = useState<{ symbol: string; levels: PlanLevel[] } | null>(null)
@@ -321,12 +409,76 @@ export default function App() {
   const mainRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    if (!engine.get(selected)) setSelected(engine.instruments[0]?.symbol ?? DEFAULT_CHART_PREFS.symbol)
-  }, [engine, selected])
+    // A saved catalog symbol is not in the engine until the directory loads.
+    // Wait for that pass before replacing an unknown selection with the default.
+    if (engine.get(selected) || catalogStatus.at === 0) return
+    setSelected(engine.instruments[0]?.symbol ?? DEFAULT_CHART_PREFS.symbol)
+  }, [engine, selected, catalogStatus.at])
+
+  // A reload should not re-download every daily series before the bot can scan.
+  // Re-run when the catalog adds saved symbols so their stored series apply too.
+  useEffect(() => {
+    if (instrumentCount === 0) return
+    if (restoreVerifiedHistory(engine) > 0) setNow(Date.now())
+  }, [engine, instrumentCount])
+
+  // Watchlist stock sparklines should show NYSE daily bars, not the simulated tape.
+  // Keep this bounded: the catalog can hold thousands of stocks and a reload
+  // must not turn into thousands of sequential provider requests.
+  useEffect(() => {
+    const controller = new AbortController()
+    const stocks = engine.instruments
+      .filter((instrument) => instrument.cls === 'Stocks' && !instrument.historyVerified)
+      .sort((a, b) => (a.catalogRank ?? -1) - (b.catalogRank ?? -1))
+      .slice(0, MAX_SPARKLINE_STOCKS)
+    if (stocks.length === 0) return () => controller.abort()
+
+    void (async () => {
+      for (const instrument of stocks) {
+        const result = await fetchHistoricalCandles(instrument.symbol, '1M', controller.signal)
+        if (controller.signal.aborted) return
+        if (result && applyVerifiedHistory(instrument, result)) {
+          saveVerifiedHistory(instrument, result)
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 200))
+      }
+      if (!controller.signal.aborted) setNow(Date.now())
+    })()
+
+    return () => controller.abort()
+  }, [engine, instrumentCount])
 
   useEffect(() => {
-    saveChartPrefs({ symbol: selected, range, mode: chartMode, studies: chartStudies })
-  }, [selected, range, chartMode, chartStudies])
+    saveChartPrefs({
+      symbol: selected,
+      range,
+      mode: chartMode,
+      studies: chartStudies,
+      drawTools: chartDrawTools,
+    })
+  }, [selected, range, chartMode, chartStudies, chartDrawTools])
+
+  const addStockSymbol = useCallback(
+    (raw: string): string | null => {
+      const symbol = raw.trim().toUpperCase()
+      if (!/^[A-Z]{1,6}$/.test(symbol)) return 'Use a 1–6 letter ticker.'
+      if (engine.get(symbol)) return 'That symbol is already on the watchlist.'
+      const instrument = engine.addStock(symbol)
+      if (!instrument) return 'Could not add that symbol.'
+      const saved = loadExtraStocks().filter((stock) => stock.symbol !== symbol)
+      saveExtraStocks([...saved, { symbol, name: instrument.name }])
+      setSelected(symbol)
+      setNow(Date.now())
+      void fetchHistoricalCandles(symbol, '1M').then((result) => {
+        if (result && applyVerifiedHistory(instrument, result)) {
+          saveVerifiedHistory(instrument, result)
+          setNow(Date.now())
+        }
+      })
+      return null
+    },
+    [engine],
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -338,34 +490,137 @@ export default function App() {
     const controller = new AbortController()
     void fetchHistoricalCandles(selected, range, controller.signal).then((result) => {
       if (cancelled) return
-      if (result && result.bars.length > 1 && !isCryptoHistorySymbol(selected)) {
-        // There is no key-less live stock/FX/metals/energy feed. Anchor the
-        // simulated tape to the real last close so the header and the chart
-        // cannot quote two different prices.
-        const instrument = engine.get(selected)
+      if (result && result.bars.length > 1) {
+        const instrument = selectedInstrument
         const last = result.bars[result.bars.length - 1]
         const previous = result.bars[result.bars.length - 2]
-        if (instrument && last) {
-          const ratio = last.close / instrument.price
-          if (Number.isFinite(ratio) && ratio > 0) {
-            instrument.history = instrument.history.map((value) => value * ratio)
-          }
+        if (instrument && last && !instrument.live) {
+          // No provider snapshot has arrived yet. Anchor the simulated tape to
+          // the real last close so the header and chart cannot quote two prices.
           instrument.price = last.close
           instrument.prevClose = previousSessionClose(result.bars) ?? previous?.close ?? last.open
           instrument.base = last.close
         }
+        if (
+          result.quote &&
+          instrument &&
+          (!instrument.live || instrument.quoteKind === 'snapshot') &&
+          (!instrument.source?.startsWith('NYSE') || result.quote.source.startsWith('NYSE'))
+        ) {
+          engine.applyLive({ [selected]: result.quote })
+        }
+        if (
+          range === '1M' &&
+          instrument &&
+          result.bars.length >= MIN_VERIFIED_BARS &&
+          applyVerifiedHistory(instrument, result)
+        ) {
+          saveVerifiedHistory(instrument, result)
+        }
       }
       setHistoricalBars(
-        result && result.bars.length > 1
-          ? { symbol: selected, range, ...result }
-          : null,
+        result && result.bars.length > 1 ? { symbol: selected, range, ...result } : null,
       )
     })
     return () => {
       cancelled = true
       controller.abort()
     }
-  }, [engine, selected, range])
+  }, [engine, selected, range, selectedInstrument])
+
+  // A Yahoo snapshot is a real quote, not a stream. Refresh the visible market
+  // once a minute so its header does not freeze at the price it loaded with.
+  useEffect(() => {
+    if (!isHistorySymbol(selected) || selectedInstrument?.cls === 'Crypto') return
+    const id = window.setInterval(() => {
+      void fetchHistoricalCandles(selected, range).then((result) => {
+        const instrument = engine.get(selected)
+        if (
+          result?.quote &&
+          instrument &&
+          (!instrument.live || instrument.quoteKind === 'snapshot') &&
+          (!instrument.source?.startsWith('NYSE') || result.quote.source.startsWith('NYSE'))
+        ) {
+          engine.applyLive({ [selected]: result.quote })
+          setNow(Date.now())
+        }
+      })
+    }, 60_000)
+    return () => window.clearInterval(id)
+  }, [engine, selected, range, selectedInstrument])
+
+  // Bot scans need verified closes for every market, not just the visible
+  // chart. Hydrate them sequentially when the bot starts so a burst of provider
+  // requests cannot trip Yahoo's rate limit.
+  useEffect(() => {
+    if (!bot.running) return
+    let cancelled = false
+    const controller = new AbortController()
+    const candidates = engine.instruments
+      .filter((instrument) => isHistorySymbol(instrument.symbol) && !instrument.historyVerified)
+      .sort((a, b) => {
+        const priority = (ins: Instrument) =>
+          portfolioRef.current.holdings[ins.symbol]
+            ? 0
+            : ins.symbol === selectedRef.current
+              ? 1
+              : ins.catalogRank === undefined
+                ? 2
+                : 3
+        return priority(a) - priority(b) || (a.catalogRank ?? 10_000) - (b.catalogRank ?? 10_000)
+      })
+    const quota: Record<AssetClass, number> = {
+      Stocks: 80,
+      Crypto: 80,
+      Metals: 4,
+      Fx: 4,
+      Energy: 4,
+    }
+    const used: Record<AssetClass, number> = { Stocks: 0, Crypto: 0, Metals: 0, Fx: 0, Energy: 0 }
+    const targets = candidates.filter((instrument) => {
+      if (used[instrument.cls] >= quota[instrument.cls]) return false
+      used[instrument.cls] += 1
+      return true
+    })
+    const alreadyVerified = engine.instruments.filter(
+      (instrument) => isHistorySymbol(instrument.symbol) && instrument.historyVerified,
+    ).length
+    const total = alreadyVerified + targets.length
+    if (targets.length === 0) {
+      setHistoryHydration({ running: false, verified: total, total })
+      return
+    }
+    setHistoryHydration({ running: true, verified: alreadyVerified, total })
+    void (async () => {
+      let verified = alreadyVerified
+      for (const instrument of targets) {
+        if (cancelled) return
+        const result = await fetchHistoricalCandles(instrument.symbol, '1M', controller.signal)
+        if (cancelled) return
+        if (result && applyVerifiedHistory(instrument, result)) {
+          saveVerifiedHistory(instrument, result)
+          if (
+            result.quote &&
+            (!instrument.live || instrument.quoteKind === 'snapshot') &&
+            (!instrument.source?.startsWith('NYSE') || result.quote.source.startsWith('NYSE'))
+          ) {
+            engine.applyLive({ [instrument.symbol]: result.quote })
+          }
+          verified += 1
+          setNow(Date.now())
+        }
+        setHistoryHydration({ running: true, verified, total })
+        await new Promise((resolve) => window.setTimeout(resolve, 350))
+      }
+      if (cancelled) return
+      setHistoryHydration({ running: false, verified, total })
+      setNow(Date.now())
+    })()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [bot.running, engine, catalogStatus.at])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -399,6 +654,49 @@ export default function App() {
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, [])
+
+  // Pull the venue directories once, then let the normal quote poller fill
+  // every listed symbol. The desk keeps all of them in the watchlist while the
+  // UI shows a searchable window into the catalog.
+  useEffect(() => {
+    let cancelled = false
+    const cached = loadCatalogCache()
+    if (cached) {
+      const added = engine.addCatalog(cached.assets)
+      registerKrakenPairs(cached.krakenPairs)
+      setCatalogStatus({
+        at: cached.at,
+        added,
+        sources: cached.sources,
+        failed: cached.failed,
+      })
+    }
+    if (cached && !cached.stale && catalogRefresh === 0) return
+    void fetchAssetCatalog().then((result) => {
+      if (cancelled) return
+      const added = engine.addCatalog(result.assets)
+      if (result.assets.length > 0 && result.failed.length === 0) {
+        saveCatalogCache(result.assets, result.sources, result.failed, Date.now(), krakenPairs())
+      }
+      if (cached && result.assets.length === 0) {
+        setCatalogStatus({
+          at: cached.at,
+          added,
+          sources: cached.sources,
+          failed: result.failed,
+        })
+      } else {
+        setCatalogStatus({ at: Date.now(), added, sources: result.sources, failed: result.failed })
+      }
+      if (added > 0) {
+        setNow(Date.now())
+        setFeedNonce((n) => n + 1)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [engine, catalogRefresh])
 
   // Live quotes: crypto from Coinbase, spot metals from gold-api and the daily
   // FX fix from open.er-api, all key-less and open to the browser. Stocks and
@@ -445,20 +743,23 @@ export default function App() {
     const push = (quotes: Record<string, QuoteUpdate>) => {
       Object.assign(pendingQuotesRef.current, quotes)
     }
-    const stopSocket = startCoinbaseStream(CRYPTO_SYMBOLS, {
+    const streamSymbols = [...new Set(cryptoSymbols().map(providerSymbol))].slice(0, 80)
+    const stopSocket = startCoinbaseStream(streamSymbols, {
       onQuotes: push,
       onStatus: setStreamStatus,
     })
     const bridgeUrl = settings.streamUrl.trim()
-    const stopBridge = bridgeUrl ? startBridgeStream(bridgeUrl, {
-      onQuotes: push,
-      onStatus: setBridgeStatus,
-    }) : () => {}
+    const stopBridge = bridgeUrl
+      ? startBridgeStream(bridgeUrl, {
+          onQuotes: push,
+          onStatus: setBridgeStatus,
+        })
+      : () => {}
     return () => {
       stopSocket()
       stopBridge()
     }
-  }, [settings.streamUrl])
+  }, [settings.streamUrl, feedNonce])
 
   // Applied on a short clock rather than per frame, so a busy tape cannot
   // cause a render per trade.
@@ -501,37 +802,87 @@ export default function App() {
     saveAlerts(alerts)
   }, [alerts])
 
+  /** Turns a bot intent into a fully reviewed proposal. */
+  const proposalForIntent = useCallback(
+    (intent: BotIntent, i: number): Proposal => {
+      const strategy = intent.strategy ?? botRef.current.strategy
+      const risk = riskFor(botRef.current, strategy)
+      const instrument = engine.get(intent.symbol)
+      const exits = instrument
+        ? proposeExitLevels({
+            side: intent.side,
+            entry: intent.price,
+            instrument,
+            risk,
+            strategyName: STRATEGIES.find((item) => item.id === strategy)?.name,
+          })
+        : {
+            stopLoss:
+              intent.side === 'buy'
+                ? intent.price * (1 - risk.stopLossPct / 100)
+                : intent.price * (1 + risk.stopLossPct / 100),
+            takeProfit:
+              intent.side === 'buy'
+                ? intent.price * (1 + risk.takeProfitPct / 100)
+                : intent.price * (1 - risk.takeProfitPct / 100),
+            rr: risk.takeProfitPct / risk.stopLossPct,
+          }
+      const equity =
+        portfolioRef.current.cash +
+        Object.entries(portfolioRef.current.holdings).reduce(
+          (sum, [symbol, held]) => sum + held.qty * (engine.get(symbol)?.price ?? 0),
+          0,
+        )
+      const riskBudget = (equity * risk.riskPct) / 100
+      const stopDistance = Math.abs(intent.price - exits.stopLoss)
+      const qty = stopDistance > 0 ? Math.min(intent.qty, riskBudget / stopDistance) : intent.qty
+      const proposal: Proposal = {
+        id: `prop-${Date.now()}-${i}-${intent.symbol}`,
+        ts: Date.now(),
+        symbol: intent.symbol,
+        side: intent.side,
+        qty,
+        price: intent.price,
+        reason: intent.reason,
+        status: 'pending',
+        strategy,
+        indicators: intent.indicators,
+        stopLoss: exits.stopLoss,
+        takeProfit: exits.takeProfit,
+        rr: exits.rr,
+      }
+      proposal.reviews = buildProposalReviews(proposal, {
+        instruments: engine.instruments,
+        portfolio: portfolioRef.current,
+        equity,
+        risk,
+      })
+      return proposal
+    },
+    [engine],
+  )
+
   /**
    * Parks the bot's signals in the approvals inbox. One pending proposal per
    * market and direction at a time, so a repeated scan cannot stack duplicates.
    */
-  const enqueueProposals = useCallback((intents: BotIntent[]) => {
-    setProposals((prev) => {
-      const fresh = intents
-        .filter(
-          (intent) =>
-            !prev.some(
-              (p) =>
-                p.status === 'pending' &&
-                p.symbol === intent.symbol &&
-                p.side === intent.side,
-            ),
-        )
-        .map<Proposal>((intent, i) => ({
-          id: `prop-${Date.now()}-${i}-${intent.symbol}`,
-          ts: Date.now(),
-          symbol: intent.symbol,
-          side: intent.side,
-          qty: intent.qty,
-          price: intent.price,
-          reason: intent.reason,
-          status: 'pending',
-          strategy: intent.strategy,
-          indicators: intent.indicators,
-        }))
-      return [...fresh, ...prev].slice(0, 20)
-    })
-  }, [])
+  const enqueueProposals = useCallback(
+    (intents: BotIntent[]) => {
+      setProposals((prev) => {
+        const fresh = intents
+          .filter(
+            (intent) =>
+              !prev.some(
+                (p) =>
+                  p.status === 'pending' && p.symbol === intent.symbol && p.side === intent.side,
+              ),
+          )
+          .map((intent, i) => proposalForIntent(intent, i))
+        return [...fresh, ...prev].slice(0, 20)
+      })
+    },
+    [proposalForIntent],
+  )
 
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0
@@ -545,6 +896,173 @@ export default function App() {
         0,
       ),
     [engine],
+  )
+
+  /**
+   * Builds the same five-agent review for a manual entry. The desk proposes
+   * the stop and target from the armed model's risk profile plus recent
+   * structure; an explicit setup (a sweep row, for example) can pass its own
+   * levels instead.
+   */
+  const reviewManualOrder = useCallback(
+    (
+      symbol: string,
+      side: Side,
+      qty: number,
+      type: OrderType,
+      limit: number,
+      setup?: {
+        strategy: StrategyId
+        indicators?: IndicatorReading[]
+        stopLoss?: number
+        takeProfit?: number
+      },
+    ): Proposal | null => {
+      if (side !== 'buy') return null
+      const ins = engine.get(symbol)
+      if (!ins) return null
+      const strategy = setup?.strategy ?? botRef.current.strategy
+      const risk = riskFor(botRef.current, strategy)
+      const entry = type === 'limit' && limit > 0 ? limit : ins.price
+      const proposed =
+        setup?.stopLoss && setup.takeProfit
+          ? {
+              stopLoss: setup.stopLoss,
+              takeProfit: setup.takeProfit,
+              rr:
+                Math.abs(entry - setup.stopLoss) > 0
+                  ? Math.abs(setup.takeProfit - entry) / Math.abs(entry - setup.stopLoss)
+                  : 0,
+            }
+          : proposeExitLevels({
+              side,
+              entry,
+              instrument: ins,
+              risk,
+              strategyName: STRATEGIES.find((item) => item.id === strategy)?.name,
+            })
+      const proposal: Proposal = {
+        id: `manual-${Date.now()}-${symbol}`,
+        ts: Date.now(),
+        symbol,
+        side,
+        qty,
+        price: entry,
+        reason: `Manual ${type} entry on ${strategy}`,
+        status: 'pending',
+        strategy,
+        indicators: setup?.indicators,
+        stopLoss: proposed.stopLoss,
+        takeProfit: proposed.takeProfit,
+        rr: proposed.rr,
+      }
+      proposal.reviews = buildProposalReviews(proposal, {
+        instruments: engine.instruments,
+        portfolio: portfolioRef.current,
+        equity: equityOf(portfolioRef.current),
+        risk,
+      })
+      return proposal
+    },
+    [engine, equityOf],
+  )
+
+  /** Preview of the desk's proposed exits for the order ticket. */
+  const proposeTicketExits = useCallback(
+    (symbol: string, side: Side, type: OrderType, limit: number, strategy?: StrategyId | null) => {
+      if (side !== 'buy') return null
+      const ins = engine.get(symbol)
+      if (!ins) return null
+      const armed = strategy ?? botRef.current.strategy
+      const entry = type === 'limit' && limit > 0 ? limit : ins.price
+      const exits = proposeExitLevels({
+        side,
+        entry,
+        instrument: ins,
+        risk: riskFor(botRef.current, armed),
+        strategyName: STRATEGIES.find((item) => item.id === armed)?.name,
+      })
+      return { stopLoss: exits.stopLoss, takeProfit: exits.takeProfit, rr: exits.rr }
+    },
+    [engine],
+  )
+
+  /**
+   * Builds a full setup for the auto desk: every strategy that covers the
+   * market is scored, the best current long signal becomes the proposal, and
+   * the five agents review its exits before the operator can launch it.
+   */
+  const prepareAutoSetup = useCallback(
+    (rawSymbol: string) => {
+      const symbol = rawSymbol.trim().toUpperCase()
+      const ins = engine.get(symbol)
+      if (!ins) {
+        return { ok: false as const, error: `${symbol || 'That symbol'} is not on the desk.` }
+      }
+      if ((portfolioRef.current.holdings[symbol]?.qty ?? 0) > 1e-8) {
+        return {
+          ok: false as const,
+          error: `Already holding ${symbol}. Close that position before launching a new setup.`,
+        }
+      }
+      const candidates = rankStrategyCandidates(ins, botRef.current)
+      const best = candidates.find((candidate) => candidate.dir === 1)
+      if (!best) {
+        return {
+          ok: false as const,
+          error: `No long setup across the strategies that trade ${ins.cls}.`,
+          candidates,
+        }
+      }
+      const risk = riskFor(botRef.current, best.strategy)
+      const exits = proposeExitLevels({
+        side: 'buy',
+        entry: ins.price,
+        instrument: ins,
+        risk,
+        strategyName: best.name,
+      })
+      const equity = equityOf(portfolioRef.current)
+      const notional = sizeForStopRisk(
+        equity,
+        risk.riskPct,
+        exits.stopLossPct,
+        equity * (botRef.current.maxAllocPct / 100),
+        portfolioRef.current.cash,
+        marketCondition(ins.history).volatilityPct,
+      )
+      const qty = ins.price > 0 ? notional / ins.price : 0
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return {
+          ok: false as const,
+          error: `The risk budget cannot size a ${symbol} entry right now.`,
+          candidates,
+        }
+      }
+      const tuning = {
+        ...defaultParams(best.strategy),
+        ...(botRef.current.params[best.strategy] ?? {}),
+      }
+      const intent: BotIntent = {
+        symbol,
+        side: 'buy',
+        qty,
+        price: ins.price,
+        reason: `Auto desk picked ${best.name} (${best.backtestPct >= 0 ? '+' : ''}${best.backtestPct.toFixed(2)}% backtest): ${best.signal}`,
+        strategy: best.strategy,
+        indicators: indicatorReadings(
+          best.strategy,
+          ins.history,
+          tuning,
+          pipSize(ins.price, ins.cls),
+          ins.historyBars,
+        ),
+        stopLoss: exits.stopLoss,
+        takeProfit: exits.takeProfit,
+      }
+      return { ok: true as const, proposal: proposalForIntent(intent, 0), candidates }
+    },
+    [engine, equityOf, proposalForIntent],
   )
 
   /**
@@ -571,7 +1089,10 @@ export default function App() {
         if (fill.side !== 'buy' || !ins) continue
         if (next[fill.symbol]) continue
         const risk = riskFor(botRef.current, fill.strategy ?? botRef.current.strategy)
-        next[fill.symbol] = exitsFrom(held.avgCost, risk, ins.dp)
+        next[fill.symbol] =
+          fill.stopLoss && fill.takeProfit
+            ? { stopLoss: fill.stopLoss, takeProfit: fill.takeProfit }
+            : exitsFrom(held.avgCost, risk, ins.dp)
         changed = true
       }
       if (!changed) return
@@ -591,14 +1112,41 @@ export default function App() {
   }, [auditLog])
 
   /** Appends to the desk log, collapsing a condition that merely persists. */
-  const logEvent = useCallback(
-    (event: { kind: AuditKind; subject?: string; detail: string }) => {
-      const next = noteOnce(auditRef.current, event)
-      if (next === auditRef.current) return
-      auditRef.current = next
-      setAuditLog(next)
-    },
-    [],
+  const logEvent = useCallback((event: { kind: AuditKind; subject?: string; detail: string }) => {
+    const next = noteOnce(auditRef.current, event)
+    if (next === auditRef.current) return
+    auditRef.current = next
+    setAuditLog(next)
+  }, [])
+
+  /** Drops any auto-execution intent that the five-agent desk rejects. */
+  const reviewedIntents = useCallback(
+    (intents: BotIntent[]): BotIntent[] =>
+      intents.flatMap((intent) => {
+        const proposal = proposalForIntent(intent, 0)
+        const summary = reviewSummary(proposal.reviews)
+        if (deskIsGreen(proposal.reviews)) {
+          return [
+            {
+              ...intent,
+              qty: proposal.qty,
+              stopLoss: proposal.stopLoss,
+              takeProfit: proposal.takeProfit,
+            },
+          ]
+        }
+        logEvent({
+          kind: 'block',
+          subject: intent.symbol,
+          detail: summary.blocked
+            ? 'Desk review rejected this order; auto execution skipped it.'
+            : summary.complete
+              ? `Auto execution needs a unanimous desk: ${summary.approve} approve, ${summary.revise} revise, ${summary.reject} reject.`
+              : 'Desk review was incomplete; auto execution skipped it.',
+        })
+        return []
+      }),
+    [proposalForIntent, logEvent],
   )
 
   /**
@@ -625,105 +1173,111 @@ export default function App() {
    * only fills the venue confirms. One batch is in flight at a time so a slow
    * venue cannot pile up duplicate orders.
    */
-  const dispatchBotIntents = useCallback(async (intents: BotIntent[], conn: BrokerConnection) => {
-    routingRef.current = true
-    let pf = portfolioRef.current
-    const booked: Fill[] = []
-    let lastMessage: string | null = null
-    let failed = false
-    try {
-      for (const intent of intents) {
-        if (!venueSymbol(conn.kind, intent.symbol)) continue
-        const routed = await submitBrokerOrder(conn, {
-          symbol: intent.symbol,
-          side: intent.side,
-          qty: intent.qty,
-          price: intent.price,
-        })
-        lastMessage = routed.message
-        if (!routed.ok) {
-          failed = true
-          logEvent({ kind: 'order', subject: intent.symbol, detail: routed.message })
-          continue
-        }
-        if (routed.status === 'accepted') {
-          logEvent({ kind: 'order', subject: intent.symbol, detail: routed.message })
-          continue
-        }
-        if (!routed.filledQty || !routed.averagePrice) {
-          failed = true
-          logEvent({
-            kind: 'order',
-            subject: intent.symbol,
-            detail: 'The venue response lacked confirmed fill details; check the venue before retrying.',
+  const dispatchBotIntents = useCallback(
+    async (intents: BotIntent[], conn: BrokerConnection) => {
+      routingRef.current = true
+      let pf = portfolioRef.current
+      const booked: Fill[] = []
+      let lastMessage: string | null = null
+      let failed = false
+      try {
+        for (const intent of intents) {
+          if (!venueSymbol(conn.kind, intent.symbol)) continue
+          const routed = await submitBrokerOrder(conn, {
+            symbol: intent.symbol,
+            side: intent.side,
+            qty: intent.qty,
+            price: intent.price,
           })
-          continue
-        }
-        if (routed.status === 'partial') {
-          logEvent({
-            kind: 'order',
-            subject: intent.symbol,
-            detail: `${routed.message} The remaining quantity is not tracked here; reconcile it at the venue.`,
+          lastMessage = routed.message
+          if (!routed.ok) {
+            failed = true
+            logEvent({ kind: 'order', subject: intent.symbol, detail: routed.message })
+            continue
+          }
+          if (routed.status === 'accepted') {
+            logEvent({ kind: 'order', subject: intent.symbol, detail: routed.message })
+            continue
+          }
+          if (!routed.filledQty || !routed.averagePrice) {
+            failed = true
+            logEvent({
+              kind: 'order',
+              subject: intent.symbol,
+              detail:
+                'The venue response lacked confirmed fill details; check the venue before retrying.',
+            })
+            continue
+          }
+          if (routed.status === 'partial') {
+            logEvent({
+              kind: 'order',
+              subject: intent.symbol,
+              detail: `${routed.message} The remaining quantity is not tracked here; reconcile it at the venue.`,
+            })
+          }
+          const result = applyOrder(
+            pf,
+            intent.symbol,
+            routed.averagePrice,
+            intent.side,
+            routed.filledQty,
+          )
+          if (!result.ok) {
+            failed = true
+            logEvent({
+              kind: 'order',
+              subject: intent.symbol,
+              detail: `The venue confirmed a fill, but it could not be booked locally: ${result.error}`,
+            })
+            continue
+          }
+          pf = result.portfolio
+          booked.push({
+            id: routed.orderId
+              ? `broker-${routed.orderId}`
+              : `bot-${Date.now()}-${intent.symbol}-${intent.side}`,
+            ts: Date.now(),
+            symbol: intent.symbol,
+            side: intent.side,
+            qty: routed.filledQty,
+            price: routed.averagePrice,
+            source: 'bot',
+            reason: `${intent.reason} · confirmed fill by ${conn.label}`,
+            pnl: result.pnl,
+            strategy: intent.strategy,
+            indicators: intent.indicators,
+            stopLoss: intent.stopLoss,
+            takeProfit: intent.takeProfit,
           })
         }
-        const result = applyOrder(
-          pf,
-          intent.symbol,
-          routed.averagePrice,
-          intent.side,
-          routed.filledQty,
-        )
-        if (!result.ok) {
-          failed = true
-          logEvent({
-            kind: 'order',
-            subject: intent.symbol,
-            detail: `The venue confirmed a fill, but it could not be booked locally: ${result.error}`,
-          })
-          continue
+        if (booked.length > 0) {
+          portfolioRef.current = pf
+          setPortfolio(pf)
+          setFills((prev) => [...withMatches(booked), ...prev].slice(0, 160))
+          syncExits(pf, booked)
         }
-        pf = result.portfolio
-        booked.push({
-          id: routed.orderId
-            ? `broker-${routed.orderId}`
-            : `bot-${Date.now()}-${intent.symbol}-${intent.side}`,
-          ts: Date.now(),
-          symbol: intent.symbol,
-          side: intent.side,
-          qty: routed.filledQty,
-          price: routed.averagePrice,
-          source: 'bot',
-          reason: `${intent.reason} · confirmed fill by ${conn.label}`,
-          pnl: result.pnl,
-          strategy: intent.strategy,
-          indicators: intent.indicators,
-        })
+        if (lastMessage) {
+          const message = lastMessage
+          const next = brokersRef.current.map((b) =>
+            b.id === conn.id
+              ? {
+                  ...b,
+                  message,
+                  checkedAt: Date.now(),
+                  status: failed ? ('error' as const) : b.status,
+                }
+              : b,
+          )
+          brokersRef.current = next
+          setBrokers(next)
+        }
+      } finally {
+        routingRef.current = false
       }
-      if (booked.length > 0) {
-        portfolioRef.current = pf
-        setPortfolio(pf)
-        setFills((prev) => [...withMatches(booked), ...prev].slice(0, 160))
-        syncExits(pf, booked)
-      }
-      if (lastMessage) {
-        const message = lastMessage
-        const next = brokersRef.current.map((b) =>
-          b.id === conn.id
-            ? {
-                ...b,
-                message,
-                checkedAt: Date.now(),
-                status: failed ? ('error' as const) : b.status,
-              }
-            : b,
-        )
-        brokersRef.current = next
-        setBrokers(next)
-      }
-    } finally {
-      routingRef.current = false
-    }
-  }, [logEvent, syncExits, withMatches])
+    },
+    [logEvent, syncExits, withMatches],
+  )
 
   const dispatchAttachedExit = useCallback(
     async (symbol: string, ins: Instrument, qty: number, reason: string) => {
@@ -864,15 +1418,10 @@ export default function App() {
       const holdings = Object.entries(portfolioRef.current.holdings).filter(
         ([, holding]) => holding.qty > 0,
       )
-      const currentClassExposure = holdings.reduce(
-        (sum, [symbol, holding]) => {
-          const heldInstrument = engine.get(symbol)
-          return heldInstrument?.cls === ins.cls
-            ? sum + holding.qty * heldInstrument.price
-            : sum
-        },
-        0,
-      )
+      const currentClassExposure = holdings.reduce((sum, [symbol, holding]) => {
+        const heldInstrument = engine.get(symbol)
+        return heldInstrument?.cls === ins.cls ? sum + holding.qty * heldInstrument.price : sum
+      }, 0)
       const currentExposure = holdings.reduce((sum, [symbol, holding]) => {
         const heldInstrument = engine.get(symbol)
         return heldInstrument ? sum + holding.qty * heldInstrument.price : sum
@@ -921,6 +1470,9 @@ export default function App() {
       return null
     }
 
+    // Only verified markets reach the bot. Hydration is progressive, so a scan
+    // starts with the markets already verified while the rest load.
+    const botInstruments = engine.instruments.filter((ins) => ins.historyVerified)
     if (botRef.current.running) {
       const venue = botRef.current.routeToBroker
         ? brokersRef.current.find((b) => b.id === activeBrokerRef.current)
@@ -928,7 +1480,7 @@ export default function App() {
       if (settingsRef.current.requireApproval) {
         // Approval mode: the scan only proposes, the trader decides.
         const plan = runBotStep(
-          engine.instruments,
+          botInstruments,
           portfolioRef.current,
           botRef.current,
           cooldownsRef.current,
@@ -940,7 +1492,7 @@ export default function App() {
         if (plan.intents.length > 0) enqueueProposals(plan.intents)
       } else if (!routingRef.current && venue && venue.kind !== 'paper') {
         const plan = runBotStep(
-          engine.instruments,
+          botInstruments,
           portfolioRef.current,
           botRef.current,
           cooldownsRef.current,
@@ -949,23 +1501,52 @@ export default function App() {
           exitsRef.current,
           entryBlock,
         )
-        if (plan.intents.length > 0) void dispatchBotIntents(plan.intents, venue)
+        const intents = reviewedIntents(plan.intents)
+        if (intents.length > 0) void dispatchBotIntents(intents, venue)
       } else if (!routingRef.current) {
-        const result = runBotStep(
-          engine.instruments,
+        const plan = runBotStep(
+          botInstruments,
           portfolioRef.current,
           botRef.current,
           cooldownsRef.current,
           tickRef.current,
-          false,
+          true,
           exitsRef.current,
           entryBlock,
         )
-        if (result.fills.length > 0) {
-          portfolioRef.current = result.portfolio
-          setPortfolio(result.portfolio)
-          setFills((prev) => [...withMatches(result.fills), ...prev].slice(0, 160))
-          syncExits(result.portfolio, result.fills)
+        const intents = reviewedIntents(plan.intents)
+        if (intents.length > 0) {
+          let pf = portfolioRef.current
+          const booked: Fill[] = []
+          for (const intent of intents) {
+            const result = applyOrder(pf, intent.symbol, intent.price, intent.side, intent.qty)
+            if (!result.ok) {
+              logEvent({ kind: 'order', subject: intent.symbol, detail: result.error })
+              continue
+            }
+            pf = result.portfolio
+            booked.push({
+              id: `bot-${Date.now()}-${intent.symbol}-${intent.side}`,
+              ts: Date.now(),
+              symbol: intent.symbol,
+              side: intent.side,
+              qty: intent.qty,
+              price: intent.price,
+              source: 'bot',
+              reason: intent.reason,
+              pnl: result.pnl,
+              strategy: intent.strategy,
+              indicators: intent.indicators,
+              stopLoss: intent.stopLoss,
+              takeProfit: intent.takeProfit,
+            })
+          }
+          if (booked.length > 0) {
+            portfolioRef.current = pf
+            setPortfolio(pf)
+            setFills((prev) => [...withMatches(booked), ...prev].slice(0, 160))
+            syncExits(pf, booked)
+          }
         }
       }
     }
@@ -992,6 +1573,8 @@ export default function App() {
           source: 'manual',
           reason: `Limit order filled at ${fmtPrice(ins.price, ins.dp)}`,
           pnl: result.pnl,
+          stopLoss: order.stopLoss,
+          takeProfit: order.takeProfit,
         })
         return { ...order, status: 'filled', note: `Filled at ${fmtPrice(ins.price, ins.dp)}` }
       })
@@ -1085,9 +1668,11 @@ export default function App() {
     dispatchBotIntents,
     dispatchAttachedExit,
     enqueueProposals,
+    reviewedIntents,
     syncExits,
     logEvent,
     tradeHistory,
+    withMatches,
   ])
 
   const lastScanRef = useRef(Date.now())
@@ -1212,6 +1797,29 @@ export default function App() {
   const activeBrokerConn =
     brokers.find((b) => b.id === activeBrokerRef.current) ?? paperConnection()
 
+  const agentInstruments = engine.instruments
+  const agentContext = useMemo<AgentQuestionContext>(
+    () => ({
+      instruments: agentInstruments,
+      instrument,
+      portfolio,
+      equity,
+      strategy: bot.strategy,
+      risk: riskFor(bot, bot.strategy),
+      maxQuoteAgeSec: settings.limits.maxQuoteAgeSec,
+      brokerLabel: activeBrokerConn.kind === 'paper' ? 'Paper ledger' : activeBrokerConn.label,
+    }),
+    [
+      agentInstruments,
+      instrument,
+      portfolio,
+      equity,
+      bot,
+      settings.limits.maxQuoteAgeSec,
+      activeBrokerConn,
+    ],
+  )
+
   const quotePrices: Record<string, number> = {}
   for (const ins of engine.instruments) quotePrices[ins.symbol] = ins.price
   const riskRows = holdingRows.map((row) => ({
@@ -1227,14 +1835,26 @@ export default function App() {
     if (quoteFeed.at === 0) return 'Waiting for the first live quote pull'
     const lines = [`Pulled ${clockTime(quoteFeed.at)}`]
     if (quoteFeed.sources.length > 0) {
-      lines.push(...quoteFeed.sources.map((s) => `${s.name} — ${s.detail}`))
+      lines.push(
+        ...quoteFeed.sources.map(
+          (s) => `${s.name} — ${s.detail}${s.at ? ` · ${clockTime(s.at)}` : ''}`,
+        ),
+      )
     }
     if (quoteFeed.failed.length > 0) {
       lines.push('Feed errors:', ...quoteFeed.failed.map((f) => `· ${f}`))
     }
+    const quoted = engine.instruments.filter((instrument) => instrument.live)
+    const streams = quoted.filter((instrument) => instrument.quoteKind === 'stream').length
+    const snapshots = quoted.length - streams
+    lines.push(
+      `Coverage — ${streams} streaming, ${snapshots} snapshots, ${engine.instruments.length - quoted.length} simulated`,
+    )
     lines.push(`Crypto stream — ${streamStatus.detail}`)
     if (settings.streamUrl.trim()) lines.push(`Your bridge — ${bridgeStatus.detail}`)
-    lines.push('Stocks and energy have no free key-less feed, so they stay simulated.')
+    lines.push(
+      'US stocks use NYSE snapshots and daily history; energy stays simulated until your bridge publishes it.',
+    )
     return lines.join('\n')
   })()
   const feedFailed = quoteFeed.failed.length + (streamStatus.state === 'error' ? 1 : 0)
@@ -1243,10 +1863,17 @@ export default function App() {
     activeBrokerConn.kind !== 'paper'
       ? `${activeBrokerConn.label} linked`
       : quoteFeed.live > 0
-        ? `${quoteFeed.live} live quotes${feedFailed > 0 ? ` · ${feedFailed} feed errors` : ''}`
+        ? `${quoteFeed.live} quotes${feedFailed > 0 ? ` · ${feedFailed} feed errors` : ''}`
         : feedFailed > 0
           ? `${feedFailed} feed errors`
           : 'Simulated feed'
+  const sessionOpen = marketState(instrument.cls) === 'open'
+  const sessionBadge =
+    instrument.cls === 'Crypto'
+      ? 'Crypto 24/7'
+      : `${instrument.cls === 'Stocks' ? 'US cash' : instrument.cls} ${sessionOpen ? 'open' : 'closed'}`
+  const sessionTitle = sessionOpen ? `${instrument.cls} market is open` : closedNote(instrument.cls)
+
   // The FX fix is published daily, so age it against the session guard but not
   // the feed-health card, or a healthy desk would always look stale.
   const staleQuotes = engine.instruments.filter(
@@ -1294,23 +1921,26 @@ export default function App() {
    * instrument on screen, so the next instrument of that class opens on it.
    * A venue that does not list the instrument is never remembered.
    */
-  const routeBroker = (id: string) => {
-    activeBrokerRef.current = id
-    setActiveBroker(id)
-    const conn = brokersRef.current.find((b) => b.id === id)
-    const current = engine.get(selectedRef.current) ?? engine.instruments[0]
-    if (!conn || !current) return
-    if (conn.kind !== 'paper' && !venueSymbol(conn.kind, current.symbol)) return
-    if (routesRef.current[current.cls] === id) return
-    const next = { ...routesRef.current, [current.cls]: id }
-    routesRef.current = next
-    setRoutes(next)
-  }
+  const routeBroker = useCallback(
+    (id: string) => {
+      activeBrokerRef.current = id
+      setActiveBroker(id)
+      const conn = brokersRef.current.find((b) => b.id === id)
+      const current = engine.get(selectedRef.current) ?? engine.instruments[0]
+      if (!conn || !current) return
+      if (conn.kind !== 'paper' && !venueSymbol(conn.kind, current.symbol)) return
+      if (routesRef.current[current.cls] === id) return
+      const next = { ...routesRef.current, [current.cls]: id }
+      routesRef.current = next
+      setRoutes(next)
+    },
+    [engine],
+  )
 
   // Switching instruments picks up the venue remembered for their asset class.
   useEffect(() => {
     selectedRef.current = selected
-    const current = engine.get(selected)
+    const current = selectedInstrument
     if (!current) return
     const usable = (conn: BrokerConnection | undefined) =>
       Boolean(conn && (conn.kind === 'paper' || venueSymbol(conn.kind, current.symbol)))
@@ -1324,7 +1954,7 @@ export default function App() {
     if (!target || target === activeBrokerRef.current) return
     activeBrokerRef.current = target
     setActiveBroker(target)
-  }, [selected, engine])
+  }, [selected, engine, selectedInstrument])
 
   const placeOrder = useCallback(
     async (
@@ -1333,8 +1963,13 @@ export default function App() {
       qty: number,
       type: OrderType,
       limit: number,
-      /** The setup behind a bot-approved proposal, kept with the fill. */
-      setup?: { strategy: StrategyId; indicators?: IndicatorReading[] },
+      /** The setup behind a reviewed order, kept with the fill. */
+      setup?: {
+        strategy: StrategyId
+        indicators?: IndicatorReading[]
+        stopLoss?: number
+        takeProfit?: number
+      },
       /**
        * Who originated the order. An approved bot proposal is still a bot entry
        * for the daily entry cap, so it must not be booked as manual.
@@ -1345,7 +1980,8 @@ export default function App() {
     > => {
       const ins = engine.get(symbol)
       if (!ins) return { ok: false, error: `${symbol} is not a listed instrument.` }
-      if (!Number.isFinite(qty) || qty <= 0) return { ok: false, error: 'Enter a quantity above zero.' }
+      if (!Number.isFinite(qty) || qty <= 0)
+        return { ok: false, error: 'Enter a quantity above zero.' }
       if (type === 'market' && routingRef.current) {
         return { ok: false, error: 'A broker order is still being processed. Try again shortly.' }
       }
@@ -1374,6 +2010,8 @@ export default function App() {
           status: 'working',
           broker: activeBrokerConn.kind === 'paper' ? 'paper' : activeBrokerConn.label,
           note: '',
+          stopLoss: setup?.stopLoss,
+          takeProfit: setup?.takeProfit,
         }
         const next = [order, ...ordersRef.current].slice(0, 40)
         ordersRef.current = next
@@ -1462,6 +2100,8 @@ export default function App() {
           pnl: result.pnl,
           strategy: setup?.strategy,
           indicators: setup?.indicators,
+          stopLoss: setup?.stopLoss,
+          takeProfit: setup?.takeProfit,
         }
         if (side === 'sell') pendingBrokerExitsRef.current.delete(ins.symbol)
         portfolioRef.current = result.portfolio
@@ -1476,15 +2116,136 @@ export default function App() {
     [engine, activeBrokerConn, logEvent, syncExits, withMatches],
   )
 
+  /** Executes an auto-desk setup immediately, or parks it for approval. */
+  const executeDeskSetup = useCallback(
+    async (proposal: Proposal, mode: 'auto' | 'approval') => {
+      const summary = reviewSummary(proposal.reviews)
+      if (!summary.complete || summary.blocked) {
+        return { ok: false as const, error: reviewBlockReason(proposal.reviews) }
+      }
+      if (mode === 'auto' && !deskIsGreen(proposal.reviews)) {
+        return {
+          ok: false as const,
+          error: `Auto execution needs five approves: ${summary.approve} approve, ${summary.revise} revise, ${summary.reject} reject. Queue it for approval instead.`,
+        }
+      }
+      if (mode === 'approval') {
+        const queued: Proposal = {
+          ...proposal,
+          id: `agent-${Date.now()}-${proposal.symbol}`,
+          ts: Date.now(),
+          status: 'pending',
+        }
+        setProposals((prev) => [queued, ...prev].slice(0, 20))
+        logEvent({
+          kind: 'order',
+          subject: proposal.symbol,
+          detail: `Agent desk queued ${proposal.strategy ?? 'the best model'} for approval.`,
+        })
+        return { ok: true as const, message: 'Queued for approval.' }
+      }
+      const strategy = proposal.strategy ?? botRef.current.strategy
+      const result = await placeOrder(
+        proposal.symbol,
+        proposal.side,
+        proposal.qty,
+        'market',
+        0,
+        {
+          strategy,
+          indicators: proposal.indicators,
+          stopLoss: proposal.stopLoss,
+          takeProfit: proposal.takeProfit,
+        },
+        'bot',
+      )
+      if (!result.ok) return result
+      const next = { ...botRef.current, strategy, running: true }
+      botRef.current = next
+      setBot(next)
+      setSettings((prev) => {
+        const withAuto = { ...prev, requireApproval: false }
+        saveSettings(withAuto)
+        settingsRef.current = withAuto
+        return withAuto
+      })
+      logEvent({
+        kind: 'trade',
+        subject: proposal.symbol,
+        detail: `Agent desk executed ${strategy} on ${proposal.symbol} and started the auto desk.`,
+      })
+      return {
+        ok: true as const,
+        message: result.accepted
+          ? `Sent to the venue; auto desk is scanning with ${strategy}.`
+          : `Executed on the paper ledger; auto desk is scanning with ${strategy}.`,
+      }
+    },
+    [logEvent, placeOrder],
+  )
+
   const submitOrder = useCallback(
-    (
+    async (
       side: Side,
       qty: number,
       type: OrderType,
       limit: number,
       setup?: { strategy: StrategyId; indicators: IndicatorReading[] },
-    ) => placeOrder(selected, side, qty, type, limit, setup),
-    [placeOrder, selected],
+    ): Promise<
+      | {
+          ok: true
+          reviews?: ProposalReview[]
+          levels?: { stopLoss: number; takeProfit: number; rr: number }
+        }
+      | {
+          ok: false
+          error: string
+          reviews?: ProposalReview[]
+          levels?: { stopLoss: number; takeProfit: number; rr: number }
+        }
+    > => {
+      const reviewed = reviewManualOrder(selected, side, qty, type, limit, setup)
+      if (reviewed) {
+        const summary = reviewSummary(reviewed.reviews)
+        const blocked = summary.blocked || !summary.complete
+        logEvent({
+          kind: blocked ? 'block' : 'order',
+          subject: selected,
+          detail: blocked
+            ? reviewBlockReason(reviewed.reviews)
+            : `Desk review released the manual entry: ${summary.approve} approve · ${summary.revise} revise · 0 reject.`,
+        })
+        const levels =
+          reviewed.stopLoss && reviewed.takeProfit
+            ? {
+                stopLoss: reviewed.stopLoss,
+                takeProfit: reviewed.takeProfit,
+                rr: reviewed.rr ?? 0,
+              }
+            : undefined
+        if (blocked) {
+          return {
+            ok: false,
+            error: reviewBlockReason(reviewed.reviews),
+            reviews: reviewed.reviews,
+            levels,
+          }
+        }
+        const reviewedSetup =
+          reviewed.stopLoss && reviewed.takeProfit
+            ? {
+                ...setup,
+                strategy: setup?.strategy ?? reviewed.strategy ?? botRef.current.strategy,
+                stopLoss: reviewed.stopLoss,
+                takeProfit: reviewed.takeProfit,
+              }
+            : setup
+        const result = await placeOrder(selected, side, qty, type, limit, reviewedSetup)
+        return { ...result, reviews: reviewed.reviews, levels }
+      }
+      return placeOrder(selected, side, qty, type, limit, setup)
+    },
+    [logEvent, placeOrder, reviewManualOrder, selected],
   )
 
   const closeSymbol = useCallback(
@@ -1497,12 +2258,9 @@ export default function App() {
   )
 
   /** Records a proposal's outcome with a line explaining it. */
-  const settleProposal = useCallback(
-    (id: string, status: Proposal['status'], note: string) => {
-      setProposals((prev) => prev.map((p) => (p.id === id ? { ...p, status, note } : p)))
-    },
-    [],
-  )
+  const settleProposal = useCallback((id: string, status: Proposal['status'], note: string) => {
+    setProposals((prev) => prev.map((p) => (p.id === id ? { ...p, status, note } : p)))
+  }, [])
 
   const skipProposal = useCallback(
     (id: string) => settleProposal(id, 'skipped', 'Skipped by you'),
@@ -1516,7 +2274,19 @@ export default function App() {
   const approveProposal = useCallback(
     async (id: string) => {
       const proposal = proposalsRef.current.find((p) => p.id === id)
-      if (!proposal || proposal.status !== 'pending' || approvingProposalIdsRef.current.has(id)) return
+      if (!proposal || proposal.status !== 'pending' || approvingProposalIdsRef.current.has(id))
+        return
+      const review = reviewSummary(proposal.reviews)
+      if (!review.complete || review.blocked) {
+        logEvent({
+          kind: 'block',
+          subject: proposal.symbol,
+          detail: review.blocked
+            ? 'Approval blocked: at least one desk agent rejected this proposal.'
+            : 'Approval blocked: the five-agent desk review is incomplete.',
+        })
+        return
+      }
       approvingProposalIdsRef.current.add(id)
       try {
         const ins = engine.get(proposal.symbol)
@@ -1525,17 +2295,18 @@ export default function App() {
           return
         }
         const notional = proposal.qty * ins.price
-        let reservation: { assetClass: AssetClass; notional: number; opensPosition: boolean } | null =
-          null
+        let reservation: {
+          assetClass: AssetClass
+          notional: number
+          opensPosition: boolean
+        } | null = null
         if (proposal.side === 'buy') {
           const holdings = Object.entries(portfolioRef.current.holdings).filter(
             ([, holding]) => holding.qty > 0,
           )
           const currentClassExposure = holdings.reduce((sum, [symbol, holding]) => {
             const heldInstrument = engine.get(symbol)
-            return heldInstrument?.cls === ins.cls
-              ? sum + holding.qty * heldInstrument.price
-              : sum
+            return heldInstrument?.cls === ins.cls ? sum + holding.qty * heldInstrument.price : sum
           }, 0)
           const currentExposure = holdings.reduce((sum, [symbol, holding]) => {
             const heldInstrument = engine.get(symbol)
@@ -1546,7 +2317,10 @@ export default function App() {
           const reservedClassExposure = activeReservations
             .filter((entry) => entry.assetClass === ins.cls)
             .reduce((sum, entry) => sum + entry.notional, 0)
-          const reservedExposure = activeReservations.reduce((sum, entry) => sum + entry.notional, 0)
+          const reservedExposure = activeReservations.reduce(
+            (sum, entry) => sum + entry.notional,
+            0,
+          )
           const reservedPositions = activeReservations.filter((entry) => entry.opensPosition).length
           const reservedTradesToday = activeReservations.length
           const now = Date.now()
@@ -1597,9 +2371,12 @@ export default function App() {
             proposal.qty,
             'market',
             0,
-            proposal.strategy
-              ? { strategy: proposal.strategy, indicators: proposal.indicators }
-              : undefined,
+            {
+              strategy: proposal.strategy ?? botRef.current.strategy,
+              indicators: proposal.indicators,
+              stopLoss: proposal.stopLoss,
+              takeProfit: proposal.takeProfit,
+            },
             'bot',
           )
           keepReservation = Boolean(result.ok && result.accepted && reservation)
@@ -1629,12 +2406,46 @@ export default function App() {
       for (const step of steps) {
         switch (step.kind) {
           case 'order': {
+            const strategy = botRef.current.strategy
+            const risk = riskFor(botRef.current, strategy)
+            const ins = engine.get(step.symbol)
+            const entry = step.limit ?? ins?.price ?? 0
+            const stopLoss =
+              step.side === 'buy'
+                ? entry * (1 - risk.stopLossPct / 100)
+                : entry * (1 + risk.stopLossPct / 100)
+            const takeProfit =
+              step.side === 'buy'
+                ? entry * (1 + risk.takeProfitPct / 100)
+                : entry * (1 - risk.takeProfitPct / 100)
+            const setup = step.side === 'buy' ? { strategy, stopLoss, takeProfit } : undefined
+            const reviewed = reviewManualOrder(
+              step.symbol,
+              step.side,
+              step.qty,
+              step.limit ? 'limit' : 'market',
+              step.limit ?? 0,
+              setup,
+            )
+            const blocked = reviewBlockReason(reviewed?.reviews)
+            if (blocked) {
+              log.push(blocked)
+              logEvent({ kind: 'block', subject: step.symbol, detail: blocked })
+              break
+            }
             const result = await placeOrder(
               step.symbol,
               step.side,
               step.qty,
               step.limit ? 'limit' : 'market',
               step.limit ?? 0,
+              reviewed?.stopLoss && reviewed.takeProfit
+                ? {
+                    strategy,
+                    stopLoss: reviewed.stopLoss,
+                    takeProfit: reviewed.takeProfit,
+                  }
+                : setup,
             )
             if (!result.ok) {
               log.push(`${step.symbol}: ${result.error}`)
@@ -1658,13 +2469,18 @@ export default function App() {
             setSelected(step.symbol)
             log.push(`Focused ${step.symbol}.`)
             break
-          case 'bot':
-            setBot((prev) => ({ ...prev, running: step.running }))
+          case 'bot': {
+            const next = { ...botRef.current, running: step.running }
+            botRef.current = next
+            setBot(next)
             log.push(step.running ? 'Bot started.' : 'Bot paused.')
             break
+          }
           case 'strategy': {
             const name = STRATEGIES.find((s) => s.id === step.strategy)?.name ?? step.strategy
-            setBot((prev) => ({ ...prev, strategy: step.strategy }))
+            const next = { ...botRef.current, strategy: step.strategy }
+            botRef.current = next
+            setBot(next)
             log.push(`Strategy set to ${name}.`)
             break
           }
@@ -1673,7 +2489,9 @@ export default function App() {
             if (step.riskPct !== undefined) patch.riskPct = step.riskPct
             if (step.stopLossPct !== undefined) patch.stopLossPct = step.stopLossPct
             if (step.takeProfitPct !== undefined) patch.takeProfitPct = step.takeProfitPct
-            setBot((prev) => patchRisk(prev, patch))
+            const next = patchRisk(botRef.current, patch)
+            botRef.current = next
+            setBot(next)
             log.push('Risk settings updated.')
             break
           }
@@ -1700,18 +2518,50 @@ export default function App() {
       }
       return log
     },
-    [placeOrder, closeSymbol],
+    [engine, placeOrder, closeSymbol, routeBroker, reviewManualOrder, logEvent],
   )
 
   // The API generated scripts call, kept fresh through a ref.
   const apiRef = useRef<KestrelApi | null>(null)
   apiRef.current = {
     order: async (symbol, side, qty) => {
-      const result = await placeOrder(symbol, side, qty, 'market', 0)
+      const reviewed = reviewManualOrder(symbol, side, qty, 'market', 0)
+      const blocked = reviewBlockReason(reviewed?.reviews)
+      if (blocked) throw new Error(blocked)
+      const result = await placeOrder(
+        symbol,
+        side,
+        qty,
+        'market',
+        0,
+        side === 'buy'
+          ? {
+              strategy: botRef.current.strategy,
+              stopLoss: reviewed?.stopLoss,
+              takeProfit: reviewed?.takeProfit,
+            }
+          : undefined,
+      )
       if (!result.ok) throw new Error(result.error)
     },
     limit: async (symbol, side, qty, limitPrice) => {
-      const result = await placeOrder(symbol, side, qty, 'limit', limitPrice)
+      const reviewed = reviewManualOrder(symbol, side, qty, 'limit', limitPrice)
+      const blocked = reviewBlockReason(reviewed?.reviews)
+      if (blocked) throw new Error(blocked)
+      const result = await placeOrder(
+        symbol,
+        side,
+        qty,
+        'limit',
+        limitPrice,
+        side === 'buy'
+          ? {
+              strategy: botRef.current.strategy,
+              stopLoss: reviewed?.stopLoss,
+              takeProfit: reviewed?.takeProfit,
+            }
+          : undefined,
+      )
       if (!result.ok) throw new Error(result.error)
     },
     close: async (symbol) => {
@@ -1719,9 +2569,21 @@ export default function App() {
       if (!result.ok) throw new Error(result.error)
     },
     select: (symbol) => setSelected(symbol),
-    bot: (patch) => setBot((prev) => ({ ...prev, ...patch })),
-    strategy: (id) => setBot((prev) => ({ ...prev, strategy: id })),
-    risk: (patch) => setBot((prev) => patchRisk(prev, patch)),
+    bot: (patch) => {
+      const next = { ...botRef.current, ...patch }
+      botRef.current = next
+      setBot(next)
+    },
+    strategy: (id) => {
+      const next = { ...botRef.current, strategy: id }
+      botRef.current = next
+      setBot(next)
+    },
+    risk: (patch) => {
+      const next = patchRisk(botRef.current, patch)
+      botRef.current = next
+      setBot(next)
+    },
     route: (target) => {
       if (target === 'paper') {
         routeBroker(PAPER_BROKER_ID)
@@ -1739,7 +2601,8 @@ export default function App() {
     const current = apiRef
     const api: KestrelApi = {
       order: (symbol, side, qty) => current.current!.order(symbol, side, qty),
-      limit: (symbol, side, qty, limitPrice) => current.current!.limit(symbol, side, qty, limitPrice),
+      limit: (symbol, side, qty, limitPrice) =>
+        current.current!.limit(symbol, side, qty, limitPrice),
       close: (symbol) => current.current!.close(symbol),
       select: (symbol) => current.current!.select(symbol),
       bot: (patch) => current.current!.bot(patch),
@@ -1755,7 +2618,9 @@ export default function App() {
 
   const cancelOrder = (id: string) => {
     const next = ordersRef.current.map((order) =>
-      order.id === id ? { ...order, status: 'cancelled' as const, note: 'Cancelled by you' } : order,
+      order.id === id
+        ? { ...order, status: 'cancelled' as const, note: 'Cancelled by you' }
+        : order,
     )
     ordersRef.current = next
     setOrders(next)
@@ -1833,12 +2698,7 @@ export default function App() {
     })
   }
 
-  const createAlert = (
-    symbol: string,
-    direction: AlertDirection,
-    price: number,
-    note?: string,
-  ) => {
+  const createAlert = (symbol: string, direction: AlertDirection, price: number, note?: string) => {
     setAlerts((prev) => [newAlert(symbol, direction, price, note), ...prev].slice(0, 50))
   }
 
@@ -1893,7 +2753,8 @@ export default function App() {
       window.alert('Wait for the broker order to finish before resetting the account.')
       return
     }
-    if (!window.confirm('Reset the account to $100,000, clear fills and cancel working orders?')) return
+    if (!window.confirm('Reset the account to $100,000, clear fills and cancel working orders?'))
+      return
     const fresh = startingPortfolio()
     portfolioRef.current = fresh
     cooldownsRef.current = {}
@@ -1997,6 +2858,23 @@ export default function App() {
   }
 
   /** Auto execution runs the bot and books every signal without asking. */
+  /** Starts a backtested model on the paper ledger from the Test lab. */
+  const executeBacktestedStrategy = (
+    config: BotConfig,
+    mode: 'auto' | 'approval',
+    label: string,
+  ) => {
+    const next = { ...config, running: true, routeToBroker: false }
+    botRef.current = next
+    setBot(next)
+    changeSettings({ requireApproval: mode === 'approval' })
+    logEvent({
+      kind: 'session',
+      subject: config.strategy,
+      detail: `Executing ${label} on the paper ledger in ${mode === 'auto' ? 'auto' : 'approval'} mode.`,
+    })
+  }
+
   const autoOn = bot.running && !settings.requireApproval
   const toggleAutoExecute = () => {
     if (autoOn) {
@@ -2109,7 +2987,8 @@ export default function App() {
     let next: StoredState | null
     try {
       const parsed = JSON.parse(await file.text()) as { state?: unknown }
-      const candidate = parsed && typeof parsed === 'object' && 'state' in parsed ? parsed.state : parsed
+      const candidate =
+        parsed && typeof parsed === 'object' && 'state' in parsed ? parsed.state : parsed
       next = parseState(JSON.stringify(candidate))
     } catch {
       next = null
@@ -2137,19 +3016,41 @@ export default function App() {
         { label: 'Target', price: attached.takeProfit, tone: 'target' },
       ]
     : []
-  const chartLevels = [
+  const entryLevels: PlanLevel[] =
+    held && held.qty > 1e-8
+      ? [{ label: `Entry ${units(held.qty)}`, price: held.avgCost, tone: 'entry' }]
+      : []
+  const chartLevels: PlanLevel[] = [
     ...(planLevels?.symbol === instrument.symbol ? planLevels.levels : []),
+    ...entryLevels,
     ...exitLevels,
-  ]
+  ].filter(
+    (level, index, all) =>
+      all.findIndex(
+        (candidate) =>
+          candidate.tone === level.tone && Math.abs(candidate.price - level.price) < 1e-9,
+      ) === index,
+  )
+  const chartTrade: ChartTrade | undefined =
+    held && held.qty > 1e-8
+      ? {
+          side: 'long',
+          qty: held.qty,
+          entry: held.avgCost,
+          mark: instrument.price,
+          pnl: (instrument.price - held.avgCost) * held.qty,
+          pnlPct: held.avgCost > 0 ? ((instrument.price - held.avgCost) / held.avgCost) * 100 : 0,
+          stopLoss: attached?.stopLoss,
+          takeProfit: attached?.takeProfit,
+        }
+      : undefined
   const chartBars =
     historicalBars?.symbol === instrument.symbol && historicalBars.range === range
       ? historicalBars.bars
       : undefined
   const rangeMs = CHART_RANGES.find((item) => item.id === range)?.ms ?? 0
   const chartWindowBars = chartBars
-    ? chartBars.filter(
-        (bar) => bar.time >= (chartBars[chartBars.length - 1]?.time ?? 0) - rangeMs,
-      )
+    ? chartBars.filter((bar) => bar.time >= (chartBars[chartBars.length - 1]?.time ?? 0) - rangeMs)
     : undefined
   const chartData = chartWindowBars
     ? chartWindowBars.map((bar) => bar.close)
@@ -2163,17 +3064,31 @@ export default function App() {
   const chartAnchored = Boolean(historicalBars?.source) && !instrument.live
   const ticketRecommendation = useMemo(() => {
     const marketMatch = matchStrategyToMarket(instrument, bot)
+    const strategy = bot.strategyMode === 'market-fit' ? marketMatch.strategy : bot.strategy
+    const strategyName = strategy
+      ? (STRATEGIES.find((item) => item.id === strategy)?.name ?? strategy)
+      : null
     return {
       ...marketMatch,
+      strategy,
+      reason:
+        bot.strategyMode === 'market-fit'
+          ? marketMatch.reason
+          : `${strategyName ?? bot.strategy} is armed. Manual entries use this model's exits; market fit says ${
+              marketMatch.strategy
+                ? (STRATEGIES.find((item) => item.id === marketMatch.strategy)?.name ??
+                  marketMatch.strategy)
+                : 'no setup'
+            }.`,
       verifiedHistory: Boolean(instrument.historyVerified),
-      indicators: marketMatch.strategy
+      indicators: strategy
         ? [
             ...indicatorReadings(
-              marketMatch.strategy,
+              strategy,
               instrument.history,
               {
-                ...defaultParams(marketMatch.strategy),
-                ...(bot.params[marketMatch.strategy] ?? {}),
+                ...defaultParams(strategy),
+                ...(bot.params[strategy] ?? {}),
               },
               pipSize(instrument.price, instrument.cls),
             ),
@@ -2185,7 +3100,7 @@ export default function App() {
           ]
         : [],
     }
-  }, [instrument, bot, now])
+  }, [instrument, bot])
   const high = chartWindowBars?.length
     ? Math.max(...chartWindowBars.map((bar) => bar.high))
     : Math.max(...chartData)
@@ -2193,6 +3108,8 @@ export default function App() {
     ? Math.min(...chartWindowBars.map((bar) => bar.low))
     : Math.min(...chartData)
   const rangeChange = ((chartData[chartData.length - 1] - chartData[0]) / chartData[0]) * 100
+  const lastChartBar =
+    chartWindowBars?.[chartWindowBars.length - 1] ?? chartBars?.[chartBars.length - 1]
 
   const botSells = fills.filter((f) => f.source === 'bot' && f.side === 'sell')
   const botStats = {
@@ -2212,6 +3129,14 @@ export default function App() {
     short: 'Settings',
     hint: 'Profile & approvals',
   }
+  const badgeFor = (id: ViewId) =>
+    id === 'trades'
+      ? holdingRows.length
+      : id === 'brokers'
+        ? linkedBrokers
+        : id === 'settings'
+          ? pendingCount
+          : 0
 
   const paletteCommands: Command[] = [
     ...VIEWS.map((item) => ({
@@ -2258,6 +3183,9 @@ export default function App() {
         clock={clock}
         feedBadge={feedBadge}
         feedTitle={feedTitle}
+        sessionBadge={sessionBadge}
+        sessionTitle={sessionTitle}
+        sessionOpen={sessionOpen}
         feedWarn={feedFailed > 0 || streamStatus.state === 'error'}
         feedLive={feedLive}
         equity={equity}
@@ -2275,480 +3203,639 @@ export default function App() {
         </p>
       )}
 
-      <div className="terminal">
-        <aside className="col col--left">
-          <Watchlist
-            instruments={engine.instruments}
-            selected={instrument.symbol}
-            filter={filter}
-            onFilter={setFilter}
-            onSelect={setSelected}
-          />
-        </aside>
+      <div className="app__body">
+        {!compactNav && (
+          <aside className="rail" aria-label="Terminal sections">
+            <div className="rail__head">
+              <span className="rail__mark" aria-hidden="true">
+                K
+              </span>
+              <div>
+                <strong>Desk</strong>
+                <span>NYSE market</span>
+              </div>
+            </div>
+            <nav className="rail__nav">
+              {RAIL_GROUPS.map((group) => (
+                <div className="rail__group" key={group.label}>
+                  <span className="rail__label">{group.label}</span>
+                  {group.ids.map((id) => {
+                    const item = VIEWS.find((candidate) => candidate.id === id)
+                    if (!item) return null
+                    const badge = badgeFor(id)
+                    return (
+                      <button
+                        key={id}
+                        className={view === id ? 'rail__btn is-active' : 'rail__btn'}
+                        aria-current={view === id ? 'page' : undefined}
+                        onClick={() => setView(id)}
+                      >
+                        <span className="rail__icon" aria-hidden="true">
+                          <svg
+                            viewBox="0 0 24 24"
+                            width="16"
+                            height="16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            {DOCK_ICONS[id]}
+                          </svg>
+                        </span>
+                        <span className="rail__text">
+                          <strong>{item.label}</strong>
+                          <small>{item.hint}</small>
+                        </span>
+                        {badge > 0 && <span className="rail__badge">{badge}</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+            </nav>
+            <div className="rail__foot">
+              <span className={`rail__pulse${bot.running ? ' is-live' : ''}`} aria-hidden="true" />
+              <span>{bot.running ? 'Bot running' : 'Bot idle'}</span>
+            </div>
+          </aside>
+        )}
 
-        <main className="col col--mid" id="main" ref={mainRef} tabIndex={-1}>
-          {riskBlocks.length > 0 && (
-            <div className="riskbar" role="status">
-              <strong>Entries paused</strong>
-              <span>{riskBlocks[0].reason}</span>
-              {riskBlocks.length > 1 && (
-                <span className="riskbar__more">+{riskBlocks.length - 1} more limit breached</span>
+        <div className="app__main">
+          <div className="terminal">
+            <main className="col col--mid" id="main" ref={mainRef} tabIndex={-1}>
+              {riskBlocks.length > 0 && (
+                <div className="riskbar" role="status">
+                  <strong>Entries paused</strong>
+                  <span>{riskBlocks[0].reason}</span>
+                  {riskBlocks.length > 1 && (
+                    <span className="riskbar__more">
+                      +{riskBlocks.length - 1} more limit breached
+                    </span>
+                  )}
+                  <span className="riskbar__note">Stops, targets and exits still run.</span>
+                </div>
               )}
-              <span className="riskbar__note">Stops, targets and exits still run.</span>
-            </div>
-          )}
-          {view === 'trade' && (
-            <div className="view view--trade">
-              <div className="market">
-                <div className="market__head">
-                  <div>
-                    <div className="market__id">
-                      <span className="dot" style={{ background: CLASS_COLOR[instrument.cls] }} />
-                      <span>{instrument.cls}</span>
-                      <span className="market__name">{instrument.name}</span>
-                      <span
-                        className={instrument.live ? 'market__feed is-live' : 'market__feed'}
-                        title={
-                          instrument.live
-                            ? `${instrument.source} quote · updated ${clockTime(
-                                instrument.liveAt ?? now,
-                              )}; chart history is ${chartHistoryVerified ? 'verified' : 'simulated'}`
-                            : chartAnchored
-                              ? `Simulated tape anchored to ${historicalBars?.source}; no free live quote feed for this market`
-                              : 'No free key-less feed for this market — the tape is simulated'
-                        }
-                      >
-                        {instrument.live
-                          ? `Live · ${instrument.source}`
-                          : chartAnchored
-                            ? 'Simulated tape · real close'
-                            : 'Simulated'}
-                      </span>
-                      <span
-                        className={`market__history${chartHistoryVerified ? ' is-verified' : ''}`}
-                      >
-                        {chartHistoryLabel}
-                      </span>
-                    </div>
-                    <h1>{instrument.symbol}</h1>
-                  </div>
-                  <div className="market__quote">
-                    <span
-                      className={`market__price ${change >= 0 ? 'up' : 'down'}`}
-                      key={instrument.price}
-                    >
-                      {fmtPrice(instrument.price, instrument.dp)}
-                    </span>
-                    <span className={`market__chg ${change >= 0 ? 'up' : 'down'}`}>
-                      {signedPct(change)} today
-                    </span>
-                  </div>
+              {view === 'markets' && (
+                <div className="view view--markets">
+                  <Watchlist
+                    instruments={engine.instruments}
+                    selected={instrument.symbol}
+                    filter={filter}
+                    onFilter={setFilter}
+                    onSelect={(symbol) => {
+                      setSelected(symbol)
+                      setView('trade')
+                    }}
+                    onAddStock={addStockSymbol}
+                    catalog={catalogStatus}
+                    favorites={favorites}
+                    onToggleFavorite={toggleWatchFavorite}
+                  />
                 </div>
-
-                <div className="chartcontrols">
-                  <div className="chartcontrols__left">
-                    <label className="chartpick">
-                      <span className="sr-only">Chart instrument</span>
-                      <select
-                        value={instrument.symbol}
-                        onChange={(event) => setSelected(event.target.value)}
-                      >
-                        {ASSET_CLASSES.map((cls) => (
-                          <optgroup key={cls} label={cls}>
-                            {engine.instruments
-                              .filter((item) => item.cls === cls)
-                              .map((item) => (
-                                <option key={item.symbol} value={item.symbol}>
-                                  {item.symbol} · {item.name}
-                                </option>
-                              ))}
-                          </optgroup>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="ranges" role="group" aria-label="Chart range">
-                      {CHART_RANGES.map((r) => (
-                        <button
-                          key={r.id}
-                          className={range === r.id ? 'range is-active' : 'range'}
-                          aria-pressed={range === r.id}
-                          onClick={() => setRange(r.id)}
-                        >
-                          {r.id}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="chartcontrols__right">
-                    <div className="chartmode" role="group" aria-label="Chart style">
-                      <button
-                        className={chartMode === 'line' ? 'is-active' : ''}
-                        aria-pressed={chartMode === 'line'}
-                        onClick={() => setChartMode('line')}
-                      >
-                        Line
-                      </button>
-                      <button
-                        className={chartMode === 'candles' ? 'is-active' : ''}
-                        aria-pressed={chartMode === 'candles'}
-                        onClick={() => setChartMode('candles')}
-                      >
-                        Candles
-                      </button>
-                    </div>
-                    <details className="chartmenu">
-                      <summary>
-                        Indicators
-                        <span>{STUDY_DEFS.filter((study) => chartStudies[study.id]).length}</span>
-                      </summary>
-                      <div className="chartmenu__panel">
-                        {STUDY_DEFS.map((study) => (
-                          <label key={study.id}>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(chartStudies[study.id])}
-                              onChange={() =>
-                                setChartStudies((prev) => ({
-                                  ...prev,
-                                  [study.id]: !prev[study.id],
-                                }))
-                              }
-                            />
-                            <span>{study.label}</span>
-                          </label>
-                        ))}
+              )}
+              {view === 'trade' && (
+                <div className="view view--trade">
+                  <div className="market">
+                    <div className="market__head">
+                      <div>
+                        <div className="market__id">
+                          <span
+                            className="dot"
+                            style={{ background: CLASS_COLOR[instrument.cls] }}
+                          />
+                          <span>{instrument.cls}</span>
+                          <span className="market__name">{instrument.name}</span>
+                          <span
+                            className={instrument.live ? 'market__feed is-live' : 'market__feed'}
+                            title={
+                              instrument.live
+                                ? `${instrument.source} ${
+                                    instrument.quoteKind === 'snapshot' ? 'snapshot' : 'quote'
+                                  } · updated ${clockTime(
+                                    instrument.liveAt ?? now,
+                                  )}; chart history is ${chartHistoryVerified ? 'verified' : 'simulated'}`
+                                : chartAnchored
+                                  ? `Simulated tape anchored to ${historicalBars?.source}; no free live quote feed for this market`
+                                  : 'No free key-less feed for this market — the tape is simulated'
+                            }
+                          >
+                            {instrument.live
+                              ? `${instrument.quoteKind === 'snapshot' ? 'Snapshot' : 'Live'} · ${instrument.source}`
+                              : chartAnchored
+                                ? 'Simulated tape · real close'
+                                : 'Simulated'}
+                          </span>
+                          <span
+                            className={`market__history${chartHistoryVerified ? ' is-verified' : ''}`}
+                          >
+                            {chartHistoryLabel}
+                          </span>
+                        </div>
+                        <h1>{instrument.symbol}</h1>
                       </div>
-                    </details>
-                  </div>
-                </div>
+                      <div className="market__quote">
+                        <span
+                          className={`market__price ${change >= 0 ? 'up' : 'down'}`}
+                          key={instrument.price}
+                        >
+                          {fmtPrice(instrument.price, instrument.dp)}
+                        </span>
+                        <span className={`market__chg ${change >= 0 ? 'up' : 'down'}`}>
+                          {signedPct(change)} today
+                        </span>
+                      </div>
+                    </div>
 
-                <VelaPriceChart
-                  data={chartData}
-                  bars={chartBars}
-                  source={historicalBars?.source}
-                  timeframe={historicalBars?.timeframe}
-                  color={CLASS_COLOR[instrument.cls]}
-                  label={range}
-                  symbol={instrument.symbol}
-                  mode={chartMode}
-                  dp={instrument.dp}
-                  studies={chartStudies}
-                  levels={chartLevels.length > 0 ? chartLevels : undefined}
-                  onPickPrice={(price) => setChartPick({ price, at: Date.now() })}
-                  onCreateAlert={(price, direction) =>
-                    createAlert(instrument.symbol, direction, price, 'Chart level')
-                  }
-                />
-
-                <dl className="market__stats">
-                  <div>
-                    <dt>Prev close</dt>
-                    <dd>{fmtPrice(instrument.prevClose, instrument.dp)}</dd>
-                  </div>
-                  <div>
-                    <dt>{range} high</dt>
-                    <dd>{fmtPrice(high, instrument.dp)}</dd>
-                  </div>
-                  <div>
-                    <dt>{range} low</dt>
-                    <dd>{fmtPrice(low, instrument.dp)}</dd>
-                  </div>
-                  <div>
-                    <dt>{range} change</dt>
-                    <dd className={rangeChange >= 0 ? 'up' : 'down'}>{signedPct(rangeChange)}</dd>
-                  </div>
-                </dl>
-              </div>
-
-              <div className="midgrid">
-                <TradeTicket
-                  key={instrument.symbol}
-                  instrument={instrument}
-                  cash={portfolio.cash}
-                  holding={portfolio.holdings[instrument.symbol]}
-                  connections={brokers}
-                  activeBrokerId={activeBrokerConn.id}
-                  maxQuoteAgeSec={settings.limits.maxQuoteAgeSec}
-                  remembered={routes[instrument.cls] === activeBrokerConn.id}
-                  recommendation={ticketRecommendation}
-                  pickedPrice={chartPick}
-                  onRoute={routeBroker}
-                  onSubmit={submitOrder}
-                />
-                <PositionCard
-                  instrument={instrument}
-                  holding={portfolio.holdings[instrument.symbol]}
-                  exit={exits[instrument.symbol]}
-                  onClose={closePosition}
-                />
-              </div>
-
-              <AlertsPanel
-                instruments={engine.instruments}
-                selected={instrument.symbol}
-                alerts={alerts}
-                onCreate={createAlert}
-                onUpdate={updateAlert}
-                onSnooze={snoozeAlertUntil}
-                onResume={resumeAlert}
-                onRearm={rearmAlertById}
-                onRemove={removeAlert}
-                onClearTriggered={clearTriggeredAlerts}
-              />
-            </div>
-          )}
-
-          {view === 'scan' && (
-            <ScanPanel
-              instruments={engine.instruments}
-              bot={bot}
-              tick={tickRef.current}
-              onOpen={(symbol) => {
-                setSelected(symbol)
-                setView('trade')
-              }}
-            />
-          )}
-
-          {view === 'strategies' && (
-            <StrategiesTab
-              bot={bot}
-              instruments={engine.instruments}
-              instrument={instrument}
-              exits={exits}
-              portfolio={portfolio}
-              tick={now}
-              onChange={updateBot}
-            />
-          )}
-
-          {view === 'settings' && (
-            <SettingsView
-              profile={profile}
-              settings={settings}
-              onChangeSettings={changeSettings}
-              onSaveProfile={updateProfile}
-              onSignOut={signOut}
-              onExport={exportState}
-              onImport={(file) => void importState(file)}
-              onReset={resetAccount}
-              equity={equity}
-              startingCash={START_CASH}
-              feedHealth={feedHealth}
-              onRefreshFeed={() => setFeedNonce((n) => n + 1)}
-              billing={billing}
-              billingNotice={billingNotice}
-              onCheckout={startCheckout}
-              onActivateMock={activateMockBilling}
-              onCancelBilling={cancelBillingPlan}
-            />
-          )}
-
-          {view === 'trades' && (
-            <div className="view">
-              <div className="view__head">
-                <div>
-                  <h1 className="view__title">Current trades</h1>
-                  <p className="view__sub">
-                    {holdingRows.length
-                      ? `${holdingRows.length} open position${holdingRows.length === 1 ? '' : 's'}`
-                      : 'No open positions'}
-                    {' · '}
-                    {tradeHistory.length} fill{tradeHistory.length === 1 ? '' : 's'} logged
-                  </p>
-                </div>
-                <span className="view__meta">{money(equity)}</span>
-              </div>
-
-              <div className="trades-grid">
-                <div className="stack">
-                  <section className="panel">
-                    <header className="panel__head">
-                      <h2>Trade performance</h2>
-                      <span className="panel__meta">
-                        session from {clockTime(sessionStart)} · {equitySeries.length} samples
+                    <div
+                      className="market__ohlc"
+                      aria-label="Latest candle open, high, low and close"
+                    >
+                      <span>
+                        O <b>{fmtPrice(lastChartBar?.open ?? instrument.price, instrument.dp)}</b>
                       </span>
-                    </header>
-                    <PerformanceChart
-                      points={equitySeries}
-                      fills={tradeHistory}
-                      startTs={sessionStart}
-                      deposited={portfolio.deposited}
-                      flows={flows}
+                      <span>
+                        H{' '}
+                        <b className="up">{fmtPrice(lastChartBar?.high ?? high, instrument.dp)}</b>
+                      </span>
+                      <span>
+                        L{' '}
+                        <b className="down">{fmtPrice(lastChartBar?.low ?? low, instrument.dp)}</b>
+                      </span>
+                      <span>
+                        C{' '}
+                        <b className={change >= 0 ? 'up' : 'down'}>
+                          {fmtPrice(lastChartBar?.close ?? instrument.price, instrument.dp)}
+                        </b>
+                      </span>
+                      <span className="market__ohlc-time">
+                        {historicalBars?.timeframe ?? range}
+                      </span>
+                    </div>
+
+                    <div className="chartcontrols">
+                      <div className="chartcontrols__left">
+                        <InstrumentPicker
+                          instruments={engine.instruments}
+                          selected={instrument.symbol}
+                          favorites={favorites}
+                          onSelect={setSelected}
+                        />
+                        <div className="ranges" role="group" aria-label="Chart range">
+                          {CHART_RANGES.map((r) => (
+                            <button
+                              key={r.id}
+                              className={range === r.id ? 'range is-active' : 'range'}
+                              aria-pressed={range === r.id}
+                              onClick={() => setRange(r.id)}
+                            >
+                              {r.id}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="chartcontrols__right">
+                        <div className="chartmode" role="group" aria-label="Chart style">
+                          <button
+                            className={chartMode === 'line' ? 'is-active' : ''}
+                            aria-pressed={chartMode === 'line'}
+                            onClick={() => setChartMode('line')}
+                          >
+                            Line
+                          </button>
+                          <button
+                            className={chartMode === 'candles' ? 'is-active' : ''}
+                            aria-pressed={chartMode === 'candles'}
+                            onClick={() => setChartMode('candles')}
+                          >
+                            Candles
+                          </button>
+                        </div>
+                        <details className="chartmenu">
+                          <summary>
+                            Indicators
+                            <span>
+                              {STUDY_DEFS.filter((study) => chartStudies[study.id]).length}
+                            </span>
+                          </summary>
+                          <div className="chartmenu__panel">
+                            {STUDY_DEFS.map((study) => (
+                              <label key={study.id}>
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(chartStudies[study.id])}
+                                  onChange={() =>
+                                    setChartStudies((prev) => ({
+                                      ...prev,
+                                      [study.id]: !prev[study.id],
+                                    }))
+                                  }
+                                />
+                                <span>{study.label}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </details>
+                      </div>
+                    </div>
+
+                    <VelaPriceChart
+                      data={chartData}
+                      bars={chartBars}
+                      source={historicalBars?.source}
+                      timeframe={historicalBars?.timeframe}
+                      color={CLASS_COLOR[instrument.cls]}
+                      label={range}
                       symbol={instrument.symbol}
+                      mode={chartMode}
+                      dp={instrument.dp}
+                      studies={chartStudies}
+                      levels={chartLevels.length > 0 ? chartLevels : undefined}
+                      trade={chartTrade}
+                      onPickPrice={(price) => setChartPick({ price, at: Date.now() })}
+                      onCreateAlert={(price, direction) =>
+                        createAlert(instrument.symbol, direction, price, 'Chart level')
+                      }
+                      showDrawingTools={chartDrawTools}
+                      onShowDrawingToolsChange={setChartDrawTools}
                     />
-                  </section>
-                  <AnalyticsPanel fills={tradeHistory} points={equitySeries} />
-                  <DeskLog events={auditLog} dayChangePct={dayChangePct} />
-                  <RiskPanel
-                    rows={riskRows}
-                    equity={equity}
-                    quotes={quotePrices}
-                    limits={settings.limits}
-                    startEquity={dayAnchor.startEquity}
-                    tradesToday={tradesToday}
-                    losingStreak={losingStreak}
-                    onResetDay={resetDayAnchor}
-                  />
-                  <AccountPanel
-                    portfolio={portfolio}
-                    equity={equity}
-                    unrealized={unrealized}
-                    flows={flows}
-                    onOpenSettings={() => setView('settings')}
-                    onAdjust={adjustAccount}
-                  />
-                  <Positions rows={holdingRows} onSelect={setSelected} />
-                  <TradeLog
-                    fills={tradeHistory}
-                    priceOf={(symbol) => engine.get(symbol)?.price}
-                    onSelect={setSelected}
-                  />
-                </div>
-                <div className="stack">
-                  <Proposals
-                    proposals={proposals}
-                    onApprove={(id) => void approveProposal(id)}
-                    onSkip={skipProposal}
-                  />
-                  <WorkingOrders orders={orders} onCancel={cancelOrder} onSelect={setSelected} />
-                  <Activity fills={fills} onSelect={setSelected} />
-                </div>
-              </div>
-            </div>
-          )}
 
-          {view === 'bot' && (
-            <div className="view">
-              <div className="view__head">
-                <div>
-                  <h1 className="view__title">Test lab</h1>
-                  <p className="view__sub">
-                    One strategy per run, tuned per symbol class, sized by risk.
-                  </p>
-                </div>
-                <span className="view__meta">
-                  {botStats.trades} bot trade{botStats.trades === 1 ? '' : 's'}
-                </span>
-              </div>
+                    <dl className="market__stats">
+                      <div>
+                        <dt>Prev close</dt>
+                        <dd>{fmtPrice(instrument.prevClose, instrument.dp)}</dd>
+                      </div>
+                      <div>
+                        <dt>{range} high</dt>
+                        <dd>{fmtPrice(high, instrument.dp)}</dd>
+                      </div>
+                      <div>
+                        <dt>{range} low</dt>
+                        <dd>{fmtPrice(low, instrument.dp)}</dd>
+                      </div>
+                      <div>
+                        <dt>{range} change</dt>
+                        <dd className={rangeChange >= 0 ? 'up' : 'down'}>
+                          {signedPct(rangeChange)}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
 
-              <div className="trades-grid">
-                <BotPanel
+                  <div className="midgrid">
+                    <TradeTicket
+                      key={instrument.symbol}
+                      instrument={instrument}
+                      cash={portfolio.cash}
+                      holding={portfolio.holdings[instrument.symbol]}
+                      connections={brokers}
+                      activeBrokerId={activeBrokerConn.id}
+                      maxQuoteAgeSec={settings.limits.maxQuoteAgeSec}
+                      remembered={routes[instrument.cls] === activeBrokerConn.id}
+                      recommendation={ticketRecommendation}
+                      pickedPrice={chartPick}
+                      onRoute={routeBroker}
+                      onSubmit={submitOrder}
+                      onPropose={(side, type, limit) =>
+                        proposeTicketExits(
+                          instrument.symbol,
+                          side,
+                          type,
+                          limit,
+                          ticketRecommendation.strategy,
+                        )
+                      }
+                    />
+                    <PositionCard
+                      instrument={instrument}
+                      holding={portfolio.holdings[instrument.symbol]}
+                      exit={exits[instrument.symbol]}
+                      onClose={closePosition}
+                    />
+                  </div>
+
+                  <AlertsPanel
+                    instruments={engine.instruments}
+                    selected={instrument.symbol}
+                    alerts={alerts}
+                    onCreate={createAlert}
+                    onUpdate={updateAlert}
+                    onSnooze={snoozeAlertUntil}
+                    onResume={resumeAlert}
+                    onRearm={rearmAlertById}
+                    onRemove={removeAlert}
+                    onClearTriggered={clearTriggeredAlerts}
+                  />
+                </div>
+              )}
+
+              {view === 'scan' && (
+                <ScanPanel
+                  instruments={engine.instruments}
                   bot={bot}
-                  onChange={updateBot}
-                  stats={botStats}
-                  instruments={engine.instruments.length}
-                  brokerLabel={activeBrokerConn.kind === 'paper' ? null : activeBrokerConn.label}
+                  onOpen={(symbol) => {
+                    setSelected(symbol)
+                    setView('trade')
+                  }}
                 />
-                <BacktestPanel instrument={instrument} bot={bot} />
-              </div>
-            </div>
-          )}
+              )}
 
-          {view === 'brokers' && (
-            <div className="view">
-              <div className="view__head">
-                <div>
-                  <h1 className="view__title">Broker connections</h1>
-                  <p className="view__sub">
-                    Hold keys locally and route orders to the venue you pick.
-                  </p>
+              {view === 'strategies' && (
+                <StrategiesTab
+                  bot={bot}
+                  instruments={engine.instruments}
+                  instrument={instrument}
+                  exits={exits}
+                  portfolio={portfolio}
+                  tick={now}
+                  onChange={updateBot}
+                />
+              )}
+
+              {view === 'settings' && (
+                <SettingsView
+                  profile={profile}
+                  settings={settings}
+                  onChangeSettings={changeSettings}
+                  onSaveProfile={updateProfile}
+                  onSignOut={signOut}
+                  onExport={exportState}
+                  onImport={(file) => void importState(file)}
+                  onReset={resetAccount}
+                  equity={equity}
+                  startingCash={START_CASH}
+                  feedHealth={feedHealth}
+                  onRefreshFeed={() => {
+                    setFeedNonce((n) => n + 1)
+                    setCatalogRefresh((n) => n + 1)
+                  }}
+                  billing={billing}
+                  billingNotice={billingNotice}
+                  onCheckout={startCheckout}
+                  onActivateMock={activateMockBilling}
+                  onCancelBilling={cancelBillingPlan}
+                />
+              )}
+
+              {view === 'trades' && (
+                <div className="view">
+                  <div className="view__head">
+                    <div>
+                      <h1 className="view__title">Current trades</h1>
+                      <p className="view__sub">
+                        {holdingRows.length
+                          ? `${holdingRows.length} open position${holdingRows.length === 1 ? '' : 's'}`
+                          : 'No open positions'}
+                        {' · '}
+                        {tradeHistory.length} fill{tradeHistory.length === 1 ? '' : 's'} logged
+                      </p>
+                    </div>
+                    <span className="view__meta">{money(equity)}</span>
+                  </div>
+
+                  <div className="trades-grid">
+                    <div className="stack">
+                      {holdingRows.length > 0 && (
+                        <TradeCharts rows={holdingRows} onSelect={setSelected} />
+                      )}
+                      <section className="panel">
+                        <header className="panel__head">
+                          <h2>Trade performance</h2>
+                          <span className="panel__meta">
+                            session from {clockTime(sessionStart)} · {equitySeries.length} samples
+                          </span>
+                        </header>
+                        <PerformanceChart
+                          points={equitySeries}
+                          fills={tradeHistory}
+                          startTs={sessionStart}
+                          deposited={portfolio.deposited}
+                          flows={flows}
+                          symbol={instrument.symbol}
+                        />
+                      </section>
+                      <AnalyticsPanel fills={tradeHistory} points={equitySeries} />
+                      <DeskLog events={auditLog} dayChangePct={dayChangePct} />
+                      <RiskPanel
+                        rows={riskRows}
+                        equity={equity}
+                        quotes={quotePrices}
+                        limits={settings.limits}
+                        startEquity={dayAnchor.startEquity}
+                        tradesToday={tradesToday}
+                        losingStreak={losingStreak}
+                        onResetDay={resetDayAnchor}
+                      />
+                      <AccountPanel
+                        portfolio={portfolio}
+                        equity={equity}
+                        unrealized={unrealized}
+                        flows={flows}
+                        onOpenSettings={() => setView('settings')}
+                        onAdjust={adjustAccount}
+                      />
+                      <Positions rows={holdingRows} onSelect={setSelected} />
+                      <TradeLog
+                        fills={tradeHistory}
+                        priceOf={(symbol) => engine.get(symbol)?.price}
+                        onSelect={setSelected}
+                      />
+                    </div>
+                    <div className="stack">
+                      <Proposals
+                        proposals={proposals}
+                        onApprove={(id) => void approveProposal(id)}
+                        onSkip={skipProposal}
+                      />
+                      <WorkingOrders
+                        orders={orders}
+                        onCancel={cancelOrder}
+                        onSelect={setSelected}
+                      />
+                      <Activity fills={fills} onSelect={setSelected} />
+                    </div>
+                  </div>
                 </div>
-                <span className="view__meta">
-                  {linkedBrokers} linked · {activeBrokerConn.kind === 'paper' ? 'paper' : activeBrokerConn.label}
-                </span>
-              </div>
+              )}
 
-              <Brokers
-                connections={brokers}
-                activeId={activeBroker}
-                onSave={saveBroker}
-                onRemove={removeBroker}
-                onRoute={routeBroker}
-              />
-              <Reconciliation fills={tradeHistory} />
-            </div>
-          )}
+              {view === 'bot' && (
+                <div className="view">
+                  <div className="view__head">
+                    <div>
+                      <h1 className="view__title">Test lab</h1>
+                      <p className="view__sub">
+                        One strategy per run, tuned per symbol class, sized by risk.
+                      </p>
+                    </div>
+                    <span className="view__meta">
+                      {botStats.trades} bot trade{botStats.trades === 1 ? '' : 's'}
+                    </span>
+                  </div>
 
-          {view === 'scripts' && (
-            <div className="view">
-              <div className="view__head">
-                <div>
-                  <h1 className="view__title">Scripts</h1>
-                  <p className="view__sub">
-                    Read a chart into a trade plan, or describe an action in plain English.
-                  </p>
+                  <div className="trades-grid">
+                    <BotPanel
+                      bot={bot}
+                      onChange={updateBot}
+                      stats={botStats}
+                      instruments={engine.instruments.length}
+                      brokerLabel={
+                        activeBrokerConn.kind === 'paper' ? null : activeBrokerConn.label
+                      }
+                      history={historyHydration}
+                    />
+                    <BacktestPanel
+                      instrument={instrument}
+                      bot={bot}
+                      onExecute={executeBacktestedStrategy}
+                      history={
+                        instrument.historyVerified
+                          ? instrument.history
+                          : historicalBars?.bars.map((bar) => bar.close)
+                      }
+                      historySource={
+                        instrument.historyVerified
+                          ? instrument.historySource
+                          : historicalBars?.source
+                      }
+                    />
+                  </div>
                 </div>
-                <span className="view__meta">Paper account</span>
-              </div>
+              )}
 
-              <ScriptsPanel
-                instruments={engine.instruments}
-                selected={instrument.symbol}
-                onSelect={setSelected}
-                equity={equity}
-                cash={portfolio.cash}
-                holdingQty={portfolio.holdings[instrument.symbol]?.qty ?? 0}
-                onRun={runScript}
-                onShowLevels={(plan: ChartPlan) => {
-                  setPlanLevels({ symbol: plan.read.symbol, levels: plan.levels })
-                  setSelected(plan.read.symbol)
-                  setView('trade')
-                }}
-                onLevelsChange={(plan: ChartPlan) =>
-                  setPlanLevels({ symbol: plan.read.symbol, levels: plan.levels })
-                }
-              />
-            </div>
+              {view === 'brokers' && (
+                <div className="view">
+                  <div className="view__head">
+                    <div>
+                      <h1 className="view__title">Broker connections</h1>
+                      <p className="view__sub">
+                        Hold keys locally and route orders to the venue you pick.
+                      </p>
+                    </div>
+                    <span className="view__meta">
+                      {linkedBrokers} linked ·{' '}
+                      {activeBrokerConn.kind === 'paper' ? 'paper' : activeBrokerConn.label}
+                    </span>
+                  </div>
+
+                  <Brokers
+                    connections={brokers}
+                    activeId={activeBroker}
+                    onSave={saveBroker}
+                    onRemove={removeBroker}
+                    onRoute={routeBroker}
+                  />
+                  <Reconciliation fills={tradeHistory} />
+                </div>
+              )}
+
+              {view === 'agents' && (
+                <div className="view">
+                  <div className="view__head">
+                    <div>
+                      <h1 className="view__title">Agent desk</h1>
+                      <p className="view__sub">
+                        Five independent mandates review every proposal before execution.
+                      </p>
+                    </div>
+                    <span className="view__meta">{pendingCount} pending</span>
+                  </div>
+                  <AgentsPanel
+                    proposals={proposals}
+                    context={agentContext}
+                    onPrepareSetup={prepareAutoSetup}
+                    onExecuteSetup={executeDeskSetup}
+                  />
+                </div>
+              )}
+
+              {view === 'scripts' && (
+                <div className="view">
+                  <div className="view__head">
+                    <div>
+                      <h1 className="view__title">Scripts</h1>
+                      <p className="view__sub">
+                        Read a chart into a trade plan, or describe an action in plain English.
+                      </p>
+                    </div>
+                    <span className="view__meta">Paper account</span>
+                  </div>
+
+                  <ScriptsPanel
+                    instruments={engine.instruments}
+                    selected={instrument.symbol}
+                    onSelect={setSelected}
+                    equity={equity}
+                    cash={portfolio.cash}
+                    holdingQty={portfolio.holdings[instrument.symbol]?.qty ?? 0}
+                    portfolio={portfolio}
+                    onRun={runScript}
+                    onShowLevels={(plan: ChartPlan) => {
+                      setPlanLevels({ symbol: plan.read.symbol, levels: plan.levels })
+                      setSelected(plan.read.symbol)
+                      setView('trade')
+                    }}
+                    onLevelsChange={(plan: ChartPlan) =>
+                      setPlanLevels({ symbol: plan.read.symbol, levels: plan.levels })
+                    }
+                  />
+                  <PynecorePanel
+                    instrument={instrument}
+                    bars={
+                      historicalBars?.symbol === instrument.symbol ? historicalBars.bars : undefined
+                    }
+                    timeframe={historicalBars?.timeframe}
+                  />
+                </div>
+              )}
+            </main>
+          </div>
+
+          {compactNav && (
+            <nav className="dock" aria-label="Terminal sections">
+              {VIEWS.map((item) => {
+                const badge = badgeFor(item.id)
+                return (
+                  <button
+                    key={item.id}
+                    className={view === item.id ? 'dock__btn is-active' : 'dock__btn'}
+                    aria-label={item.label}
+                    aria-current={view === item.id ? 'page' : undefined}
+                    onClick={() => setView(item.id)}
+                  >
+                    <span className="dock__icon" aria-hidden="true">
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="16"
+                        height="16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        {DOCK_ICONS[item.id]}
+                      </svg>
+                    </span>
+                    <span className="dock__label dock__label--full">{item.label}</span>
+                    <span className="dock__label dock__label--short" aria-hidden="true">
+                      {item.short}
+                    </span>
+                    <span className="dock__hint">{item.hint}</span>
+                    {badge > 0 && <span className="dock__badge">{badge}</span>}
+                    {item.id === 'bot' && bot.running && (
+                      <span className="dock__live" aria-hidden="true" />
+                    )}
+                  </button>
+                )
+              })}
+              <span className="dock__view">
+                {activeView.label} · {activeView.hint}
+              </span>
+            </nav>
           )}
-        </main>
+        </div>
       </div>
-
-      <nav className="dock" aria-label="Terminal sections">
-        {VIEWS.map((item) => {
-          const badge =
-            item.id === 'trades'
-              ? holdingRows.length
-              : item.id === 'brokers'
-                ? linkedBrokers
-                : item.id === 'settings'
-                  ? pendingCount
-                  : 0
-          return (
-            <button
-              key={item.id}
-              className={view === item.id ? 'dock__btn is-active' : 'dock__btn'}
-              aria-current={view === item.id ? 'page' : undefined}
-              onClick={() => setView(item.id)}
-            >
-              <span className="dock__icon" aria-hidden="true">
-                <svg
-                  viewBox="0 0 24 24"
-                  width="16"
-                  height="16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  {DOCK_ICONS[item.id]}
-                </svg>
-              </span>
-              <span className="dock__label dock__label--full">{item.label}</span>
-              <span className="dock__label dock__label--short" aria-hidden="true">
-                {item.short}
-              </span>
-              <span className="dock__hint">{item.hint}</span>
-              {badge > 0 && <span className="dock__badge">{badge}</span>}
-              {item.id === 'bot' && bot.running && <span className="dock__live" aria-hidden="true" />}
-            </button>
-          )
-        })}
-        <span className="dock__view">
-          {activeView.label} · {activeView.hint}
-        </span>
-      </nav>
 
       <CommandPalette
         open={paletteOpen}

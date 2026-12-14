@@ -1,9 +1,21 @@
 /** @vitest-environment jsdom */
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ComponentProps } from 'react'
 import type { Instrument } from '../market'
 import { paperConnection, type BrokerConnection } from '../brokers'
 import TradeTicket from '../components/TradeTicket'
+import type { StrategyId } from '../bot'
+import type { IndicatorReading } from '../trade'
+
+type Recommendation = {
+  strategy: StrategyId | null
+  dir: -1 | 0 | 1
+  reason: string
+  regime: string
+  verifiedHistory: boolean
+  indicators: IndicatorReading[]
+}
 
 afterEach(cleanup)
 
@@ -36,6 +48,17 @@ const bridge: BrokerConnection = {
 function renderTicket(
   ins: Instrument,
   pickedPrice: { price: number; at: number } | null = null,
+  recommendation: Recommendation = {
+    strategy: null,
+    dir: 0,
+    reason: 'Warming up',
+    regime: 'Warming up',
+    verifiedHistory: false,
+    indicators: [],
+  },
+  onSubmit: ComponentProps<typeof TradeTicket>['onSubmit'] = vi.fn(async () => ({
+    ok: true as const,
+  })),
 ) {
   return render(
     <TradeTicket
@@ -46,16 +69,9 @@ function renderTicket(
       maxQuoteAgeSec={180}
       remembered={false}
       pickedPrice={pickedPrice}
-      recommendation={{
-        strategy: null,
-        dir: 0,
-        reason: 'Warming up',
-        regime: 'Warming up',
-        verifiedHistory: false,
-        indicators: [],
-      }}
+      recommendation={recommendation}
       onRoute={vi.fn()}
-      onSubmit={vi.fn(async () => ({ ok: true as const }))}
+      onSubmit={onSubmit}
     />,
   )
 }
@@ -84,6 +100,69 @@ describe('order ticket summary', () => {
     // afford (5 at $200) as a dollar amount.
     expect(screen.getByText('$1,000.00')).toBeTruthy()
     expect(screen.queryByText('$5.00')).toBeNull()
+  })
+
+  it('stamps the ticket model even when market fit is flat', async () => {
+    const onSubmit = vi.fn(
+      async (..._args: Parameters<ComponentProps<typeof TradeTicket>['onSubmit']>) => ({
+        ok: true as const,
+      }),
+    )
+    renderTicket(
+      instrument(Date.now()),
+      null,
+      {
+        strategy: 'momentum',
+        dir: 0,
+        reason: 'Armed model',
+        regime: 'Ranging',
+        verifiedHistory: true,
+        indicators: [],
+      },
+      onSubmit,
+    )
+
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buy 1 AAPL/ }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    expect(onSubmit.mock.calls[0][4]).toMatchObject({ strategy: 'momentum' })
+  })
+
+  it('shows the agent-proposed stop and target before and after submission', async () => {
+    const onSubmit = vi.fn(async () => ({
+      ok: true as const,
+      levels: { stopLoss: 190, takeProfit: 220, rr: 3 },
+    }))
+    render(
+      <TradeTicket
+        instrument={instrument(Date.now())}
+        cash={1000}
+        connections={[paperConnection(), bridge]}
+        activeBrokerId={bridge.id}
+        maxQuoteAgeSec={180}
+        remembered={false}
+        pickedPrice={null}
+        recommendation={{
+          strategy: 'momentum',
+          dir: 1,
+          reason: 'Armed model',
+          regime: 'Trending',
+          verifiedHistory: true,
+          indicators: [],
+        }}
+        onRoute={vi.fn()}
+        onPropose={() => ({ stopLoss: 190, takeProfit: 220, rr: 3 })}
+        onSubmit={onSubmit}
+      />,
+    )
+
+    expect(screen.getByText('Agent stop 190.00')).toBeTruthy()
+    expect(screen.getByText('Agent target 220.00')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buy 1 AAPL/ }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    expect(screen.getByText('Agent stop 190.00')).toBeTruthy()
   })
 
   it('opens a limit order at a price picked on the chart', () => {

@@ -39,9 +39,10 @@ describe('insecure bridge endpoints', () => {
 
 describe('broker order acknowledgements', () => {
   it('does not call an accepted order a fill', () => {
-    expect(
-      parseBrokerOrderAck({ status: 'NEW', orderId: 'venue-123' }, 2),
-    ).toEqual({ status: 'accepted', orderId: 'venue-123' })
+    expect(parseBrokerOrderAck({ status: 'NEW', orderId: 'venue-123' }, 2)).toEqual({
+      status: 'accepted',
+      orderId: 'venue-123',
+    })
   })
 
   it('computes a confirmed average price and recognizes partial fills', () => {
@@ -65,10 +66,7 @@ describe('broker order acknowledgements', () => {
 
   it('recognizes complete fills only when execution quantity and price are present', () => {
     expect(
-      parseBrokerOrderAck(
-        { status: 'FILLED', executedQty: '2', avgPrice: '101.25' },
-        2,
-      ),
+      parseBrokerOrderAck({ status: 'FILLED', executedQty: '2', avgPrice: '101.25' }, 2),
     ).toEqual({
       status: 'filled',
       orderId: undefined,

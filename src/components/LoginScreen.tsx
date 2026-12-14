@@ -78,9 +78,7 @@ export default function LoginScreen({ onSubmit }: Props) {
         <button
           className="link-btn login__guest"
           type="button"
-          onClick={() =>
-            onSubmit({ name: 'Guest trader', email: '', since: Date.now() })
-          }
+          onClick={() => onSubmit({ name: 'Guest trader', email: '', since: Date.now() })}
         >
           Continue as guest
         </button>

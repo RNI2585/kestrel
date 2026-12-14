@@ -6,6 +6,9 @@ export const RANGE_MS: Record<string, number> = Object.fromEntries(
   CHART_RANGES.map((range) => [range.id, range.ms]),
 )
 
+/** Number of candles kept in view so the body width is stable across ranges. */
+export const CHART_VISIBLE_BARS = 72
+
 /** Vela timeframe label for a chart range. */
 export function timeframeForRange(range: ChartRangeId | string): string {
   return CHART_RANGES.find((item) => item.id === range)?.timeframe ?? '1D'
@@ -41,7 +44,7 @@ export function barsFromSeries(
     }))
   }
 
-  const count = Math.min(72, clean.length)
+  const count = Math.min(CHART_VISIBLE_BARS, clean.length)
   const candleSpan = (clean.length - 1) * step
   return Array.from({ length: count }, (_, index) => {
     const from = Math.floor((index * clean.length) / count)
@@ -58,4 +61,23 @@ export function barsFromSeries(
       close,
     }
   })
+}
+
+/** The last `count` bars, used as Vela's visible range so candle bodies keep one width. */
+export function visibleBarRange(
+  bars: readonly OHLCV[],
+  count = CHART_VISIBLE_BARS,
+): { from: number; to: number } | null {
+  if (bars.length < 2) return null
+  const from = bars[Math.max(0, bars.length - count)].time
+  const to = bars[bars.length - 1].time
+  return to > from ? { from, to } : null
+}
+
+/** Count loaded bars inside a saved viewport; used to reject pre-fixed-width views. */
+export function countBarsInRange(
+  bars: readonly OHLCV[],
+  range: { from: number; to: number },
+): number {
+  return bars.filter((bar) => bar.time >= range.from && bar.time <= range.to).length
 }

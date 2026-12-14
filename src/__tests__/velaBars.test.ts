@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { barsFromSeries, RANGE_MS, timeframeForRange } from '../velaBars'
+import {
+  barsFromSeries,
+  CHART_VISIBLE_BARS,
+  countBarsInRange,
+  RANGE_MS,
+  timeframeForRange,
+  visibleBarRange,
+} from '../velaBars'
 
 const series = Array.from({ length: 288 }, (_, i) => 100 + Math.sin(i / 9) * 4)
 
@@ -27,6 +34,26 @@ describe('Vela bar conversion', () => {
       expect(bar.low).toBeLessThanOrEqual(Math.min(bar.open, bar.close))
     }
     expect(bars[0].time).toBeLessThan(bars[bars.length - 1].time)
+  })
+
+  it('frames the same number of bars regardless of how many are loaded', () => {
+    const now = Date.UTC(2026, 11, 13, 12)
+    const long = barsFromSeries(series, '1M', 'line', now)
+    const short = barsFromSeries(series.slice(0, 80), '5m', 'line', now)
+    const longRange = visibleBarRange(long)
+    const shortRange = visibleBarRange(short)
+
+    expect(longRange).not.toBeNull()
+    expect(shortRange).not.toBeNull()
+    expect(countBarsInRange(long, longRange!)).toBe(CHART_VISIBLE_BARS)
+    expect(countBarsInRange(short, shortRange!)).toBe(CHART_VISIBLE_BARS)
+  })
+
+  it('ignores a viewport that frames only a handful of bars', () => {
+    const now = Date.UTC(2026, 11, 13, 12)
+    const bars = barsFromSeries(series, '1D', 'line', now)
+    const giant = { from: bars[bars.length - 5].time, to: bars[bars.length - 1].time }
+    expect(countBarsInRange(bars, giant)).toBe(5)
   })
 
   it('uses the timeframe that matches each range', () => {

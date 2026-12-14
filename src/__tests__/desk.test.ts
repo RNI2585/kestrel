@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MarketEngine } from '../market'
-import { marketState, quoteStale } from '../session'
+import { closedNote, marketState, quoteStale } from '../session'
 import { AUDIT_DEDUPE_MS, AUDIT_LIMIT, noteOnce, pushAudit } from '../audit'
 import { timeTicks, positionOf } from '../timeline'
 import { strategyRecords } from '../match'
@@ -29,19 +29,47 @@ describe('market sessions', () => {
     })
   })
 
-  it('shuts US equities outside 13:30–20:00 UTC on weekdays', () => {
-    expect(marketState('Stocks', utc('2026-11-24T13:29:00Z'))).toBe('closed')
-    expect(marketState('Stocks', utc('2026-11-24T13:30:00Z'))).toBe('open')
-    expect(marketState('Stocks', utc('2026-11-24T19:59:00Z'))).toBe('open')
-    expect(marketState('Stocks', utc('2026-11-24T20:00:00Z'))).toBe('closed')
+  it('follows the New York cash session in winter and summer', () => {
+    // November is EST (UTC-5): 09:30 ET is 14:30 UTC, 16:00 ET is 21:00 UTC.
+    expect(marketState('Stocks', utc('2026-11-24T14:29:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2026-11-24T14:30:00Z'))).toBe('open')
+    expect(marketState('Stocks', utc('2026-11-24T20:59:00Z'))).toBe('open')
+    expect(marketState('Stocks', utc('2026-11-24T21:00:00Z'))).toBe('closed')
     expect(marketState('Stocks', utc('2026-11-28T15:00:00Z'))).toBe('closed')
+    // July is EDT (UTC-4): 09:30 ET is 13:30 UTC, 16:00 ET is 20:00 UTC.
+    expect(marketState('Stocks', utc('2026-07-14T13:29:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2026-07-14T13:30:00Z'))).toBe('open')
+    expect(marketState('Stocks', utc('2026-07-14T19:59:00Z'))).toBe('open')
+    expect(marketState('Stocks', utc('2026-07-14T20:00:00Z'))).toBe('closed')
+  })
+
+  it('closes for NYSE holidays and the common 13:00 ET half-days', () => {
+    expect(marketState('Stocks', utc('2026-01-01T15:00:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2026-01-19T15:00:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2026-04-03T15:00:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2026-07-03T15:00:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2026-11-26T15:00:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2026-12-25T15:00:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2027-12-31T15:00:00Z'))).toBe('closed')
+
+    // Day after Thanksgiving and Christmas Eve close at 13:00 ET.
+    expect(marketState('Stocks', utc('2026-11-27T17:59:00Z'))).toBe('open')
+    expect(marketState('Stocks', utc('2026-11-27T18:00:00Z'))).toBe('closed')
+    expect(marketState('Stocks', utc('2026-12-24T17:59:00Z'))).toBe('open')
+    expect(marketState('Stocks', utc('2026-12-24T18:00:00Z'))).toBe('closed')
+    // July 4 2030 is a Thursday, so July 3 closes at 13:00 EDT.
+    expect(marketState('Stocks', utc('2030-07-03T16:59:00Z'))).toBe('open')
+    expect(marketState('Stocks', utc('2030-07-03T17:00:00Z'))).toBe('closed')
+    expect(closedNote('Stocks', utc('2026-11-26T15:00:00Z'))).toContain('Thanksgiving')
+    expect(closedNote('Stocks', utc('2026-11-27T18:00:00Z'))).toContain('early close')
   })
 
   it('trades FX and metals between the Sunday open and the Friday close', () => {
+    // Sunday 17:00 ET is 22:00 UTC in winter and 21:00 UTC in summer.
     expect(marketState('Fx', utc('2026-11-29T21:00:00Z'))).toBe('closed')
     expect(marketState('Fx', utc('2026-11-29T22:00:00Z'))).toBe('open')
-    expect(marketState('Metals', utc('2026-11-27T20:59:00Z'))).toBe('open')
-    expect(marketState('Metals', utc('2026-11-27T21:00:00Z'))).toBe('closed')
+    expect(marketState('Metals', utc('2026-11-27T21:59:00Z'))).toBe('open')
+    expect(marketState('Metals', utc('2026-11-27T22:00:00Z'))).toBe('closed')
   })
 })
 
@@ -56,9 +84,7 @@ describe('quote freshness', () => {
     expect(quoteStale({ live: true, liveAt: 990_000 } as Instrument, 1_000_000, 180_000)).toBe(
       false,
     )
-    expect(quoteStale({ live: true, liveAt: 800_000 } as Instrument, 1_000_000, 180_000)).toBe(
-      true,
-    )
+    expect(quoteStale({ live: true, liveAt: 800_000 } as Instrument, 1_000_000, 180_000)).toBe(true)
   })
 })
 
@@ -150,6 +176,22 @@ describe('backtests', () => {
     const b = runBacktest({ ...opts, seed: 99 })
     expect(b.endEquity).not.toBe(a.endEquity)
   })
+
+  it('replays supplied market bars instead of a synthetic tape', () => {
+    const series = Array.from({ length: 300 }, (_, index) => 60_000 + Math.sin(index / 8) * 900)
+    const result = runBacktest({ ...opts, series })
+    expect(result.source).toBe('real')
+    expect(result.ticks).toBe(series.length)
+    expect(result.buyHoldPct).toBeCloseTo(
+      ((series[series.length - 1] - series[60]) / series[60]) * 100,
+      8,
+    )
+  })
+
+  it('falls back to a synthetic tape when the real series is too short', () => {
+    const result = runBacktest({ ...opts, series: Array.from({ length: 50 }, () => 60_000) })
+    expect(result.source).toBe('synthetic')
+  })
 })
 
 describe('walk-forward validation', () => {
@@ -172,10 +214,7 @@ describe('walk-forward validation', () => {
     expect(args.takeProfitPcts).toContain(result.fitted.takeProfitPct)
     expect(result.inSample.runs).toBe(args.trainSeeds.length)
     expect(result.outOfSample.runs).toBe(args.testSeeds.length)
-    expect(result.decayPct).toBeCloseTo(
-      result.outOfSample.returnPct - result.inSample.returnPct,
-      8,
-    )
+    expect(result.decayPct).toBeCloseTo(result.outOfSample.returnPct - result.inSample.returnPct, 8)
     expect(result.survives).toBe(result.outOfSample.returnPct > 0)
   })
 
@@ -183,5 +222,20 @@ describe('walk-forward validation', () => {
     const a = walkForward(args)
     const b = walkForward(args)
     expect(b).toEqual(a)
+  })
+
+  it('fits on the first 70% of real bars and scores the rest', () => {
+    const series = Array.from({ length: 300 }, (_, index) => 60_000 + Math.sin(index / 8) * 900)
+    const result = walkForward({ ...args, series })
+    expect(result.inSample.runs).toBe(1)
+    expect(result.outOfSample.runs).toBe(1)
+    expect(result.inSample.trades).toBeGreaterThanOrEqual(0)
+  })
+
+  it('keeps both slices real for a year of daily bars', () => {
+    const series = Array.from({ length: 250 }, (_, index) => 60_000 + Math.sin(index / 8) * 900)
+    const result = walkForward({ ...args, series })
+    expect(result.inSample.runs).toBe(1)
+    expect(result.outOfSample.runs).toBe(1)
   })
 })

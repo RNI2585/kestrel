@@ -20,6 +20,9 @@ jobs:
       # transitive tar/cross-spawn) must not fail the gate; the production tree
       # is what a deployed copy runs.
       - run: npm audit --production --audit-level=high
+      - run: npm run format:check
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      # The smoke test uses the runner's Chrome and mocked feeds, so it needs no secrets.
+      - run: npm run test:e2e

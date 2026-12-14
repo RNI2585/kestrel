@@ -17,9 +17,7 @@ afterEach(() => {
 
 describe('saved portfolio validation', () => {
   it('rejects non-finite cash and malformed holdings', () => {
-    expect(
-      parseState('{"portfolio":{"cash":1e309,"holdings":{}}}'),
-    ).toBeNull()
+    expect(parseState('{"portfolio":{"cash":1e309,"holdings":{}}}')).toBeNull()
     expect(
       parseState(
         JSON.stringify({
@@ -171,9 +169,7 @@ describe('saved portfolio validation', () => {
   })
 
   it('refuses a save from a newer schema and migrates a versionless one', () => {
-    const legacy = parseState(
-      JSON.stringify({ portfolio: { cash: 100, holdings: {} } }),
-    )
+    const legacy = parseState(JSON.stringify({ portfolio: { cash: 100, holdings: {} } }))
     expect(legacy?.flows).toEqual([])
 
     expect(
@@ -185,9 +181,7 @@ describe('saved portfolio validation', () => {
       ),
     ).toBeNull()
     expect(
-      parseState(
-        JSON.stringify({ version: '2', portfolio: { cash: 100, holdings: {} } }),
-      ),
+      parseState(JSON.stringify({ version: '2', portfolio: { cash: 100, holdings: {} } })),
     ).toBeNull()
   })
 

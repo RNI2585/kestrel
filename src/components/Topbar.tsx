@@ -10,6 +10,10 @@ interface Props {
   /** The feed badge's text, already describing what is real. */
   feedBadge: string
   feedTitle: string
+  /** Market session for the selected instrument. */
+  sessionBadge: string
+  sessionTitle: string
+  sessionOpen: boolean
   feedWarn: boolean
   feedLive: boolean
   equity: number
@@ -30,6 +34,9 @@ export default function Topbar({
   clock,
   feedBadge,
   feedTitle,
+  sessionBadge,
+  sessionTitle,
+  sessionOpen,
   feedWarn,
   feedLive,
   equity,
@@ -64,7 +71,14 @@ export default function Topbar({
           title="Command palette (Ctrl/Cmd+K)"
         >
           <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-            <circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.7" />
+            <circle
+              cx="10.5"
+              cy="10.5"
+              r="6.2"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+            />
             <path d="m15.2 15.2 4.1 4.1" stroke="currentColor" strokeWidth="1.7" />
           </svg>
           <span>Search</span>
@@ -89,6 +103,12 @@ export default function Topbar({
         <span className={`topbar__bot ${botRunning ? 'is-on' : ''}`}>
           <i aria-hidden="true" />
           {botRunning ? 'Bot scanning' : 'Bot paused'}
+        </span>
+        <span
+          className={`topbar__session${sessionOpen ? ' is-open' : ' is-closed'}`}
+          title={sessionTitle}
+        >
+          {sessionBadge}
         </span>
         <span
           className={`topbar__badge${feedWarn ? ' is-warn' : feedLive ? ' is-live' : ''}`}

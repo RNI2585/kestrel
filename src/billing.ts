@@ -174,7 +174,11 @@ function paystackConfig(): PaystackConfig | null {
   }
 }
 
-export function checkoutReady(provider: BillingProviderId, plan: PlanId, cycle: BillingCycle): boolean {
+export function checkoutReady(
+  provider: BillingProviderId,
+  plan: PlanId,
+  cycle: BillingCycle,
+): boolean {
   if (provider === 'mock') return true
   if (!isPaidPlan(plan)) return false
   if (provider === 'paddle') return Boolean(paddleConfig()?.prices[plan][cycle])
@@ -187,19 +191,19 @@ export function providerReady(provider: BillingProviderId): boolean {
     const config = paddleConfig()
     return Boolean(
       config &&
-        config.prices.trader.monthly &&
-        config.prices.trader.annual &&
-        config.prices.desk.monthly &&
-        config.prices.desk.annual,
+      config.prices.trader.monthly &&
+      config.prices.trader.annual &&
+      config.prices.desk.monthly &&
+      config.prices.desk.annual,
     )
   }
   const config = paystackConfig()
   return Boolean(
     config &&
-      config.plans.trader.monthly &&
-      config.plans.trader.annual &&
-      config.plans.desk.monthly &&
-      config.plans.desk.annual,
+    config.plans.trader.monthly &&
+    config.plans.trader.annual &&
+    config.plans.desk.monthly &&
+    config.plans.desk.annual,
   )
 }
 

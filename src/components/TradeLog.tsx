@@ -143,9 +143,7 @@ function buildTrades(fills: Fill[], priceOf: (symbol: string) => number | undefi
     }
   }
 
-  return trades.sort(
-    (a, b) => Number(b.open) - Number(a.open) || b.entryTs - a.entryTs,
-  )
+  return trades.sort((a, b) => Number(b.open) - Number(a.open) || b.entryTs - a.entryTs)
 }
 
 function strategyName(id?: string): string | undefined {
@@ -234,7 +232,12 @@ export default function TradeLog({ fills, priceOf, onSelect }: Props) {
           <span className="panel__meta">
             {closed.length} closed · {open.length} open
           </span>
-          <button className="mini-btn" type="button" onClick={exportTrades} disabled={trades.length === 0}>
+          <button
+            className="mini-btn"
+            type="button"
+            onClick={exportTrades}
+            disabled={trades.length === 0}
+          >
             Export CSV
           </button>
         </div>
@@ -273,7 +276,9 @@ export default function TradeLog({ fills, priceOf, onSelect }: Props) {
           </div>
           {board.map((row) => (
             <div className="tradelog__board-row" key={row.key}>
-              <span className={`trade__badge ${row.key === 'manual' ? 'trade__badge--manual' : ''}`}>
+              <span
+                className={`trade__badge ${row.key === 'manual' ? 'trade__badge--manual' : ''}`}
+              >
                 {row.name}
               </span>
               <span className="tradelog__board-num">{row.trades}</span>
@@ -315,7 +320,9 @@ export default function TradeLog({ fills, priceOf, onSelect }: Props) {
                   <span className="trade__path">
                     {price(trade.entry, dpFor(trade.entry))}
                     {' → '}
-                    {trade.open ? 'mark' : price(trade.exit ?? trade.entry, dpFor(trade.exit ?? trade.entry))}
+                    {trade.open
+                      ? 'mark'
+                      : price(trade.exit ?? trade.entry, dpFor(trade.exit ?? trade.entry))}
                     <span className="trade__times">
                       {clockTime(trade.entryTs)}
                       {trade.exitTs ? ` → ${clockTime(trade.exitTs)}` : ''}

@@ -86,6 +86,7 @@ export default function FeedHealthPanel({
             <li key={source.name}>
               <span className="up">{source.name}</span>
               <span>{source.detail}</span>
+              {source.at ? <span className="feedhealth__at">{clockTime(source.at)}</span> : null}
             </li>
           ))}
         </ul>
@@ -103,8 +104,9 @@ export default function FeedHealthPanel({
       )}
 
       <p className="hint">
-        Stocks and energy have no free key-less feed, so they stay simulated until your bridge
-        publishes them. The badge in the top bar reflects the same state.
+        US stocks use the NYSE directory and Nasdaq's public snapshot screener; Coinbase and Kraken
+        cover USD crypto pairs. Energy and any market without a provider stay simulated until your
+        bridge publishes them. The badge in the top bar reflects the same state.
       </p>
     </section>
   )

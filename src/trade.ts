@@ -36,6 +36,9 @@ export interface Fill {
   strategy?: StrategyId
   /** The strategy's indicator values at the moment of the fill. */
   indicators?: IndicatorReading[]
+  /** Agent-proposed exits locked in when the position was opened. */
+  stopLoss?: number
+  takeProfit?: number
   /** The model that best explains this fill, stamped when it was booked. */
   match?: FillMatch
 }
@@ -59,11 +62,13 @@ export interface WorkingOrder {
   status: 'working' | 'filled' | 'cancelled'
   broker: string
   note: string
+  /** Agent-proposed exits carried until the limit fills. */
+  stopLoss?: number
+  takeProfit?: number
 }
 
 export type OrderResult =
-  | { ok: true; portfolio: Portfolio; pnl?: number }
-  | { ok: false; error: string }
+  { ok: true; portfolio: Portfolio; pnl?: number } | { ok: false; error: string }
 
 /** 2 basis points, charged on both sides like a retail broker. */
 export const FEE = 0.0002

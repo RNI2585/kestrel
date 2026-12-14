@@ -1,5 +1,6 @@
 import { clockTime, price as fmtPrice, units } from '../format'
 import type { Proposal } from '../settings'
+import { reviewSummary } from '../agents'
 
 interface Props {
   proposals: Proposal[]
@@ -41,32 +42,69 @@ export default function Proposals({ proposals, onApprove, onSkip }: Props) {
         </p>
       ) : (
         <ul className="proposals__list">
-          {pending.map((proposal) => (
-            <li key={proposal.id} className="proposal">
-              <div className="proposal__top">
-                <span className="proposal__sym">{proposal.symbol}</span>
-                <span className={`proposal__side proposal__side--${proposal.side}`}>
-                  {proposal.side === 'buy' ? 'Buy' : 'Sell'}
-                </span>
-                <span className="proposal__size">
-                  {units(proposal.qty)} @ {fmtPrice(proposal.price, 2)}
-                </span>
-                <span className="proposal__age">{clockTime(proposal.ts)}</span>
-              </div>
-              <p className="proposal__reason">{proposal.reason}</p>
-              <div className="proposal__actions">
-                <button
-                  className={`mini-btn mini-btn--go`}
-                  onClick={() => onApprove(proposal.id)}
-                >
-                  Approve
-                </button>
-                <button className="mini-btn" onClick={() => onSkip(proposal.id)}>
-                  Skip
-                </button>
-              </div>
-            </li>
-          ))}
+          {pending.map((proposal) => {
+            const review = reviewSummary(proposal.reviews)
+            const blocked = review.blocked || !review.complete
+            return (
+              <li key={proposal.id} className="proposal">
+                <div className="proposal__top">
+                  <span className="proposal__sym">{proposal.symbol}</span>
+                  <span className={`proposal__side proposal__side--${proposal.side}`}>
+                    {proposal.side === 'buy' ? 'Buy' : 'Sell'}
+                  </span>
+                  <span className="proposal__size">
+                    {units(proposal.qty)} @ {fmtPrice(proposal.price, 2)}
+                  </span>
+                  <span className="proposal__age">{clockTime(proposal.ts)}</span>
+                </div>
+                <p className="proposal__reason">{proposal.reason}</p>
+                {proposal.stopLoss && proposal.takeProfit && (
+                  <div className="proposal__levels">
+                    <span>Agent stop {fmtPrice(proposal.stopLoss, 2)}</span>
+                    <span>Agent target {fmtPrice(proposal.takeProfit, 2)}</span>
+                    {proposal.rr && <span>R:R 1:{proposal.rr.toFixed(2)}</span>}
+                  </div>
+                )}
+                <details className={`proposal__review${review.blocked ? ' is-blocked' : ''}`}>
+                  <summary>
+                    Desk review
+                    <span>
+                      {review.approve} approve · {review.revise} revise · {review.reject} reject
+                    </span>
+                  </summary>
+                  <ul>
+                    {(proposal.reviews ?? []).map((item) => (
+                      <li key={item.agentId} className={`proposal__opinion is-${item.verdict}`}>
+                        <span className="proposal__agent">{item.agentName}</span>
+                        <span className="proposal__verdict">{item.verdict}</span>
+                        <span className="proposal__confidence">{item.confidence}%</span>
+                        <p>{item.comment}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+                <div className="proposal__actions">
+                  <button
+                    className={`mini-btn mini-btn--go`}
+                    onClick={() => onApprove(proposal.id)}
+                    disabled={blocked}
+                    title={
+                      review.blocked
+                        ? 'A desk agent rejected this proposal'
+                        : !review.complete
+                          ? 'Waiting for all five desk opinions'
+                          : 'Approve this reviewed proposal'
+                    }
+                  >
+                    Approve
+                  </button>
+                  <button className="mini-btn" onClick={() => onSkip(proposal.id)}>
+                    Skip
+                  </button>
+                </div>
+              </li>
+            )
+          })}
         </ul>
       )}
 

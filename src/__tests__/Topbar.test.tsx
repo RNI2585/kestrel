@@ -14,6 +14,9 @@ function renderTopbar(dayChangePct: number, onOpenPalette = vi.fn()) {
       clock="12:00:00"
       feedBadge="Simulated feed"
       feedTitle=""
+      sessionBadge="US cash open"
+      sessionTitle="US equities are open"
+      sessionOpen
       feedWarn={false}
       feedLive={false}
       equity={101_000}
@@ -45,6 +48,7 @@ describe('topbar chrome', () => {
     const onOpenPalette = vi.fn()
     renderTopbar(0, onOpenPalette)
     expect(screen.getByText('Free beta')).toBeTruthy()
+    expect(screen.getByText('US cash open')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Open command palette' }))
     expect(onOpenPalette).toHaveBeenCalledOnce()
   })

@@ -30,7 +30,10 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', new MemoryStorage())
   // No network and no sockets in a unit test: the desk has to survive a dead
   // feed, which is exactly what the simulated tape and the badge are for.
-  vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Promise.reject(new Error('offline'))),
+  )
   vi.stubGlobal('WebSocket', undefined)
 })
 
@@ -86,6 +89,39 @@ describe('the terminal shell', () => {
     render(<App />)
     expect(screen.queryByRole('heading', { name: 'Sign in to your desk' })).toBeNull()
     expect(screen.getByText('Alex')).toBeTruthy()
+  }, 30_000)
+
+  it('keeps a saved catalog symbol once the directory loads', async () => {
+    localStorage.setItem(
+      'kestrel.profile.v1',
+      JSON.stringify({ name: 'Alex Mercer', email: '', since: Date.now() }),
+    )
+    localStorage.setItem(
+      'kestrel.chart.v1',
+      JSON.stringify({ symbol: 'AAPL', range: '1D', mode: 'candles', studies: {} }),
+    )
+    localStorage.setItem(
+      'kestrel.catalog.v1',
+      JSON.stringify({
+        at: Date.now(),
+        assets: [
+          {
+            symbol: 'AAPL',
+            name: 'Apple',
+            cls: 'Stocks',
+            price: 230,
+            source: 'NYSE',
+            rank: 0,
+          },
+        ],
+        sources: [{ name: 'NYSE', detail: '1 listed' }],
+        failed: [],
+        krakenPairs: [],
+      }),
+    )
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'AAPL' })).toBeTruthy())
   }, 30_000)
 
   it('moves the day anchor with a deposit so "today" stays flat', () => {

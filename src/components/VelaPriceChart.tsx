@@ -2,12 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IndicatorHandle, OHLCV, Vela, VelaTheme } from '@luxalgo/vela'
 import type { ChartStudies, StudyId } from '../chartPrefs'
 import { STUDY_DEFS } from '../chartPrefs'
-import type { PlanLevel } from '../chartPlan'
+import type { ChartTrade, PlanLevel } from '../chartPlan'
 import { price as fmtPrice, signedPct } from '../format'
 import { loadChartDrawings, saveChartDrawings } from '../chartDrawings'
+import { loadViewport, saveViewport } from '../chartViewportStore'
 import { KestrelFeed } from '../velaFeed'
-import { barsFromSeries, RANGE_MS, timeframeForRange } from '../velaBars'
+import {
+  barsFromSeries,
+  CHART_VISIBLE_BARS,
+  countBarsInRange,
+  RANGE_MS,
+  timeframeForRange,
+  visibleBarRange,
+} from '../velaBars'
 import PriceChart from './PriceChart'
+import ChartTradeBadge from './ChartTradeBadge'
 
 const TONE: Record<PlanLevel['tone'], string> = {
   entry: '#4da3ff',
@@ -16,12 +25,12 @@ const TONE: Record<PlanLevel['tone'], string> = {
 }
 
 const VELA_THEME: VelaTheme = {
-  background: '#0b0e0d',
-  textColor: '#a9b3ae',
-  gridColor: 'rgba(255,255,255,0.055)',
-  borderColor: '#202a25',
-  upColor: '#00c46a',
-  downColor: '#ff4d5e',
+  background: '#070b14',
+  textColor: '#94a3b8',
+  gridColor: 'rgba(34, 211, 238, 0.055)',
+  borderColor: '#1a2332',
+  upColor: '#34d399',
+  downColor: '#fb7185',
   fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
 }
 
@@ -37,8 +46,11 @@ interface Props {
   bars?: OHLCV[]
   source?: string
   timeframe?: string
+  trade?: ChartTrade
   onPickPrice?: (price: number) => void
   onCreateAlert?: (price: number, direction: 'above' | 'below') => void
+  showDrawingTools?: boolean
+  onShowDrawingToolsChange?: (visible: boolean) => void
 }
 
 /** Canvas/WebGL is unavailable in jsdom and in very old browsers; use the SVG chart there. */
@@ -73,8 +85,11 @@ export default function VelaPriceChart({
   bars,
   source,
   timeframe,
+  trade,
   onPickPrice,
   onCreateAlert,
+  showDrawingTools,
+  onShowDrawingToolsChange,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const chartRef = useRef<Vela | null>(null)
@@ -99,12 +114,16 @@ export default function VelaPriceChart({
 
   const [tableOpen, setTableOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [drawingTools, setDrawingTools] = useState(false)
+  const [drawingTools, setDrawingTools] = useState(Boolean(showDrawingTools))
   const drawingToolsRef = useRef(drawingTools)
   drawingToolsRef.current = drawingTools
   const [velaEpoch, setVelaEpoch] = useState(0)
   const [velaFailed, setVelaFailed] = useState(false)
   const canUseVela = useMemo(supportsVela, [])
+
+  useEffect(() => {
+    setDrawingTools(Boolean(showDrawingTools))
+  }, [showDrawingTools])
 
   useEffect(() => {
     pickedPriceRef.current = null
@@ -123,8 +142,12 @@ export default function VelaPriceChart({
   const first = clean[0] ?? 0
   const last = clean[clean.length - 1] ?? 0
   const change = first > 0 ? ((last - first) / first) * 100 : 0
-  const levelKey = (levels ?? []).map((level) => `${level.tone}:${level.price}:${level.label}`).join('|')
-  const studyKey = STUDY_DEFS.filter((def) => studies[def.id]).map((def) => def.id).join('|')
+  const levelKey = (levels ?? [])
+    .map((level) => `${level.tone}:${level.price}:${level.label}`)
+    .join('|')
+  const studyKey = STUDY_DEFS.filter((def) => studies[def.id])
+    .map((def) => def.id)
+    .join('|')
   const oscillatorCount = STUDY_DEFS.filter((def) => !def.overlay && studies[def.id]).length
   const hasData = clean.length >= 2
 
@@ -185,7 +208,6 @@ export default function VelaPriceChart({
       const realBars = barsRef.current && barsRef.current.length > 1 ? barsRef.current : null
       const chartTimeframe = timeframe ?? timeframeForRange(label)
       const initialBars = realBars ?? barsFromSeries(dataRef.current, label, modeRef.current)
-      const lastBar = initialBars[initialBars.length - 1]
       feed.setBars(symbol, initialBars)
       chart = new Vela(host, {
         symbol: `kestrel:${symbol}`,
@@ -195,13 +217,38 @@ export default function VelaPriceChart({
         volume: false,
         drawings: {
           toolbar: false,
-          tools: ['trendline', 'hline', 'ray', 'box', 'text'],
+          groups: [
+            {
+              id: 'lines',
+              label: 'Lines',
+              tools: ['trendline', 'hline', 'ray', 'extendedline', 'vline', 'hray', 'crossline'],
+            },
+            {
+              id: 'shapes',
+              label: 'Shapes',
+              tools: ['box', 'ellipse', 'triangle', 'parallelchannel', 'arrow', 'callout'],
+            },
+            { id: 'text', label: 'Text', tools: ['text', 'note'] },
+            {
+              id: 'fib',
+              label: 'Fibonacci',
+              tools: ['fibretracement', 'fibextension', 'fibchannel', 'fibfan', 'fibtimezones'],
+            },
+            {
+              id: 'smart',
+              label: 'Smart money',
+              tools: ['fairvaluegap', 'orderblock', 'liquidity'],
+            },
+            {
+              id: 'patterns',
+              label: 'Patterns',
+              tools: ['pitchfork', 'xabcd', 'elliottimpulse', 'headshoulders'],
+            },
+          ],
         },
         currentPriceLine: true,
         animations: { intro: false },
-        visibleRange: realBars
-          ? { from: lastBar.time - rangeMs, to: lastBar.time }
-          : 'ALL',
+        visibleRange: visibleBarRange(initialBars) ?? 'ALL',
       })
       chart.data.registerProvider('kestrel', feed)
       chartRef.current = chart
@@ -230,6 +277,24 @@ export default function VelaPriceChart({
       activeChart.drawings.showToolbar(drawingToolsRef.current)
       syncLevels(activeChart)
 
+      const storedView = loadViewport(symbol, label)
+      if (storedView) {
+        const first = initialBars[0]?.time
+        const last = initialBars[initialBars.length - 1]?.time
+        const from = first ? Math.max(first, storedView.from) : storedView.from
+        const to = last ? Math.min(last, storedView.to) : storedView.to
+        const savedBars = countBarsInRange(initialBars, { from, to })
+        // Ignore old viewports that framed only a handful of bars; those were the
+        // source of giant candles before the fixed-width range was introduced.
+        if (
+          to > from &&
+          savedBars >= Math.ceil(CHART_VISIBLE_BARS / 2) &&
+          savedBars <= CHART_VISIBLE_BARS * 2
+        ) {
+          activeChart.setVisibleRange({ from, to })
+        }
+      }
+
       const persistDrawings = () => {
         if (chartRef.current !== activeChart) return
         const document = activeChart.drawings.toJSON()
@@ -249,6 +314,13 @@ export default function VelaPriceChart({
       ] as const
       offDrawings = drawingEvents.map((event) =>
         activeChart.on(event, () => window.setTimeout(persistDrawings, 0)),
+      )
+      let viewportTimer: number | undefined
+      offDrawings.push(
+        activeChart.on('viewport:changed', ({ from, to }) => {
+          if (viewportTimer) window.clearTimeout(viewportTimer)
+          viewportTimer = window.setTimeout(() => saveViewport(symbol, label, { from, to }), 250)
+        }),
       )
 
       offClick = activeChart.renderer.onClick((event) => {
@@ -275,7 +347,19 @@ export default function VelaPriceChart({
       studyHandles.clear()
       levelIdsRef.current = []
     }
-  }, [canUseVela, velaFailed, hasData, symbol, label, mode, bars, rangeMs, timeframe, syncStudies, syncLevels])
+  }, [
+    canUseVela,
+    velaFailed,
+    hasData,
+    symbol,
+    label,
+    mode,
+    bars,
+    rangeMs,
+    timeframe,
+    syncStudies,
+    syncLevels,
+  ])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -354,7 +438,16 @@ export default function VelaPriceChart({
     })
   }
 
-  const reset = () => chartRef.current?.setVisibleRangePreset('ALL')
+  const reset = () => {
+    const chart = chartRef.current
+    if (!chart) return
+    const source = barsRef.current?.length
+      ? barsRef.current
+      : barsFromSeries(dataRef.current, label, modeRef.current)
+    const range = visibleBarRange(source)
+    if (range) chart.setVisibleRange(range)
+    else chart.setVisibleRangePreset('ALL')
+  }
 
   const savePng = () => {
     const url = chartRef.current?.renderer.screenshot?.()
@@ -378,6 +471,7 @@ export default function VelaPriceChart({
         mode={mode}
         dp={dp}
         studies={studies}
+        trade={trade}
       />
     )
   }
@@ -395,9 +489,12 @@ export default function VelaPriceChart({
     <div className={`chart chart--vela${expanded ? ' chart--expanded' : ''}`}>
       <div className="chart__toolbar">
         <div className="chart__legend" aria-live="polite">
+          <ChartTradeBadge trade={trade} dp={dp} />
           {source && <span className="chart__legend-hint">{source}</span>}
           {studyKey.length === 0 && (
-            <span className="chart__legend-hint">Wheel to zoom · drag to pan · click to set a price</span>
+            <span className="chart__legend-hint">
+              Wheel to zoom · drag to pan · click to set a price
+            </span>
           )}
         </div>
         <div className="chart__tools" role="group" aria-label="Chart zoom and data">
@@ -415,24 +512,52 @@ export default function VelaPriceChart({
             onClick={() => setTableOpen((open) => !open)}
             aria-expanded={tableOpen}
             aria-controls="vela-chart-table"
+            aria-label={tableOpen ? 'Hide price table' : 'Show price table'}
           >
             {tableOpen ? 'Hide table' : 'Table'}
           </button>
-          <button type="button" onClick={savePng} title="Download the chart as a PNG">
+          <button
+            type="button"
+            onClick={savePng}
+            title="Download the chart as a PNG"
+            aria-label="Download chart as PNG"
+          >
             PNG
           </button>
           <button
             type="button"
-            onClick={() => setDrawingTools((value) => !value)}
+            onClick={() => {
+              const next = !drawingTools
+              setDrawingTools(next)
+              onShowDrawingToolsChange?.(next)
+            }}
             aria-pressed={drawingTools}
+            aria-label={drawingTools ? 'Hide drawing tools' : 'Show drawing tools'}
             title={drawingTools ? 'Hide drawing tools' : 'Show drawing tools'}
           >
             Draw
           </button>
+          {drawingTools && (
+            <button
+              type="button"
+              onClick={() => {
+                const chart = chartRef.current
+                if (!chart) return
+                chart.drawings.clear()
+                levelIdsRef.current = []
+                syncLevels(chart)
+              }}
+              aria-label="Clear user drawings"
+              title="Clear user drawings; plan levels stay on the chart"
+            >
+              Clear
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setExpanded((value) => !value)}
             aria-pressed={expanded}
+            aria-label={expanded ? 'Leave expanded chart' : 'Expand chart'}
             title={expanded ? 'Leave expanded chart' : 'Expand chart'}
           >
             {expanded ? 'Exit' : 'Expand'}
@@ -447,6 +572,11 @@ export default function VelaPriceChart({
                 )
               }
               disabled={last <= 0}
+              aria-label={
+                pickedPriceRef.current === null
+                  ? 'Create an alert at the latest price'
+                  : `Create an alert at ${fmtPrice(pickedPriceRef.current, dp)}`
+              }
               title={
                 pickedPriceRef.current === null
                   ? 'Create an alert at the latest price'
@@ -474,9 +604,9 @@ export default function VelaPriceChart({
       />
 
       <p className="sr-only">
-        Interactive Vela chart for {symbol}. Drag to pan, scroll or pinch to zoom, and use the
-        plus and minus buttons for keyboard zoom. Clicking the price pane copies that price into
-        the order ticket's limit field. The Table button lists the visible prices.
+        Interactive Vela chart for {symbol}. Drag to pan, scroll or pinch to zoom, and use the plus
+        and minus buttons for keyboard zoom. Clicking the price pane copies that price into the
+        order ticket's limit field. The Table button lists the visible prices.
       </p>
 
       {tableOpen && (

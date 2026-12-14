@@ -14,13 +14,7 @@ function signed(value: number, format: (n: number) => string): string {
 }
 
 /** A small table of one group's stats, used for symbols and for models. */
-function GroupTable({
-  title,
-  rows,
-}: {
-  title: string
-  rows: { key: string; stats: Stats }[]
-}) {
+function GroupTable({ title, rows }: { title: string; rows: { key: string; stats: Stats }[] }) {
   if (rows.length === 0) return null
   return (
     <div className="analytics__group">

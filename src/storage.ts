@@ -111,14 +111,16 @@ function boundedNumber(value: unknown, fallback: number, min: number, max: numbe
 
 function parseIndicators(raw: unknown): Fill['indicators'] {
   if (!Array.isArray(raw)) return undefined
-  const readings = raw.slice(0, 32).filter(
-    (item): item is { label: string; value: string } =>
-      isRecord(item) &&
-      typeof item.label === 'string' &&
-      item.label.length <= 100 &&
-      typeof item.value === 'string' &&
-      item.value.length <= 200,
-  )
+  const readings = raw
+    .slice(0, 32)
+    .filter(
+      (item): item is { label: string; value: string } =>
+        isRecord(item) &&
+        typeof item.label === 'string' &&
+        item.label.length <= 100 &&
+        typeof item.value === 'string' &&
+        item.value.length <= 200,
+    )
   return readings
 }
 
@@ -193,35 +195,40 @@ function parseFill(raw: unknown): Fill | null {
 
 function parseFills(raw: unknown, limit: number): Fill[] {
   if (!Array.isArray(raw)) return []
-  return raw.slice(0, limit).map(parseFill).filter((fill): fill is Fill => fill !== null)
+  return raw
+    .slice(0, limit)
+    .map(parseFill)
+    .filter((fill): fill is Fill => fill !== null)
 }
 
 function parseOrders(raw: unknown): WorkingOrder[] {
   if (!Array.isArray(raw)) return []
-  return raw.slice(0, 40).filter(
-    (item): item is WorkingOrder =>
-      isRecord(item) &&
-      typeof item.id === 'string' &&
-      item.id.length > 0 &&
-      item.id.length <= 200 &&
-      typeof item.ts === 'number' &&
-      Number.isFinite(item.ts) &&
-      typeof item.symbol === 'string' &&
-      item.symbol.length > 0 &&
-      item.symbol.length <= 32 &&
-      (item.side === 'buy' || item.side === 'sell') &&
-      typeof item.qty === 'number' &&
-      Number.isFinite(item.qty) &&
-      item.qty > 0 &&
-      typeof item.limit === 'number' &&
-      Number.isFinite(item.limit) &&
-      item.limit > 0 &&
-      (item.status === 'working' || item.status === 'filled' || item.status === 'cancelled') &&
-      typeof item.broker === 'string' &&
-      item.broker.length <= 100 &&
-      typeof item.note === 'string' &&
-      item.note.length <= 2000,
-  )
+  return raw
+    .slice(0, 40)
+    .filter(
+      (item): item is WorkingOrder =>
+        isRecord(item) &&
+        typeof item.id === 'string' &&
+        item.id.length > 0 &&
+        item.id.length <= 200 &&
+        typeof item.ts === 'number' &&
+        Number.isFinite(item.ts) &&
+        typeof item.symbol === 'string' &&
+        item.symbol.length > 0 &&
+        item.symbol.length <= 32 &&
+        (item.side === 'buy' || item.side === 'sell') &&
+        typeof item.qty === 'number' &&
+        Number.isFinite(item.qty) &&
+        item.qty > 0 &&
+        typeof item.limit === 'number' &&
+        Number.isFinite(item.limit) &&
+        item.limit > 0 &&
+        (item.status === 'working' || item.status === 'filled' || item.status === 'cancelled') &&
+        typeof item.broker === 'string' &&
+        item.broker.length <= 100 &&
+        typeof item.note === 'string' &&
+        item.note.length <= 2000,
+    )
 }
 
 /**
@@ -246,14 +253,10 @@ export function loadBot(raw: unknown): BotConfig {
       const hasSavedRisk = typeof saved.riskPct === 'number' && Number.isFinite(saved.riskPct)
       const previousSizingPct = boundedNumber(saved.riskPct, defaults.riskPct, 1, 10)
       riskPrefs[s.id] = {
-        riskPct: migratedRisk && hasSavedRisk
-          ? boundedNumber(
-              (previousSizingPct * stopLossPct) / 100,
-              defaults.riskPct,
-              0.01,
-              3,
-            )
-          : boundedNumber(saved.riskPct, defaults.riskPct, 0.01, 3),
+        riskPct:
+          migratedRisk && hasSavedRisk
+            ? boundedNumber((previousSizingPct * stopLossPct) / 100, defaults.riskPct, 0.01, 3)
+            : boundedNumber(saved.riskPct, defaults.riskPct, 0.01, 3),
         stopLossPct,
         takeProfitPct: boundedNumber(saved.takeProfitPct, defaults.takeProfitPct, 2, 25),
       }
@@ -265,29 +268,20 @@ export function loadBot(raw: unknown): BotConfig {
       stored.stopLossPct !== undefined ||
       stored.takeProfitPct !== undefined)
   ) {
-    const stopLossPct = boundedNumber(
-      stored.stopLossPct,
-      DEFAULT_RISK[strategy].stopLossPct,
-      1,
-      10,
-    )
-    const previousSizingPct = boundedNumber(
-      stored.riskPct,
-      DEFAULT_RISK[strategy].riskPct,
-      1,
-      10,
-    )
+    const stopLossPct = boundedNumber(stored.stopLossPct, DEFAULT_RISK[strategy].stopLossPct, 1, 10)
+    const previousSizingPct = boundedNumber(stored.riskPct, DEFAULT_RISK[strategy].riskPct, 1, 10)
     const hasSavedRisk = typeof stored.riskPct === 'number' && Number.isFinite(stored.riskPct)
     riskPrefs[strategy] = {
       ...DEFAULT_RISK[strategy],
-      riskPct: migratedRisk && hasSavedRisk
-        ? boundedNumber(
-            (previousSizingPct * stopLossPct) / 100,
-            DEFAULT_RISK[strategy].riskPct,
-            0.01,
-            3,
-          )
-        : boundedNumber(stored.riskPct, DEFAULT_RISK[strategy].riskPct, 0.01, 3),
+      riskPct:
+        migratedRisk && hasSavedRisk
+          ? boundedNumber(
+              (previousSizingPct * stopLossPct) / 100,
+              DEFAULT_RISK[strategy].riskPct,
+              0.01,
+              3,
+            )
+          : boundedNumber(stored.riskPct, DEFAULT_RISK[strategy].riskPct, 0.01, 3),
       stopLossPct,
       takeProfitPct: boundedNumber(
         stored.takeProfitPct,
@@ -528,20 +522,22 @@ export function parseState(raw: string | null): StoredState | null {
       'alert',
     ]
     const audit = Array.isArray(parsed.audit)
-      ? parsed.audit.slice(0, AUDIT_LIMIT).filter(
-          (event): event is AuditEvent =>
-            isRecord(event) &&
-            typeof event.id === 'string' &&
-            event.id.length <= 200 &&
-            typeof event.ts === 'number' &&
-            Number.isFinite(event.ts) &&
-            typeof event.kind === 'string' &&
-            auditKinds.includes(event.kind as AuditKind) &&
-            typeof event.detail === 'string' &&
-            event.detail.length <= 2000 &&
-            (event.subject === undefined ||
-              (typeof event.subject === 'string' && event.subject.length <= 100)),
-        )
+      ? parsed.audit
+          .slice(0, AUDIT_LIMIT)
+          .filter(
+            (event): event is AuditEvent =>
+              isRecord(event) &&
+              typeof event.id === 'string' &&
+              event.id.length <= 200 &&
+              typeof event.ts === 'number' &&
+              Number.isFinite(event.ts) &&
+              typeof event.kind === 'string' &&
+              auditKinds.includes(event.kind as AuditKind) &&
+              typeof event.detail === 'string' &&
+              event.detail.length <= 2000 &&
+              (event.subject === undefined ||
+                (typeof event.subject === 'string' && event.subject.length <= 100)),
+          )
       : []
     const storedGovernor = parsed.governor
     const bookValue = Object.values(safePortfolio.holdings).reduce(
@@ -582,9 +578,7 @@ export function parseState(raw: string | null): StoredState | null {
 export function loadState(): StoredState {
   try {
     expectedPrimary = localStorage.getItem(DESK_STORAGE_KEY)
-    const primary = parseState(
-      expectedPrimary ?? localStorage.getItem(LEGACY_STORAGE_KEY),
-    )
+    const primary = parseState(expectedPrimary ?? localStorage.getItem(LEGACY_STORAGE_KEY))
     if (primary) return primary
     const backup = parseState(localStorage.getItem(STORAGE_BACKUP_KEY))
     if (backup) return backup
@@ -595,9 +589,7 @@ export function loadState(): StoredState {
   return emptyState()
 }
 
-function brokerWithoutSecrets(
-  broker: BrokerConnection,
-): Omit<BrokerConnection, 'key' | 'secret'> {
+function brokerWithoutSecrets(broker: BrokerConnection): Omit<BrokerConnection, 'key' | 'secret'> {
   return {
     id: broker.id,
     kind: broker.kind,
@@ -607,9 +599,7 @@ function brokerWithoutSecrets(
     ...(broker.orderPath !== undefined ? { orderPath: broker.orderPath } : {}),
     status: broker.kind === 'paper' ? broker.status : 'error',
     message:
-      broker.kind === 'paper'
-        ? broker.message
-        : 'Keys are not part of a backup — re-enter them',
+      broker.kind === 'paper' ? broker.message : 'Keys are not part of a backup — re-enter them',
     ...(broker.checkedAt !== undefined ? { checkedAt: broker.checkedAt } : {}),
   }
 }

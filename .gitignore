@@ -23,3 +23,8 @@ android/app/build/
 
 # build artifacts; CI publishes the rolling debug APK as a release asset
 releases/*.apk
+
+# Python sidecar
+services/pynecore/.venv/
+__pycache__/
+*.py[cod]

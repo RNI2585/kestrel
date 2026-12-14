@@ -87,13 +87,16 @@ export interface ChartPrefs {
   range: ChartRangeId
   mode: ChartMode
   studies: ChartStudies
+  /** Keep the Vela drawing toolbar visible between sessions. */
+  drawTools?: boolean
 }
 
 export const DEFAULT_CHART_PREFS: ChartPrefs = {
   symbol: 'XAU',
   range: '1D',
-  mode: 'line',
+  mode: 'candles',
   studies: { sma: true },
+  drawTools: true,
 }
 
 const PREFS_KEY = 'kestrel.chart.v1'
@@ -153,6 +156,7 @@ export function loadChartPrefs(): ChartPrefs {
     range: isRange(parsed.range) ? parsed.range : DEFAULT_CHART_PREFS.range,
     mode: parsed.mode === 'candles' ? 'candles' : 'line',
     studies: parseStudies(parsed.studies),
+    ...(typeof parsed.drawTools === 'boolean' ? { drawTools: parsed.drawTools } : {}),
   }
 }
 

@@ -1,3 +1,4 @@
+import type { OHLCV } from '@luxalgo/vela'
 import { pipLabel, pipSize, type AssetClass, type Instrument } from './market'
 import { applyOrder, type Fill, type IndicatorReading, type Portfolio } from './trade'
 import type { ExitBook } from './exits'
@@ -87,7 +88,15 @@ export const PARAM_DEFS: Record<StrategyId, ParamDef[]> = {
   momentum: [
     { key: 'fast', label: 'Fast average', min: 4, max: 40, step: 1, value: 12, unit: ' ticks' },
     { key: 'slow', label: 'Slow average', min: 20, max: 120, step: 2, value: 48, unit: ' ticks' },
-    { key: 'edge', label: 'Trigger spread', min: 0.05, max: 0.6, step: 0.05, value: 0.15, unit: '%' },
+    {
+      key: 'edge',
+      label: 'Trigger spread',
+      min: 0.05,
+      max: 0.6,
+      step: 0.05,
+      value: 0.15,
+      unit: '%',
+    },
   ],
   meanrev: [
     { key: 'window', label: 'Mean window', min: 10, max: 90, step: 2, value: 30, unit: ' ticks' },
@@ -114,8 +123,24 @@ export const PARAM_DEFS: Record<StrategyId, ParamDef[]> = {
   ],
   scalp: [
     { key: 'burst', label: 'Burst window', min: 2, max: 8, step: 1, value: 3, unit: ' ticks' },
-    { key: 'punch', label: 'Punch threshold', min: 0.04, max: 0.5, step: 0.01, value: 0.12, unit: '%' },
-    { key: 'fade', label: 'Cut when faded', min: 0.2, max: 1, step: 0.05, value: 0.5, unit: '× punch' },
+    {
+      key: 'punch',
+      label: 'Punch threshold',
+      min: 0.04,
+      max: 0.5,
+      step: 0.01,
+      value: 0.12,
+      unit: '%',
+    },
+    {
+      key: 'fade',
+      label: 'Cut when faded',
+      min: 0.2,
+      max: 1,
+      step: 0.05,
+      value: 0.5,
+      unit: '× punch',
+    },
   ],
   pips: [
     { key: 'window', label: 'Range window', min: 20, max: 160, step: 4, value: 60, unit: ' ticks' },
@@ -124,11 +149,35 @@ export const PARAM_DEFS: Record<StrategyId, ParamDef[]> = {
   ],
   support: [
     { key: 'look', label: 'Pivot lookback', min: 20, max: 160, step: 4, value: 80, unit: ' ticks' },
-    { key: 'tolerance', label: 'Level proximity', min: 0.1, max: 1.5, step: 0.05, value: 0.5, unit: '%' },
+    {
+      key: 'tolerance',
+      label: 'Level proximity',
+      min: 0.1,
+      max: 1.5,
+      step: 0.05,
+      value: 0.5,
+      unit: '%',
+    },
   ],
   ict: [
-    { key: 'look', label: 'Structure lookback', min: 20, max: 160, step: 4, value: 80, unit: ' ticks' },
-    { key: 'pivot', label: 'Pivot confirmation', min: 1, max: 5, step: 1, value: 2, unit: ' ticks' },
+    {
+      key: 'look',
+      label: 'Structure lookback',
+      min: 20,
+      max: 160,
+      step: 4,
+      value: 80,
+      unit: ' ticks',
+    },
+    {
+      key: 'pivot',
+      label: 'Pivot confirmation',
+      min: 1,
+      max: 5,
+      step: 1,
+      value: 2,
+      unit: ' ticks',
+    },
   ],
 }
 
@@ -228,7 +277,7 @@ export const STRATEGIES: { id: StrategyId; name: string; blurb: string }[] = [
     id: 'ict',
     name: 'ICT structure (close proxy)',
     blurb:
-      'Reads breaks of confirmed swing closes and failed-break sweep proxies; wick-based ICT concepts need OHLC candles.',
+      'Reads confirmed swing closes, then uses verified OHLC wicks for sweeps and reclaims when the chart has them.',
   },
 ]
 
@@ -267,12 +316,7 @@ export interface Signal {
   note: string
 }
 
-export type MarketRegime =
-  | 'Uptrend'
-  | 'Downtrend'
-  | 'Ranging'
-  | 'High volatility'
-  | 'Warming up'
+export type MarketRegime = 'Uptrend' | 'Downtrend' | 'Ranging' | 'High volatility' | 'Warming up'
 
 export interface MarketCondition {
   regime: MarketRegime
@@ -332,8 +376,7 @@ function supportResistanceLevels(
   const supports = swings.lows.filter((point) => point.price <= last)
   const resistances = swings.highs.filter((point) => point.price >= last)
   return {
-    support:
-      supports.length > 0 ? Math.max(...supports.map((point) => point.price)) : null,
+    support: supports.length > 0 ? Math.max(...supports.map((point) => point.price)) : null,
     resistance:
       resistances.length > 0 ? Math.min(...resistances.map((point) => point.price)) : null,
   }
@@ -344,6 +387,62 @@ interface IctCloseStructure {
   swingLow: number
   dir: -1 | 0 | 1
   event: string
+}
+
+/** ICT structure from full candles: wick sweeps and reclaims, not just closes. */
+function ictWickStructure(
+  bars: OHLCV[],
+  lookback: number,
+  radius: number,
+): IctCloseStructure | null {
+  if (bars.length < radius * 2 + 5) return null
+  const start = Math.max(radius, bars.length - lookback - radius)
+  const end = bars.length - radius
+  let swingHigh = Number.NEGATIVE_INFINITY
+  let swingLow = Number.POSITIVE_INFINITY
+
+  for (let index = start; index < end; index += 1) {
+    const bar = bars[index]
+    let isHigh = true
+    let isLow = true
+    for (let offset = 1; offset <= radius; offset += 1) {
+      if (bar.high <= bars[index - offset].high || bar.high < bars[index + offset].high) {
+        isHigh = false
+      }
+      if (bar.low >= bars[index - offset].low || bar.low > bars[index + offset].low) {
+        isLow = false
+      }
+    }
+    if (isHigh) swingHigh = Math.max(swingHigh, bar.high)
+    if (isLow) swingLow = Math.min(swingLow, bar.low)
+  }
+
+  if (!Number.isFinite(swingHigh) || !Number.isFinite(swingLow)) return null
+  const last = bars[bars.length - 1]
+  if (!last) return null
+  if (last.low < swingLow && last.close > swingLow) {
+    return {
+      swingHigh,
+      swingLow,
+      dir: 1,
+      event: 'Bullish wick sweep and reclaim',
+    }
+  }
+  if (last.high > swingHigh && last.close < swingHigh) {
+    return {
+      swingHigh,
+      swingLow,
+      dir: -1,
+      event: 'Bearish wick sweep and rejection',
+    }
+  }
+  if (last.close > swingHigh) {
+    return { swingHigh, swingLow, dir: 1, event: 'Bullish structure break' }
+  }
+  if (last.close < swingLow) {
+    return { swingHigh, swingLow, dir: -1, event: 'Bearish structure break' }
+  }
+  return { swingHigh, swingLow, dir: 0, event: 'No new OHLC structure event' }
 }
 
 function ictCloseStructure(
@@ -459,6 +558,8 @@ export function signalFor(
   tuning?: Record<string, number>,
   /** The instrument's pip, so pip-denominated rules read the right unit. */
   pip?: number,
+  /** Verified OHLC bars, when available, so ICT rules can read wicks. */
+  bars?: OHLCV[],
 ): Signal {
   const p = { ...defaultParams(strategy), ...(tuning ?? {}) }
   const last = history[history.length - 1]
@@ -579,7 +680,10 @@ export function signalFor(
     if (faded >= p.fade) {
       return { dir: -1, note: `Faded ${faded.toFixed(1)} pips off the ${look}-tick high` }
     }
-    return { dir: 0, note: `${((last - low) / step).toFixed(1)} pips inside the ${look}-tick range` }
+    return {
+      dir: 0,
+      note: `${((last - low) / step).toFixed(1)} pips inside the ${look}-tick range`,
+    }
   }
 
   if (strategy === 'support') {
@@ -593,7 +697,9 @@ export function signalFor(
     }
     const previous = history[history.length - 2]
     const supportDistance =
-      levels.support === null ? Number.POSITIVE_INFINITY : ((last - levels.support) / levels.support) * 100
+      levels.support === null
+        ? Number.POSITIVE_INFINITY
+        : ((last - levels.support) / levels.support) * 100
     const resistanceDistance =
       levels.resistance === null
         ? Number.POSITIVE_INFINITY
@@ -607,9 +713,16 @@ export function signalFor(
     if (atResistance && last < previous) {
       return { dir: -1, note: `Close turned down near resistance ${levels.resistance?.toFixed(4)}` }
     }
-    if (atSupport) return { dir: 0, note: `Near support ${levels.support?.toFixed(4)}; waiting for a close reversal` }
+    if (atSupport)
+      return {
+        dir: 0,
+        note: `Near support ${levels.support?.toFixed(4)}; waiting for a close reversal`,
+      }
     if (atResistance) {
-      return { dir: 0, note: `Near resistance ${levels.resistance?.toFixed(4)}; waiting for a close reversal` }
+      return {
+        dir: 0,
+        note: `Near resistance ${levels.resistance?.toFixed(4)}; waiting for a close reversal`,
+      }
     }
     return { dir: 0, note: 'Price is between the nearest confirmed levels' }
   }
@@ -617,7 +730,9 @@ export function signalFor(
   if (strategy === 'ict') {
     const look = Math.max(12, Math.round(p.look))
     const radius = Math.max(1, Math.round(p.pivot))
-    const structure = ictCloseStructure(history, look, radius)
+    const structure =
+      (bars ? ictWickStructure(bars, look, radius) : null) ??
+      ictCloseStructure(history, look, radius)
     if (!structure) return { dir: 0, note: 'Warming up: waiting for confirmed swing closes' }
     return { dir: structure.dir, note: structure.event }
   }
@@ -687,7 +802,13 @@ export function matchStrategyToMarket(instrument: Instrument, cfg: BotConfig): S
   for (const strategy of preferred) {
     if (!tradesClass(strategy, instrument.cls)) continue
     const tuning = { ...defaultParams(strategy), ...(cfg.params[strategy] ?? {}) }
-    const signal = signalFor(strategy, instrument.history, tuning, pipSize(instrument.price, instrument.cls))
+    const signal = signalFor(
+      strategy,
+      instrument.history,
+      tuning,
+      pipSize(instrument.price, instrument.cls),
+      instrument.historyBars,
+    )
     const match: StrategyMatch = {
       ...condition,
       strategy,
@@ -764,6 +885,8 @@ export function indicatorReadings(
   tuning?: Record<string, number>,
   /** The instrument's pip, so the chips are quoted the way the market is. */
   pip?: number,
+  /** Verified OHLC bars, when available, so the ICT chips can show wick logic. */
+  bars?: OHLCV[],
 ): IndicatorReading[] {
   const p = { ...defaultParams(strategy), ...(tuning ?? {}) }
   const last = history[history.length - 1]
@@ -831,10 +954,7 @@ export function indicatorReadings(
     const look = Math.max(8, Math.round(p.look))
     if (history.length < look) return []
     const high = Math.max(...history.slice(-look))
-    return [
-      reading(`High(${look})`, high),
-      percentReading('Dip', ((high - last) / high) * 100),
-    ]
+    return [reading(`High(${look})`, high), percentReading('Dip', ((high - last) / high) * 100)]
   }
 
   if (strategy === 'scalp') {
@@ -874,17 +994,19 @@ export function indicatorReadings(
     return [
       { label: 'Level method', value: 'Confirmed close pivots' },
       { label: 'Support', value: levels.support === null ? '—' : levels.support.toFixed(4) },
-      { label: 'Resistance', value: levels.resistance === null ? '—' : levels.resistance.toFixed(4) },
+      {
+        label: 'Resistance',
+        value: levels.resistance === null ? '—' : levels.resistance.toFixed(4),
+      },
       { label: 'Support distance', value: distance(levels.support) },
     ]
   }
 
   if (strategy === 'ict') {
-    const structure = ictCloseStructure(
-      history,
-      Math.max(12, Math.round(p.look)),
-      Math.max(1, Math.round(p.pivot)),
-    )
+    const look = Math.max(12, Math.round(p.look))
+    const radius = Math.max(1, Math.round(p.pivot))
+    const wick = bars ? ictWickStructure(bars, look, radius) : null
+    const structure = wick ?? ictCloseStructure(history, look, radius)
     return [
       { label: 'Structure', value: structure?.event ?? 'Warming up' },
       {
@@ -895,7 +1017,7 @@ export function indicatorReadings(
         label: 'Confirmed swing low',
         value: structure ? structure.swingLow.toFixed(4) : '—',
       },
-      { label: 'Sweep method', value: 'Close-only proxy' },
+      { label: 'Sweep method', value: wick ? 'OHLC wicks' : 'Close-only proxy' },
     ]
   }
 
@@ -921,6 +1043,9 @@ export interface BotIntent {
   /** Strategy and indicator snapshot that produced the signal. */
   strategy?: StrategyId
   indicators?: IndicatorReading[]
+  /** Agent-proposed exits attached before execution. */
+  stopLoss?: number
+  takeProfit?: number
 }
 
 export interface BotStepResult {
@@ -977,7 +1102,7 @@ export function runBotStep(
         : tunedParams(cfg)
     const risk = riskFor(cfg, strategy)
     const pip = pipSize(ins.price, ins.cls)
-    const signal = signalFor(strategy, ins.history, tuning, pip)
+    const signal = signalFor(strategy, ins.history, tuning, pip, ins.historyBars)
     const held = portfolio.holdings[ins.symbol]
     let side: 'buy' | 'sell' | null = null
     let qty = 0
@@ -1031,7 +1156,7 @@ export function runBotStep(
     cooldowns[ins.symbol] = tick
 
     const readings = [
-      ...indicatorReadings(strategy, ins.history, tuning, pip),
+      ...indicatorReadings(strategy, ins.history, tuning, pip, ins.historyBars),
       ...(cfg.strategyMode === 'market-fit' && match
         ? [
             { label: 'Market regime', value: match.regime },

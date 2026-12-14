@@ -56,9 +56,11 @@ interface WakeSentinel {
  * the catch-up path.
  */
 export async function requestWakeLock(): Promise<{ release: () => Promise<void> } | null> {
-  const api = (navigator as Navigator & {
-    wakeLock?: { request: (type: 'screen') => Promise<WakeSentinel> }
-  }).wakeLock
+  const api = (
+    navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<WakeSentinel> }
+    }
+  ).wakeLock
   if (!api || typeof api.request !== 'function') return null
   try {
     const sentinel = await api.request('screen')

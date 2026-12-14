@@ -23,10 +23,7 @@ export function zoomWindow(
   factor: number,
 ): ChartWindow | null {
   const currentSpan = Math.max(1, window.end - window.start + 1)
-  const nextSpan = Math.max(
-    MIN_VISIBLE_POINTS,
-    Math.min(total, Math.round(currentSpan * factor)),
-  )
+  const nextSpan = Math.max(MIN_VISIBLE_POINTS, Math.min(total, Math.round(currentSpan * factor)))
   if (nextSpan >= total) return null
 
   const anchor = Math.min(1, Math.max(0, anchorRatio))

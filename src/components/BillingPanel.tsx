@@ -20,8 +20,8 @@ interface Props {
   onCancel: () => void
 }
 
-const PAID_PLANS = PLANS.filter((plan): plan is typeof PLANS[number] & { id: PaidPlanId } =>
-  plan.monthly > 0,
+const PAID_PLANS = PLANS.filter(
+  (plan): plan is (typeof PLANS)[number] & { id: PaidPlanId } => plan.monthly > 0,
 )
 
 export default function BillingPanel({
@@ -84,7 +84,9 @@ export default function BillingPanel({
         </div>
         <div>
           <span>{renews ? 'Renews' : 'Price'}</span>
-          <strong>{renews ?? (current.monthly === 0 ? 'Free' : `${money(current.monthly, 0)}/mo`)}</strong>
+          <strong>
+            {renews ?? (current.monthly === 0 ? 'Free' : `${money(current.monthly, 0)}/mo`)}
+          </strong>
         </div>
       </div>
 
@@ -96,8 +98,8 @@ export default function BillingPanel({
 
       {!ready && (
         <p className="billing__problem">
-          Add the {billingProviderLabel(billing.provider)} keys from <code>.env.example</code> before
-          testing a real checkout.
+          Add the {billingProviderLabel(billing.provider)} keys from <code>.env.example</code>{' '}
+          before testing a real checkout.
         </p>
       )}
 
@@ -188,7 +190,11 @@ export default function BillingPanel({
             >
               Pay test
             </button>
-            <button type="button" className="mini-btn mini-btn--quiet" onClick={() => setPending(null)}>
+            <button
+              type="button"
+              className="mini-btn mini-btn--quiet"
+              onClick={() => setPending(null)}
+            >
               Cancel
             </button>
           </div>
