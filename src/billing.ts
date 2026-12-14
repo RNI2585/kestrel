@@ -80,7 +80,7 @@ export function loadSubscription(): BillingState {
 export function saveSubscription(state: BillingState): void {
   try {
     // Only plan and status labels are stored; no card, token or provider secret
-    // ever reaches the browser. The paid gate is still server-verified.
+    // ever reaches the browser. This snapshot only drives the UI.
     localStorage.setItem(SUBSCRIPTION_KEY, JSON.stringify(state))
   } catch {
     // billing state remains in memory if storage is unavailable
