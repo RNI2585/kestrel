@@ -2,8 +2,9 @@
 
 A browser-based terminal for paper trading stocks, metals, FX, energy and crypto. The account is
 a simulated ledger stored locally; crypto, metals and FX can use public quote feeds, and optional
-broker or quote bridges receive requests only when you configure them. Kestrel has no account
-backend. It also installs as an app on a phone or desktop and works offline.
+broker or quote bridges receive requests only when you configure them. The paper account has no
+server backend; an optional Supabase billing stack handles paid subscriptions. It also installs as
+an app on a phone or desktop and works offline.
 
 ## Run it locally
 
@@ -14,7 +15,9 @@ npm run dev
 
 Vite prints a local address (usually `http://localhost:5173`). `npm run build` type-checks and
 writes a static `dist/` folder you can serve from any static host; `npm run preview` serves that
-build. There is no backend, no database and no build-time secret.
+build. The terminal itself needs no backend or database. Paid plans optionally use the Supabase
+billing functions in `supabase/`; build-time `VITE_*` values are public and never contain provider
+secrets.
 
 Useful checks:
 
@@ -205,8 +208,9 @@ verified OHLC bars are available, the ICT rule uses wick sweeps and reclaims; wi
 falls back to a close-only proxy. Fair value gaps and order blocks are still not modelled, which
 remains a strategy-depth gap rather than a market-data gap.
 
-The Cloudflare Worker adds baseline content-security and browser security headers. If you deploy
-the `dist/` folder on another static host, configure equivalent response headers there.
+The Cloudflare Worker adds baseline content-security and browser security headers, and exposes
+`/api/health` for uptime checks. If you deploy the `dist/` folder on another static host, configure
+equivalent response headers there.
 
 ## Layout
 
@@ -220,6 +224,25 @@ the `dist/` folder on another static host, configure equivalent response headers
 | Agent desk         | Five independent mandates (research, design, risk, sentiment, execution) review every bot proposal and manual entry; a reject blocks approval. The desk also proposes the stop and target for every trade, and those levels are locked onto the position when it opens. Auto desk launch scores every strategy for a chosen market, picks the highest-ranked long setup, runs the five-agent review and can execute it on the paper ledger or queue it for approval. Auto execution only fires when all five agents approve; a split desk queues instead. Click any agent or ask the whole desk a market question and get a live read from price, model risk and quote context |
 | Broker connections | Local venue list, keys, connection test, routing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Scripts            | Chart-derived plans, plain-English instructions and the optional PyneCore strategy lab                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+
+## Billing backend and launch
+
+Billing starts in `mock` mode and never charges a card. To take live payments, set
+`VITE_BILLING_PROVIDER` and the matching Paddle or Paystack public IDs, then deploy the Supabase
+functions:
+
+```bash
+supabase link --project-ref <project-ref>
+supabase db push --remote
+supabase functions deploy billing-webhook --no-verify-jwt
+supabase functions deploy billing-claim --no-verify-jwt
+```
+
+The signed webhook is the durable entitlement source. The claim endpoint verifies a completed
+transaction directly with the provider so a paying customer does not wait for webhook delivery.
+Both functions use the service role; the billing tables have RLS enabled and no anonymous read
+policy. See [docs/launch.md](docs/launch.md) for the full env list, provider webhook URLs, smoke
+tests, and rollback steps.
 
 ## Notes
 

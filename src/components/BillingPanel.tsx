@@ -93,7 +93,7 @@ export default function BillingPanel({
       <p className="hint">
         {billing.provider === 'mock'
           ? 'Test mode: checkout is simulated locally. No card is charged, and the plan changes only in this browser.'
-          : `Live checkout uses ${billingProviderLabel(billing.provider)}. The plan activates after the provider webhook confirms payment.`}
+          : `Live checkout uses ${billingProviderLabel(billing.provider)}. The plan activates after the provider confirms payment; the signed webhook is the durable source of truth.`}
       </p>
 
       {!ready && (

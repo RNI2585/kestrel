@@ -81,8 +81,10 @@ import {
   saveSubscription,
   type BillingCycle,
   type BillingState,
+  type CheckoutCompletion,
   type PaidPlanId,
 } from './billing'
+import { claimBilling } from './billingClaim'
 import { PLANS } from './plans'
 import { matchFill, strategyRecords } from './match'
 import {
@@ -2844,34 +2846,60 @@ export default function App() {
     setBillingNotice('Plan canceled. The desk is back on Scout.')
   }
 
+  const settleCheckout = async (
+    plan: PaidPlanId,
+    cycle: BillingCycle,
+    completion: CheckoutCompletion,
+  ) => {
+    let claimError = ''
+    if (completion.reference) {
+      setBillingNotice('Confirming payment with the billing backend...')
+      try {
+        const claimed = await claimBilling(
+          subscription.provider,
+          completion.reference,
+          profile?.email ?? '',
+        )
+        if (claimed) {
+          commitSubscription(claimed)
+          const name = PLANS.find((entry) => entry.id === claimed.plan)?.name ?? claimed.plan
+          setBillingNotice(`${name} plan active. Payment verified.`)
+          return
+        }
+      } catch (error) {
+        claimError = error instanceof Error ? error.message : 'Payment verification failed.'
+      }
+    }
+    if (completion.sandbox) {
+      activateMockBilling(plan, cycle)
+      setBillingNotice('Test payment completed. The test plan is now active.')
+      return
+    }
+    if (claimError) {
+      setBillingNotice(`${claimError} If payment succeeded, contact support with your receipt.`)
+      return
+    }
+    setBillingNotice(
+      'Payment received. Access will activate after the provider webhook confirms it.',
+    )
+  }
+
   const startCheckout = async (plan: PaidPlanId, cycle: BillingCycle) => {
     if (!profile) throw new Error('Sign in before starting checkout.')
     setBillingNotice('')
     if (subscription.provider === 'paddle') {
-      await openPaddleCheckout(plan, cycle, profile.email, () => {
-        activateMockBilling(plan, cycle)
-        setBillingNotice('Paddle sandbox payment completed. The test plan is now active.')
+      await openPaddleCheckout(plan, cycle, profile.email, (completion) => {
+        void settleCheckout(plan, cycle, completion)
       })
-      const message = 'Paddle checkout opened. Complete the sandbox payment in the overlay.'
+      const message = 'Paddle checkout opened. Complete the payment in the overlay.'
       setBillingNotice(message)
       return message
     }
     if (subscription.provider === 'paystack') {
-      await openPaystackCheckout(
-        plan,
-        cycle,
-        profile.email,
-        (reference) => {
-          setBillingNotice(
-            `Paystack reference ${reference} received. Waiting for webhook verification.`,
-          )
-        },
-        () => {
-          activateMockBilling(plan, cycle)
-          setBillingNotice('Paystack test payment completed. The test plan is now active.')
-        },
-      )
-      const message = 'Paystack checkout opened. Complete the test payment in the Paystack window.'
+      await openPaystackCheckout(plan, cycle, profile.email, (completion) => {
+        void settleCheckout(plan, cycle, completion)
+      })
+      const message = 'Paystack checkout opened. Complete the payment in the Paystack window.'
       setBillingNotice(message)
       return message
     }

@@ -247,12 +247,17 @@ function loadScript(src: string, id: string): Promise<void> {
   return promise
 }
 
+export interface CheckoutCompletion {
+  reference?: string
+  sandbox: boolean
+}
+
 interface PaddleCheckoutOptions {
   items: { priceId: string; quantity: number }[]
   customer?: { email?: string }
   customData?: Record<string, string>
   settings?: { displayMode?: 'overlay' | 'inline'; successUrl?: string }
-  eventCallback?: (event: { name?: string }) => void
+  eventCallback?: (event: { name?: string; data?: Record<string, unknown> }) => void
 }
 
 interface PaddleGlobal {
@@ -280,7 +285,7 @@ export async function openPaddleCheckout(
   plan: PaidPlanId,
   cycle: BillingCycle,
   email: string,
-  onSandboxCompleted?: () => void,
+  onCompleted?: (completion: CheckoutCompletion) => void,
 ): Promise<void> {
   const config = paddleConfig()
   if (!config) throw new Error('Paddle is not configured. Add VITE_PADDLE_CLIENT_TOKEN.')
@@ -299,13 +304,15 @@ export async function openPaddleCheckout(
       displayMode: 'overlay',
       successUrl: `${window.location.origin}/?billing=success`,
     },
-    // Sandbox-only convenience: live entitlements must come from the webhook.
-    eventCallback:
-      config.environment === 'sandbox'
-        ? (event) => {
-            if (event.name === 'checkout.completed') onSandboxCompleted?.()
-          }
-        : undefined,
+    eventCallback: (event) => {
+      if (event.name !== 'checkout.completed') return
+      const data = event.data ?? {}
+      const reference = data.transaction_id ?? data.id
+      onCompleted?.({
+        reference: typeof reference === 'string' ? reference : undefined,
+        sandbox: config.environment === 'sandbox',
+      })
+    },
   })
 }
 
@@ -313,8 +320,7 @@ export async function openPaystackCheckout(
   plan: PaidPlanId,
   cycle: BillingCycle,
   email: string,
-  onReference?: (reference: string) => void,
-  onSandboxCompleted?: () => void,
+  onCompleted?: (completion: CheckoutCompletion) => void,
 ): Promise<void> {
   const config = paystackConfig()
   if (!config) throw new Error('Paystack is not configured. Add VITE_PAYSTACK_PUBLIC_KEY.')
@@ -330,9 +336,10 @@ export async function openPaystackCheckout(
     plan: planCode,
     metadata: { plan, cycle },
     callback: (response: { reference?: string }) => {
-      if (response.reference) onReference?.(response.reference)
-      // Test keys are for sandbox verification only; live plans wait for the webhook.
-      if (config.publicKey.startsWith('pk_test_')) onSandboxCompleted?.()
+      onCompleted?.({
+        reference: response.reference,
+        sandbox: config.publicKey.startsWith('pk_test_'),
+      })
     },
     onClose: () => undefined,
   })

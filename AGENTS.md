@@ -82,24 +82,30 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/session.ts` — DST-aware US market sessions evaluated in America/New_York, with NYSE holidays and 13:00 ET half-days; unscheduled closures still need a provider notice.
 - `src/watchlistStore.ts` + `MarketEngine.addStock` — user-added US tickers and pinned favourites persist locally; added stocks register with the NYSE quote/history path. The watchlist lives in the Markets view, not the trading sidebar.
 - `src/plans.ts` — public paid tiers; every tier is free during the beta.
-- `src/billing.ts` — provider-agnostic test checkout state, Paddle/Paystack adapters and env guards.
+- `src/billing.ts` — provider-agnostic checkout state, Paddle/Paystack adapters and env guards.
+- `src/billingClaim.ts` — optional Supabase claim call that verifies a completed checkout immediately.
 - `src/components/BillingPanel.tsx` — local test checkout, plan status and upgrade/cancel controls.
-- `supabase/migrations/` — billing tables; `supabase/functions/billing-webhook/` — signed Paddle/Paystack webhook.
+- `supabase/migrations/` — billing tables; `supabase/functions/billing-webhook/` — signed Paddle/Paystack webhook; `supabase/functions/billing-claim/` — provider-verified immediate entitlement; `supabase/functions/_shared/billing.ts` — pure payload parsers.
 - `src/components/CommandPalette.tsx` — Cmd/Ctrl+K navigation and actions.
 - `src/components/InstrumentPicker.tsx` — searchable chart/alert/script market picker; renders at most 60 rows so the full catalog never becomes thousands of native options. `MarketEngine` replaces its `instruments` array after catalog additions so React sees the change.
 - `src/components/ScanPanel.tsx` — ranks the full catalog, supports symbol/name search, and renders the top 250 rows; the expensive full scan refreshes on a five-second clock rather than on every quote tick. `scanMarkets` reuses its strategy signals for the vote column and the recommendation.
-- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host and `/api/history` proxy.
+- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host, `/api/history`, `/api/nyse`, `/api/feed`, `/api/health` and security headers.
 - `public/landing/` — static marketing, pricing and legal pages served at `/landing/` for Paddle review.
 
-## Billing test mode
+## Billing backend
 
 - Default provider is `mock`: the Billing panel simulates checkout locally, changes
   `kestrel.billing.v1`, and never charges a card.
-- Real sandbox checkout: copy `.env.example` to `.env`, set
-  `VITE_BILLING_PROVIDER=paddle` or `paystack`, then fill the matching IDs.
-- Paddle sandbox completion and Paystack `pk_test_` completion activate the local
-  test plan so the flow can be exercised. Live plans must be activated by the
-  signed webhook, never by the browser.
-- Deploy `supabase/functions/billing-webhook` with `--no-verify-jwt` and set its
-  secrets from `supabase/.env.example`. The webhook verifies Paddle and Paystack
-  signatures and is idempotent through `billing_events`.
+- Real checkout: copy `.env.example` to `.env`, set
+  `VITE_BILLING_PROVIDER=paddle` or `paystack`, fill the matching public IDs, and
+  set `VITE_SUPABASE_URL` or `VITE_BILLING_CLAIM_URL` to enable immediate claim.
+- Deploy both functions with `--no-verify-jwt` and set secrets from
+  `supabase/.env.example`. The webhook verifies Paddle and Paystack signatures
+  (Paddle replay window: five minutes), applies only subscription events, and
+  records each event once through `billing_events`. The claim function verifies a
+  completed transaction directly with the provider and writes the same record;
+  the signed webhook remains the durable source of truth.
+- Never put provider secrets or the Supabase service-role key in `VITE_*` env.
+  The billing tables have RLS enabled with no anonymous policies.
+- See `docs/launch.md` for the full deploy, webhook URL, smoke-test and rollback
+  runbook.

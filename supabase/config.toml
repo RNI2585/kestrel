@@ -1,0 +1,7 @@
+project_id = "kestrel"
+
+[functions.billing-webhook]
+verify_jwt = false
+
+[functions.billing-claim]
+verify_jwt = false

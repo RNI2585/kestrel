@@ -9,6 +9,10 @@ artifacts/
 .env.local
 .env.*.local
 
+# Supabase CLI local state
+supabase/.temp/
+supabase/.branches/
+
 # Android build output and signing material
 android/local.properties
 android/.gradle/

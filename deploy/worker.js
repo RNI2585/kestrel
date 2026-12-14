@@ -1,6 +1,8 @@
+// Checkout iframes can navigate to issuer/3-D Secure pages after they load, so
+// frame-src permits HTTPS while scripts stay allowlisted to the two providers.
 const SECURITY_HEADERS = {
   'content-security-policy':
-    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* http://[::1]:*; manifest-src 'self'",
+    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://*.paddle.com https://*.paystack.co; script-src 'self' https://cdn.paddle.com https://*.paddle.com https://js.paystack.co https://*.paystack.co; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* http://[::1]:*; frame-src 'self' https:; worker-src 'self' blob:; manifest-src 'self'",
   'referrer-policy': 'strict-origin-when-cross-origin',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
@@ -141,6 +143,16 @@ export default {
     }
     if (url.pathname === '/api/nyse') {
       return nyseProxy(request)
+    }
+    if (url.pathname === '/api/health') {
+      return new Response(JSON.stringify({ status: 'ok', service: 'kestrel' }), {
+        status: 200,
+        headers: {
+          ...SECURITY_HEADERS,
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        },
+      })
     }
     const response = await env.ASSETS.fetch(request)
     const secured = new Response(response.body, response)
