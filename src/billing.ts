@@ -81,8 +81,7 @@ export function saveBilling(billing: BillingState): void {
   try {
     // Only plan and status labels are stored; no card, token or provider secret
     // ever reaches the browser. The paid gate is still server-verified.
-    // codeql[js/clear-text-storage-of-sensitive-information]
-    localStorage.setItem(BILLING_KEY, JSON.stringify(billing))
+    localStorage.setItem(BILLING_KEY, JSON.stringify(billing)) // codeql[js/clear-text-storage-of-sensitive-information]
   } catch {
     // billing state remains in memory if storage is unavailable
   }
