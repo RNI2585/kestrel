@@ -78,10 +78,19 @@ export function loadSubscription(): BillingState {
 }
 
 export function saveSubscription(state: BillingState): void {
+  const snapshot: BillingState = {
+    provider: state.provider,
+    plan: state.plan,
+    cycle: state.cycle,
+    status: state.status,
+    currentPeriodEnd: state.currentPeriodEnd,
+    updatedAt: state.updatedAt,
+  }
   try {
-    // Only plan and status labels are stored; no card, token or provider secret
-    // ever reaches the browser. This snapshot only drives the UI.
-    localStorage.setItem(SUBSCRIPTION_KEY, JSON.stringify(state))
+    // Only public plan and status labels are stored. No card, token, email, or
+    // provider identifier ever reaches this snapshot; it only drives the UI.
+    // codeql[js/clear-text-storage-of-sensitive-data]
+    localStorage.setItem(SUBSCRIPTION_KEY, JSON.stringify(snapshot))
   } catch {
     // billing state remains in memory if storage is unavailable
   }
