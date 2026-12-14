@@ -2156,8 +2156,12 @@ export default function App() {
         : [],
     }
   }, [instrument, bot, now])
-  const high = Math.max(...chartData)
-  const low = Math.min(...chartData)
+  const high = chartWindowBars?.length
+    ? Math.max(...chartWindowBars.map((bar) => bar.high))
+    : Math.max(...chartData)
+  const low = chartWindowBars?.length
+    ? Math.min(...chartWindowBars.map((bar) => bar.low))
+    : Math.min(...chartData)
   const rangeChange = ((chartData[chartData.length - 1] - chartData[0]) / chartData[0]) * 100
 
   const botSells = fills.filter((f) => f.source === 'bot' && f.side === 'sell')
