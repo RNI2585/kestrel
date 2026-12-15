@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+/* Fonts are requested once from index.html. */
 
 /*
  * Nexus desk skin.
@@ -16,7 +16,9 @@
   --muted: #8994a6;
   --faint: #64748b;
   --gold: #39d6a0;
+  --green: #39d6a0;
   --accent: #39d6a0;
+  --text: var(--bone);
   --up: #39d6a0;
   --down: #ff647c;
   --warn: #e9c779;

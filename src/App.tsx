@@ -339,6 +339,7 @@ export default function App() {
   const [storageWarning, setStorageWarning] = useState(false)
   const [portfolio, setPortfolio] = useState<Portfolio>(initial.portfolio)
   const portfolioRef = useRef(portfolio)
+  const heldSymbolsKey = Object.keys(portfolio.holdings).sort().join(',')
   const [flows, setFlows] = useState<CashFlow[]>(initial.flows)
   const [fills, setFills] = useState<Fill[]>(initial.fills)
   const [tradeHistory, setTradeHistory] = useState<Fill[]>(initial.history)
@@ -777,8 +778,10 @@ export default function App() {
             .map((instrument) => instrument.providerSymbol ?? providerSymbol(instrument.symbol)),
     )
     // Keep the selected market and open positions in the stream even when they
-    // fall outside the first page of the catalog.
-    const preferred = [selected, ...Object.keys(portfolio.holdings)]
+    // fall outside the first page of the catalog. The sorted key keeps the
+    // effect from reconnecting when only quantities change.
+    const heldSymbols = heldSymbolsKey ? heldSymbolsKey.split(',') : []
+    const preferred = [selected, ...heldSymbols]
       .map((symbol) => providerSymbol(symbol))
       .filter((symbol) => available.has(symbol))
     const streamSymbols = [...new Set([...preferred, ...available])].slice(0, 80)
@@ -797,7 +800,7 @@ export default function App() {
       stopSocket()
       stopBridge()
     }
-  }, [settings.streamUrl, feedNonce, engine.instruments, selected, portfolio.holdings])
+  }, [settings.streamUrl, feedNonce, engine.instruments, selected, heldSymbolsKey])
 
   // Applied on a short clock rather than per frame, so a busy tape cannot
   // cause a render per trade.
