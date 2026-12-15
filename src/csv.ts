@@ -2,7 +2,10 @@ export type CsvValue = string | number | boolean | null | undefined
 
 function cell(value: CsvValue): string {
   if (value === null || value === undefined) return ''
-  const text = String(value)
+  const raw = String(value)
+  // Spreadsheet apps treat these leading characters as formulas. Prefix an
+  // apostrophe only for strings so negative numbers keep their numeric form.
+  const text = typeof value === 'string' && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 

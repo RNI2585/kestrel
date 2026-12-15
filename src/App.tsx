@@ -769,17 +769,19 @@ export default function App() {
       Object.assign(pendingQuotesRef.current, quotes)
     }
     const listed = coinbaseSymbols()
-    const streamSymbols = [
-      ...new Set(
-        listed.length > 0
-          ? listed
-          : engine.instruments
-              .filter(
-                (instrument) => instrument.cls === 'Crypto' && instrument.source === 'Coinbase',
-              )
-              .map((instrument) => instrument.providerSymbol ?? providerSymbol(instrument.symbol)),
-      ),
-    ].slice(0, 80)
+    const available = new Set(
+      listed.length > 0
+        ? listed
+        : engine.instruments
+            .filter((instrument) => instrument.cls === 'Crypto' && instrument.source === 'Coinbase')
+            .map((instrument) => instrument.providerSymbol ?? providerSymbol(instrument.symbol)),
+    )
+    // Keep the selected market and open positions in the stream even when they
+    // fall outside the first page of the catalog.
+    const preferred = [selected, ...Object.keys(portfolio.holdings)]
+      .map((symbol) => providerSymbol(symbol))
+      .filter((symbol) => available.has(symbol))
+    const streamSymbols = [...new Set([...preferred, ...available])].slice(0, 80)
     const stopSocket = startCoinbaseStream(streamSymbols, {
       onQuotes: push,
       onStatus: setStreamStatus,
@@ -795,7 +797,7 @@ export default function App() {
       stopSocket()
       stopBridge()
     }
-  }, [settings.streamUrl, feedNonce, engine.instruments])
+  }, [settings.streamUrl, feedNonce, engine.instruments, selected, portfolio.holdings])
 
   // Applied on a short clock rather than per frame, so a busy tape cannot
   // cause a render per trade.
@@ -1726,24 +1728,28 @@ export default function App() {
     // bot.
     const onVisibility = () => {
       if (document.hidden) {
-        logEvent({
-          kind: 'halt',
-          detail: 'Desk went to the background — scans pause here and catch up on return',
-        })
+        if (botRef.current.running) {
+          logEvent({
+            kind: 'halt',
+            detail: 'Desk went to the background — scans pause here and catch up on return',
+          })
+        }
         return
       }
       const plan = catchUp(lastScanRef.current, Date.now())
       for (let i = 0; i < plan.scans; i += 1) step()
       lastScanRef.current = Date.now()
-      logEvent({
-        kind: 'resume',
-        detail:
-          plan.scans > 0
-            ? `Caught up ${plan.scans} scan${plan.scans === 1 ? '' : 's'} after ${humanSpan(
-                plan.stalledMs,
-              )} in the background`
-            : `Back in the foreground after ${humanSpan(plan.stalledMs)}`,
-      })
+      if (botRef.current.running) {
+        logEvent({
+          kind: 'resume',
+          detail:
+            plan.scans > 0
+              ? `Caught up ${plan.scans} scan${plan.scans === 1 ? '' : 's'} after ${humanSpan(
+                  plan.stalledMs,
+                )} in the background`
+              : `Back in the foreground after ${humanSpan(plan.stalledMs)}`,
+        })
+      }
     }
 
     document.addEventListener('visibilitychange', onVisibility)
@@ -3316,6 +3322,7 @@ export default function App() {
                   flows={flows}
                   now={now}
                   onNavigate={setView}
+                  onSelectSymbol={setSelected}
                 />
               )}
 

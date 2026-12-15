@@ -133,7 +133,7 @@ The account is long-only by design: sells reduce or close an existing position.
 
 ## Chart data
 
-The visual language follows the Nexus desk: navy canvas, cyan accent, Space Grotesk display type and IBM Plex Mono numerals. The desk chart is powered by [Vela](https://velacharts.dev/). It supports line and candle views,
+The visual language follows the Nexus desk: near-black canvas, green accent, Inter display type and IBM Plex Mono numerals, with a centered workspace and horizontal section tabs. The desk chart is powered by [Vela](https://velacharts.dev/). It supports line and candle views,
 5m / 15m / 1H / 4H / 1D / 1W / 1M ranges, zoom, a full-screen view, PNG export, a price table,
 click-to-price limit orders, alerts at the clicked level, an OHLC strip, and a drawing rail with
 line, shape, text, Fibonacci, smart-money and pattern groups. Chart preferences (symbol, range, style, studies

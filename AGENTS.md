@@ -60,7 +60,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/chartPrefs.ts` — persisted chart symbol/range/style/study preferences; symbols are normalized to upper case on load and save.
 - `src/historicalBars.ts` — OHLC history: Coinbase then Kraken for crypto, NYSE daily for stock 1W/1M, Yahoo via `/api/history` for intraday stocks and other markets, with query2 fallback, one retry after a rate limit, short cache, stale-cache fallback and 4H aggregation.
 - `src/nyse.ts` — NYSE quote/history parser, daily fetch and stock snapshot poller; the bulk screener keeps a fifteen-minute last-good cache and backs off after failures.
-- `src/components` — grouped Nexus rail is rendered in `App.tsx`; the dock is the phone-only shortcut.
+- `src/components` — Nexus-style horizontal tabs are rendered in `App.tsx`; the dock is the phone-only shortcut. `src/nexus-theme.css` is the current skin and loads after `src/styles.css`; `OverviewPanel.tsx` is the default dashboard.
 - `src/verifiedHistory.ts` — validates provider bars, copies the close series onto an instrument, and keeps the OHLCV bars for OHLC-aware tools; this is what sets `historyVerified`.
 - `src/verifiedHistoryStore.ts` — bounded 12-hour local-storage persistence for verified daily series, keeping the newest 80 series and restoring them on reload.
 - `src/chartDrawings.ts` — per-symbol drawing documents in local storage.

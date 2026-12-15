@@ -32,6 +32,7 @@ const fills: Fill[] = [
 describe('Nexus overview', () => {
   it('summarises recorded trades and links to the desk', () => {
     const onNavigate = vi.fn()
+    const onSelectSymbol = vi.fn()
     render(
       <OverviewPanel
         equity={100_008}
@@ -44,6 +45,7 @@ describe('Nexus overview', () => {
         flows={[]}
         now={Date.now()}
         onNavigate={onNavigate}
+        onSelectSymbol={onSelectSymbol}
       />,
     )
 
@@ -55,5 +57,9 @@ describe('Nexus overview', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Desk chart/ }))
     expect(onNavigate).toHaveBeenCalledWith('trade')
+
+    fireEvent.click(screen.getByRole('button', { name: /JPM/ }))
+    expect(onSelectSymbol).toHaveBeenCalledWith('JPM')
+    expect(onNavigate).toHaveBeenLastCalledWith('trade')
   })
 })

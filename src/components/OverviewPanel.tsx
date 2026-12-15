@@ -14,6 +14,7 @@ interface Props {
   flows: CashFlow[]
   now: number
   onNavigate: (view: 'trade' | 'markets' | 'trades' | 'agents') => void
+  onSelectSymbol: (symbol: string) => void
 }
 
 export default function OverviewPanel({
@@ -27,6 +28,7 @@ export default function OverviewPanel({
   flows,
   now,
   onNavigate,
+  onSelectSymbol,
 }: Props) {
   const closed = fills.filter((fill) => typeof fill.pnl === 'number')
   const netPnl = closed.reduce((sum, fill) => sum + (fill.pnl ?? 0), 0)
@@ -111,7 +113,12 @@ export default function OverviewPanel({
             <ul className="nexus-recent">
               {recent.map((fill) => (
                 <li key={fill.id}>
-                  <button onClick={() => onNavigate('trade')}>
+                  <button
+                    onClick={() => {
+                      onSelectSymbol(fill.symbol)
+                      onNavigate('trade')
+                    }}
+                  >
                     <span className="nexus-recent__time">{clockTime(fill.ts)}</span>
                     <span className={`tag tag--${fill.side}`}>{fill.side}</span>
                     <strong>{fill.symbol}</strong>

@@ -18,4 +18,10 @@ describe('CSV export', () => {
   it('turns nullish values into empty cells', () => {
     expect(toCsv([[null, undefined, 0, false]])).toBe(',,0,false')
   })
+
+  it('neutralises spreadsheet formulas without touching numbers', () => {
+    expect(toCsv([['=HYPERLINK("https://evil.test")', -5, '+cmd', '@SUM(A1)']])).toBe(
+      `"'=HYPERLINK(""https://evil.test"")",-5,'+cmd,'@SUM(A1)`,
+    )
+  })
 })

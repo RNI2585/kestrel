@@ -5,13 +5,16 @@ model, while keeping Kestrel's paper ledger, market feeds and broker bridge.
 
 ## Visual merge
 
-- Navy canvas, cyan accent, rounded panels and the grouped left rail follow Nexus;
-  phones keep a compact bottom dock.
-- Space Grotesk is the display face; IBM Plex Mono carries prices and audit text.
+- Near-black canvas, green accent, rounded panels and horizontal section tabs
+  follow Nexus; phones keep a compact bottom dock.
+- Inter is the display face; IBM Plex Mono carries prices and audit text.
+- The Overview view mirrors the Nexus dashboard: net P&L, win rate, total
+  trades, average P&L, an equity curve and recent fills.
 - The Vela chart opens in candle mode with the drawing rail visible, a compact
-  OHLC strip, and the same navy/cyan grid treatment as the rest of the desk.
+  OHLC strip, and the same near-black/green grid treatment as the rest of the desk.
 - The watchlist, chart, ticket, proposals and new Agent desk share the same card
   and border tokens instead of layering a second unrelated theme.
+- `src/nexus-theme.css` is the current skin and loads after `src/styles.css`.
 
 ## Five mandates
 
