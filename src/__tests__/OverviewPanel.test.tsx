@@ -1,10 +1,20 @@
 /** @vitest-environment jsdom */
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import OverviewPanel from '../components/OverviewPanel'
 import type { Fill } from '../trade'
 
 const fills: Fill[] = [
+  {
+    id: '3',
+    ts: Date.now(),
+    symbol: 'JPM',
+    side: 'buy',
+    qty: 1,
+    price: 100,
+    source: 'manual',
+    reason: 'Entry',
+  },
   {
     id: '1',
     ts: Date.now() - 60_000,
@@ -54,11 +64,14 @@ describe('Nexus overview', () => {
     expect(screen.getByText('50.0%')).toBeTruthy()
     expect(screen.getByText('1 wins · 1 losses')).toBeTruthy()
     expect(screen.getByText('$4.00')).toBeTruthy()
+    const totalTrades = screen.getByText('Total trades').closest('article')
+    expect(totalTrades).not.toBeNull()
+    expect(within(totalTrades!).getByText('2')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /Desk chart/ }))
     expect(onNavigate).toHaveBeenCalledWith('trade')
 
-    fireEvent.click(screen.getByRole('button', { name: /JPM/ }))
+    fireEvent.click(screen.getAllByRole('button', { name: /JPM/ })[0])
     expect(onSelectSymbol).toHaveBeenCalledWith('JPM')
     expect(onNavigate).toHaveBeenLastCalledWith('trade')
   })

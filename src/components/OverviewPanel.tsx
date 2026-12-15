@@ -35,6 +35,7 @@ export default function OverviewPanel({
   const wins = closed.filter((fill) => (fill.pnl ?? 0) > 0).length
   const winRate = closed.length > 0 ? (wins / closed.length) * 100 : 0
   const average = closed.length > 0 ? netPnl / closed.length : 0
+  const totalTrades = closed.length
   const recent = fills.slice(0, 4)
   const date = new Date(now).toLocaleDateString('en-GB', {
     weekday: 'short',
@@ -75,8 +76,8 @@ export default function OverviewPanel({
           <div className="nexus-metric__label">
             Total trades <span>▤</span>
           </div>
-          <strong>{fills.length}</strong>
-          <small>Journal entries</small>
+          <strong>{totalTrades}</strong>
+          <small>Closed round trips</small>
         </article>
         <article className="nexus-metric">
           <div className="nexus-metric__label">
