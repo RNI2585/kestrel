@@ -79,6 +79,7 @@ try {
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
   const guest = page.getByRole('button', { name: 'Continue as guest' })
   if (await guest.isVisible().catch(() => false)) await guest.click()
+  await page.getByRole('button', { name: 'Desk', exact: true }).click()
   await page.locator('.market__price').waitFor({ timeout: 15_000 })
   await page.locator('.chart__vela canvas').first().waitFor({ timeout: 15_000 })
   console.log('2/11 chart rendered')
@@ -150,6 +151,7 @@ try {
   console.log('7/11 viewport persisted')
 
   await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: 'Desk', exact: true }).click()
   await page.locator('.chart__vela canvas').first().waitFor({ timeout: 15_000 })
   const alertsAfter = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('kestrel.alerts.v1') ?? '[]'),

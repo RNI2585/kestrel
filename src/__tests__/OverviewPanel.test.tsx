@@ -1,0 +1,59 @@
+/** @vitest-environment jsdom */
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import OverviewPanel from '../components/OverviewPanel'
+import type { Fill } from '../trade'
+
+const fills: Fill[] = [
+  {
+    id: '1',
+    ts: Date.now() - 60_000,
+    symbol: 'XAU',
+    side: 'sell',
+    qty: 1,
+    price: 100,
+    source: 'manual',
+    reason: 'Target',
+    pnl: 10,
+  },
+  {
+    id: '2',
+    ts: Date.now(),
+    symbol: 'JPM',
+    side: 'sell',
+    qty: 1,
+    price: 100,
+    source: 'bot',
+    reason: 'Stop',
+    pnl: -2,
+  },
+]
+
+describe('Nexus overview', () => {
+  it('summarises recorded trades and links to the desk', () => {
+    const onNavigate = vi.fn()
+    render(
+      <OverviewPanel
+        equity={100_008}
+        startingCash={100_000}
+        dayChangePct={0.01}
+        fills={fills}
+        points={[]}
+        startTs={Date.now() - 60_000}
+        deposited={100_000}
+        flows={[]}
+        now={Date.now()}
+        onNavigate={onNavigate}
+      />,
+    )
+
+    expect(screen.getByRole('heading', { name: 'Market overview' })).toBeTruthy()
+    expect(screen.getByText('$8.00')).toBeTruthy()
+    expect(screen.getByText('50.0%')).toBeTruthy()
+    expect(screen.getByText('1 wins · 1 losses')).toBeTruthy()
+    expect(screen.getByText('$4.00')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Desk chart/ }))
+    expect(onNavigate).toHaveBeenCalledWith('trade')
+  })
+})

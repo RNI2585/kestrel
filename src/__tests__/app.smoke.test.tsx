@@ -42,6 +42,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const openDesk = () => fireEvent.click(screen.getByRole('button', { name: 'Desk' }))
+
 describe('the terminal shell', () => {
   it('signs in and moves between the views without throwing', () => {
     render(<App />)
@@ -53,7 +55,7 @@ describe('the terminal shell', () => {
     expect(screen.getByRole('button', { name: 'Auto execute' })).toBeTruthy()
     expect(screen.getByText('Bot paused')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: /Trades/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Trades' }))
     expect(screen.getByRole('heading', { name: 'Current trades' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Trade analytics' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Portfolio risk' })).toBeTruthy()
@@ -66,7 +68,7 @@ describe('the terminal shell', () => {
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy()
     expect(screen.getByText('Quote stream URL')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Desk/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Desk' }))
     expect(screen.getByRole('heading', { name: 'XAU' })).toBeTruthy()
   }, 30_000)
 
@@ -121,6 +123,7 @@ describe('the terminal shell', () => {
     )
 
     render(<App />)
+    openDesk()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'AAPL' })).toBeTruthy())
   }, 30_000)
 
@@ -173,13 +176,14 @@ describe('the terminal shell', () => {
     )
 
     render(<App />)
+    openDesk()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'AAPL' })).toBeTruthy())
   }, 30_000)
 
   it('moves the day anchor with a deposit so "today" stays flat', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Continue as guest' }))
-    fireEvent.click(screen.getByRole('button', { name: /Trades/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Trades' }))
 
     fireEvent.change(screen.getByLabelText('Paper capital'), { target: { value: '5000' } })
     fireEvent.click(screen.getByRole('button', { name: 'Deposit' }))
@@ -193,12 +197,13 @@ describe('the terminal shell', () => {
   it('fires an armed price alert on the next scan', async () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Continue as guest' }))
+    openDesk()
 
     fireEvent.change(screen.getByLabelText('Price'), { target: { value: '1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Arm alert' }))
 
     await waitFor(() => expect(screen.getByText(/^hit /)).toBeTruthy(), { timeout: 5_000 })
-    fireEvent.click(screen.getByRole('button', { name: /Trades/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Trades' }))
     expect(screen.getByText(/Crossed above/)).toBeTruthy()
   }, 30_000)
 })

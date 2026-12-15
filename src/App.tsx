@@ -132,6 +132,7 @@ import {
   type ChartRangeId,
   type ChartStudies,
 } from './chartPrefs'
+import OverviewPanel from './components/OverviewPanel'
 import Watchlist from './components/Watchlist'
 import InstrumentPicker from './components/InstrumentPicker'
 import VelaPriceChart from './components/VelaPriceChart'
@@ -197,6 +198,7 @@ function notifyPriceAlert(alert: PriceAlert): void {
 }
 
 type ViewId =
+  | 'overview'
   | 'trade'
   | 'markets'
   | 'scan'
@@ -209,6 +211,12 @@ type ViewId =
   | 'settings'
 
 const VIEWS: { id: ViewId; label: string; short: string; hint: string }[] = [
+  {
+    id: 'overview',
+    label: 'Overview',
+    short: 'Overview',
+    hint: 'P&L, win rate and recent activity',
+  },
   { id: 'trade', label: 'Desk', short: 'Desk', hint: 'Chart & ticket' },
   { id: 'markets', label: 'Markets', short: 'Markets', hint: 'Quotes & watchlist' },
   { id: 'scan', label: 'Scan', short: 'Scan', hint: 'Ranked signals' },
@@ -221,16 +229,14 @@ const VIEWS: { id: ViewId; label: string; short: string; hint: string }[] = [
   { id: 'settings', label: 'Setup', short: 'Setup', hint: 'Profile & approvals' },
 ]
 
-/** Nexus-style grouped navigation. The mobile dock keeps the flat shortcut row. */
-const RAIL_GROUPS: { label: string; ids: ViewId[] }[] = [
-  { label: 'Trading', ids: ['trade', 'markets', 'scan', 'trades'] },
-  { label: 'Desk', ids: ['agents', 'bot'] },
-  { label: 'Tools', ids: ['strategies', 'scripts', 'brokers'] },
-  { label: 'Account', ids: ['settings'] },
-]
-
 /** One compact stroke icon per tab, drawn to match the rest of the chrome. */
 const DOCK_ICONS: Record<ViewId, ReactNode> = {
+  overview: (
+    <>
+      <path d="m3 11 9-7 9 7" />
+      <path d="M5 10v10h14V10" />
+    </>
+  ),
   trade: <polyline points="3 13 7 13 10 5.5 14 18.5 17 11 21 11" />,
   markets: (
     <>
@@ -409,7 +415,7 @@ export default function App() {
     verified: 0,
     total: 0,
   })
-  const [view, setView] = useState<ViewId>('trade')
+  const [view, setView] = useState<ViewId>('overview')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [planLevels, setPlanLevels] = useState<{ symbol: string; levels: PlanLevel[] } | null>(null)
   const [now, setNow] = useState(Date.now())
@@ -3261,65 +3267,28 @@ export default function App() {
         </p>
       )}
 
-      <div className="app__body">
-        {!compactNav && (
-          <aside className="rail" aria-label="Terminal sections">
-            <div className="rail__head">
-              <span className="rail__mark" aria-hidden="true">
-                K
-              </span>
-              <div>
-                <strong>Desk</strong>
-                <span>NYSE market</span>
-              </div>
-            </div>
-            <nav className="rail__nav">
-              {RAIL_GROUPS.map((group) => (
-                <div className="rail__group" key={group.label}>
-                  <span className="rail__label">{group.label}</span>
-                  {group.ids.map((id) => {
-                    const item = VIEWS.find((candidate) => candidate.id === id)
-                    if (!item) return null
-                    const badge = badgeFor(id)
-                    return (
-                      <button
-                        key={id}
-                        className={view === id ? 'rail__btn is-active' : 'rail__btn'}
-                        aria-current={view === id ? 'page' : undefined}
-                        onClick={() => setView(id)}
-                      >
-                        <span className="rail__icon" aria-hidden="true">
-                          <svg
-                            viewBox="0 0 24 24"
-                            width="16"
-                            height="16"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            {DOCK_ICONS[id]}
-                          </svg>
-                        </span>
-                        <span className="rail__text">
-                          <strong>{item.label}</strong>
-                          <small>{item.hint}</small>
-                        </span>
-                        {badge > 0 && <span className="rail__badge">{badge}</span>}
-                      </button>
-                    )
-                  })}
-                </div>
-              ))}
-            </nav>
-            <div className="rail__foot">
-              <span className={`rail__pulse${bot.running ? ' is-live' : ''}`} aria-hidden="true" />
-              <span>{bot.running ? 'Bot running' : 'Bot idle'}</span>
-            </div>
-          </aside>
-        )}
+      {!compactNav && (
+        <nav className="nexus-nav" aria-label="Terminal sections">
+          {VIEWS.map((item) => {
+            const badge = badgeFor(item.id)
+            return (
+              <button
+                key={item.id}
+                className={view === item.id ? 'is-active' : ''}
+                aria-label={item.label}
+                aria-current={view === item.id ? 'page' : undefined}
+                title={item.hint}
+                onClick={() => setView(item.id)}
+              >
+                {item.short}
+                {badge > 0 && <span className="nexus-nav__badge">{badge}</span>}
+              </button>
+            )
+          })}
+        </nav>
+      )}
 
+      <div className="app__body">
         <div className="app__main">
           <div className="terminal">
             <main className="col col--mid" id="main" ref={mainRef} tabIndex={-1}>
@@ -3335,6 +3304,21 @@ export default function App() {
                   <span className="riskbar__note">Stops, targets and exits still run.</span>
                 </div>
               )}
+              {view === 'overview' && (
+                <OverviewPanel
+                  equity={equity}
+                  startingCash={START_CASH}
+                  dayChangePct={dayChangePct}
+                  fills={tradeHistory}
+                  points={equitySeries}
+                  startTs={sessionStart}
+                  deposited={portfolio.deposited}
+                  flows={flows}
+                  now={now}
+                  onNavigate={setView}
+                />
+              )}
+
               {view === 'markets' && (
                 <div className="view view--markets">
                   <Watchlist

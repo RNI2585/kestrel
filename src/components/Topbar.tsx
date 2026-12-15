@@ -51,16 +51,14 @@ export default function Topbar({
     <header className="topbar">
       <div className="brand">
         <span className="brand__mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="17" height="17">
-            <path d="M13 3 5 14h6l-1 7 8-11h-6Z" fill="currentColor" />
-          </svg>
+          K.
         </span>
         <div>
           <div className="brand__name">
             Kestrel
             {BETA_ACCESS.active && <span className="brand__beta">{BETA_ACCESS.label}</span>}
           </div>
-          <div className="brand__sub">Paper desk · Broker bridge</div>
+          <div className="brand__sub">Trading desk · Personal terminal</div>
         </div>
       </div>
       <div className="topbar__right">

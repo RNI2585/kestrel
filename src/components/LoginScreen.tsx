@@ -30,13 +30,11 @@ export default function LoginScreen({ onSubmit }: Props) {
       <div className="login__card">
         <div className="brand login__brand">
           <span className="brand__mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="17" height="17">
-              <path d="M13 3 5 14h6l-1 7 8-11h-6Z" fill="currentColor" />
-            </svg>
+            K.
           </span>
           <div>
             <div className="brand__name">Kestrel</div>
-            <div className="brand__sub">Paper desk · Broker bridge</div>
+            <div className="brand__sub">Trading desk · Personal terminal</div>
           </div>
         </div>
 

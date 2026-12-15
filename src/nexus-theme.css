@@ -1,0 +1,888 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+/*
+ * Nexus desk skin.
+ * The palette and surface rhythm follow the Nexus Trading Desk: near-black
+ * canvas, cool panel ladder, one green accent, Inter for prose and IBM Plex
+ * Mono for figures. Kestrel keeps its own views and data model.
+ */
+:root {
+  --ink: #090b10;
+  --panel: #11151d;
+  --panel-2: #151b25;
+  --line: #252d3a;
+  --line-soft: #1d2531;
+  --bone: #eef2f8;
+  --muted: #8994a6;
+  --faint: #64748b;
+  --gold: #39d6a0;
+  --accent: #39d6a0;
+  --up: #39d6a0;
+  --down: #ff647c;
+  --warn: #e9c779;
+  --sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --r-card: 17px;
+  --r-btn: 10px;
+  --r-input: 10px;
+  --shadow-card: none;
+  --shadow-pop: 0 18px 48px rgba(0, 0, 0, 0.5);
+  --ring: 0 0 0 3px rgba(57, 214, 160, 0.14);
+}
+
+html,
+body,
+#root {
+  background: var(--ink);
+}
+
+body {
+  background: var(--ink);
+  color: var(--bone);
+  font-family: var(--sans);
+  letter-spacing: 0;
+}
+
+body::before {
+  background:
+    radial-gradient(900px 520px at 50% -14%, rgba(57, 214, 160, 0.055), transparent 62%),
+    radial-gradient(720px 420px at 100% 0%, rgba(140, 169, 255, 0.035), transparent 58%);
+  background-size: auto;
+}
+
+::selection {
+  background: rgba(57, 214, 160, 0.26);
+  color: #fff;
+}
+
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline-color: rgba(57, 214, 160, 0.8);
+}
+
+/* ---------- top chrome ---------- */
+
+.topbar {
+  height: 64px;
+  padding: 0 max(18px, calc((100vw - 1080px) / 2));
+  background: var(--ink);
+  border-bottom: 0;
+  box-shadow: none;
+}
+
+.brand {
+  gap: 10px;
+}
+
+.brand__mark {
+  width: 37px;
+  height: 37px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #354052;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #1a2431, #0e1219);
+  color: var(--green);
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: -2px;
+  box-shadow: none;
+}
+
+.brand__name {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.brand__sub {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+}
+
+.topbar__right {
+  gap: 8px;
+  font-family: var(--sans);
+  font-size: 10px;
+}
+
+.topbar__search,
+.autoexec,
+.topbar__bot,
+.topbar__session,
+.topbar__badge {
+  min-height: 30px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.topbar__search {
+  color: var(--muted);
+}
+
+.topbar__search kbd {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #0b0f15;
+  color: var(--faint);
+}
+
+.autoexec {
+  color: var(--muted);
+}
+
+.autoexec.is-on {
+  border-color: #245344;
+  background: #10221d;
+  color: var(--green);
+}
+
+.topbar__bot.is-on,
+.topbar__badge.is-live,
+.topbar__session.is-open {
+  border-color: #245344;
+  background: #10221d;
+  color: var(--green);
+}
+
+.topbar__badge.is-warn,
+.topbar__session.is-closed {
+  border-color: rgba(233, 199, 121, 0.32);
+  background: rgba(233, 199, 121, 0.08);
+  color: var(--warn);
+}
+
+.topbar__clock {
+  display: none;
+}
+
+@media (max-width: 1400px) {
+  .topbar__bot {
+    display: none;
+  }
+}
+
+@media (max-width: 1250px) {
+  .topbar__session {
+    display: none;
+  }
+}
+
+.topbar__equity-block {
+  padding-left: 6px;
+}
+
+.topbar__equity-label {
+  color: var(--faint);
+  font-size: 8px;
+  letter-spacing: 0.14em;
+}
+
+.topbar__equity {
+  color: var(--bone);
+  font-family: var(--mono);
+  font-size: 14px;
+}
+
+.topbar__equity-delta {
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.topbar__gear {
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 1px solid #245344;
+  border-radius: 99px;
+  background: #10221d;
+  color: var(--green);
+}
+
+.topbar__gear.is-active {
+  background: var(--green);
+  border-color: var(--green);
+  color: #07110d;
+}
+
+/* ---------- horizontal section tabs ---------- */
+
+.nexus-nav {
+  flex: none;
+  display: flex;
+  gap: 3px;
+  width: min(1080px, calc(100% - 36px));
+  margin: 12px auto 0;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #10151d;
+}
+
+.nexus-nav button {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 9px 6px;
+  border-radius: 10px;
+  color: #7e899a;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    color 140ms ease,
+    background 140ms ease;
+}
+
+.nexus-nav button:hover {
+  color: var(--bone);
+  background: var(--panel-2);
+}
+
+.nexus-nav button.is-active {
+  color: var(--green);
+  background: #13221f;
+}
+
+.nexus-nav__badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 14px;
+  height: 14px;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: rgba(57, 214, 160, 0.16);
+  color: var(--green);
+  font-family: var(--mono);
+  font-size: 8px;
+  vertical-align: 1px;
+}
+
+/* ---------- centered app shell ---------- */
+
+.app__body {
+  display: block;
+}
+
+.app__main {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 0 36px;
+}
+
+.terminal {
+  display: block;
+}
+
+.col--mid {
+  background: transparent;
+}
+
+.view,
+.view--markets {
+  max-width: none;
+  padding: 20px 0 30px;
+}
+
+.view--trade {
+  padding: 18px 0 30px;
+}
+
+.view__head {
+  border-bottom: 0;
+  padding-bottom: 10px;
+}
+
+.view__title {
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+}
+
+.view__sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.view__meta {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.kicker {
+  color: var(--green);
+  font-family: var(--sans);
+  font-size: 9px;
+  letter-spacing: 1.5px;
+}
+
+/* ---------- overview ---------- */
+
+.nexus-overview {
+  padding-top: 12px;
+}
+
+.nexus-overview__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 6px 0 15px;
+}
+
+.nexus-overview__head h1 {
+  margin: 0;
+  color: var(--bone);
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+}
+
+.nexus-overview__head p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.nexus-overview__date {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.nexus-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nexus-metric {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: linear-gradient(145deg, var(--panel), #0f131a);
+}
+
+.nexus-metric__label {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.nexus-metric__label span {
+  color: var(--faint);
+}
+
+.nexus-metric strong {
+  display: block;
+  margin-top: 9px;
+  overflow: hidden;
+  color: var(--bone);
+  font-family: var(--mono);
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nexus-metric strong.positive {
+  color: var(--up);
+}
+
+.nexus-metric strong.negative {
+  color: var(--down);
+}
+
+.nexus-metric small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.nexus-overview__grid {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.nexus-overview__grid .panel {
+  min-width: 0;
+}
+
+.nexus-overview__grid .perf {
+  padding: 0 14px 12px;
+}
+
+.nexus-overview__grid .empty {
+  padding: 28px 14px;
+}
+
+.nexus-recent {
+  list-style: none;
+  margin: 0;
+  padding: 0 14px 10px;
+}
+
+.nexus-recent li + li {
+  border-top: 1px solid var(--line-soft);
+}
+
+.nexus-recent button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 0;
+  color: var(--bone);
+  text-align: left;
+}
+
+.nexus-recent button:hover strong {
+  color: var(--green);
+}
+
+.nexus-recent__time {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.nexus-recent strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nexus-recent__pnl {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.nexus-shortcuts {
+  margin-top: 14px;
+}
+
+.nexus-shortcuts__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 14px 14px;
+}
+
+.nexus-shortcuts__grid button,
+.nexus-shortcuts__grid a {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #0c1118;
+  color: var(--bone);
+  font-size: 11px;
+  text-align: left;
+  text-decoration: none;
+}
+
+.nexus-shortcuts__grid button:hover,
+.nexus-shortcuts__grid a:hover {
+  border-color: #637eae;
+  color: var(--green);
+}
+
+.nexus-overview__foot {
+  margin: 18px 0 0;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+/* ---------- surfaces ---------- */
+
+.panel,
+.view .panel,
+.card,
+.pos-card,
+.scan,
+.strategy,
+.market {
+  background: linear-gradient(145deg, var(--panel), #0f131a);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: none;
+}
+
+.panel,
+.market {
+  overflow: hidden;
+}
+
+.panel__head,
+.watch__head {
+  padding: 14px 16px 10px;
+  border-bottom-color: var(--line);
+}
+
+.panel__head h2,
+.watch__head h2,
+.card__head h3 {
+  color: var(--bone);
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  text-transform: none;
+}
+
+.panel__meta,
+.watch__label,
+.stat-label,
+.level-label {
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+.hint {
+  color: var(--muted);
+}
+
+.market__head {
+  border-bottom-color: var(--line);
+}
+
+.market__head h1 {
+  font-family: var(--sans);
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+}
+
+.market__name,
+.market__id {
+  color: var(--muted);
+}
+
+.market__stats {
+  background: #0c1118;
+  border-top-color: var(--line);
+}
+
+.market__stats dt {
+  color: var(--muted);
+}
+
+.market__ohlc {
+  background: #0c1118;
+  border-bottom-color: var(--line);
+  color: var(--muted);
+}
+
+.market__ohlc b {
+  color: var(--bone);
+}
+
+.chartcontrols,
+.chart__toolbar {
+  background: #0c1118;
+  border-bottom-color: var(--line);
+}
+
+.chart__vela {
+  background: #090b10;
+  border-color: var(--line);
+}
+
+.watch .row:hover {
+  background: var(--panel-2);
+}
+
+.watch .row.is-active {
+  background: #13221f;
+  border-color: #245344;
+}
+
+/* ---------- controls ---------- */
+
+input,
+select,
+textarea,
+.chartpick select,
+.chartmenu summary {
+  background: #0b0f15;
+  border: 1px solid var(--line);
+  border-radius: var(--r-input);
+  color: var(--bone);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: #637eae;
+  outline: 0;
+  box-shadow: var(--ring);
+}
+
+.chartpick select:hover,
+.chartmenu summary:hover {
+  border-color: #637eae;
+}
+
+.chartmenu__panel {
+  background: var(--panel);
+  border-color: var(--line);
+  box-shadow: var(--shadow-pop);
+}
+
+.range,
+.chartmode button,
+.chart__tools button,
+.pill {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #0b0f15;
+  color: var(--muted);
+}
+
+.range:hover,
+.chartmode button:hover,
+.chart__tools button:hover:not(:disabled) {
+  border-color: #637eae;
+  color: var(--bone);
+}
+
+.range.is-active,
+.chartmode .is-active,
+.pill.is-active {
+  border-color: #245344;
+  background: #13221f;
+  color: var(--green);
+}
+
+.submit,
+.mini-btn--go,
+.bot__toggle--on {
+  border: 1px solid var(--green);
+  border-radius: var(--r-btn);
+  background: var(--green);
+  color: #07110d;
+  font-weight: 700;
+}
+
+.submit:hover,
+.mini-btn--go:hover:not(:disabled),
+.bot__toggle--on:hover {
+  background: #5ee7b7;
+  border-color: #5ee7b7;
+}
+
+.primary {
+  border-radius: var(--r-btn);
+  background: var(--bone);
+  color: #0a0d12;
+}
+
+.ghost,
+.iconbtn {
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+  background: var(--panel);
+}
+
+/* ---------- tables and logs ---------- */
+
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+th {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+td {
+  border-bottom-color: var(--line-soft);
+}
+
+/* ---------- mobile dock ---------- */
+
+.dock {
+  background: rgba(9, 11, 16, 0.94);
+  border-top-color: var(--line);
+  backdrop-filter: blur(18px);
+}
+
+.dock__btn {
+  color: #7e899a;
+}
+
+.dock__btn:hover {
+  background: var(--panel-2);
+}
+
+.dock__btn.is-active {
+  background: #13221f;
+  color: var(--green);
+}
+
+.dock__btn.is-active .dock__hint {
+  color: rgba(57, 214, 160, 0.7);
+}
+
+.dock__badge {
+  border-color: #245344;
+  background: rgba(57, 214, 160, 0.16);
+  color: var(--green);
+}
+
+/* ---------- sign in ---------- */
+
+.login {
+  background:
+    radial-gradient(900px 520px at 50% -14%, rgba(57, 214, 160, 0.08), transparent 62%), var(--ink);
+}
+
+.login__card {
+  width: min(410px, 100%);
+  padding: 26px 24px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: linear-gradient(145deg, var(--panel), #0f131a);
+  box-shadow: none;
+}
+
+.login__card::before {
+  display: none;
+}
+
+.login__title {
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+}
+
+.login__sub,
+.login__note {
+  color: var(--muted);
+}
+
+.login__submit {
+  border-radius: var(--r-btn);
+  background: var(--green);
+  color: #07110d;
+  font-weight: 700;
+}
+
+.login__guest {
+  margin-top: 10px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+  background: var(--panel);
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.login__guest:hover {
+  border-color: #637eae;
+  color: var(--bone);
+}
+
+/* ---------- responsive ---------- */
+
+@media (max-width: 960px) {
+  .topbar {
+    padding: 0 14px;
+  }
+
+  .app__main {
+    max-width: none;
+    padding-bottom: 78px;
+  }
+
+  .view,
+  .view--trade,
+  .view--markets {
+    padding: 16px 14px 24px;
+  }
+
+  .view--trade {
+    padding-top: 10px;
+  }
+
+  .nexus-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .nexus-overview__grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    height: 58px;
+  }
+
+  .brand__mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+  }
+
+  .brand__name {
+    font-size: 13px;
+  }
+
+  .brand__sub {
+    font-size: 8px;
+    letter-spacing: 1px;
+  }
+
+  .topbar__right {
+    gap: 5px;
+  }
+
+  .topbar__search span,
+  .topbar__search kbd,
+  .autoexec__label,
+  .topbar__bot,
+  .topbar__equity-label {
+    display: none;
+  }
+
+  .topbar__gear-name {
+    display: none;
+  }
+
+  .view__title {
+    font-size: 21px;
+  }
+}
