@@ -128,7 +128,16 @@ try {
     () => document.documentElement.scrollWidth - window.innerWidth,
   )
   assert(overflow <= 1, `mobile layout overflows by ${overflow}px`)
-  await page.getByRole('button', { name: 'Setup', exact: true }).waitFor()
+  const dockBox = await page.locator('.dock').boundingBox()
+  assert(
+    dockBox && dockBox.y >= 0 && dockBox.y + dockBox.height <= 845,
+    `mobile dock is outside the viewport: ${JSON.stringify(dockBox)}`,
+  )
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  const moreSheet = page.getByRole('dialog', { name: 'All sections' })
+  await moreSheet.waitFor()
+  await moreSheet.getByRole('button', { name: /^Setup/ }).click()
+  await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
   assert(pageErrors.length === 0, `page errors: ${pageErrors.join(' | ')}`)
   console.log(
     'Deployed smoke passed: signup, admin, desk sync, reconciliation, sign-in, mobile layout',

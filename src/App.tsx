@@ -291,6 +291,9 @@ const VIEWS: {
   },
 ]
 
+/** The four views that stay one tap away on a phone; everything else lives under More. */
+const MOBILE_PRIMARY_IDS: ViewId[] = ['overview', 'trade', 'markets', 'trades']
+
 /** One compact stroke icon per tab, drawn to match the rest of the chrome. */
 const DOCK_ICONS: Record<ViewId, ReactNode> = {
   overview: (
@@ -381,6 +384,14 @@ const DOCK_ICONS: Record<ViewId, ReactNode> = {
   ),
 }
 
+const MORE_ICON: ReactNode = (
+  <>
+    <circle cx="5" cy="12" r="1.5" />
+    <circle cx="12" cy="12" r="1.5" />
+    <circle cx="19" cy="12" r="1.5" />
+  </>
+)
+
 export default function App() {
   const engineRef = useRef<MarketEngine | null>(null)
   if (!engineRef.current) {
@@ -393,6 +404,7 @@ export default function App() {
     () =>
       typeof window !== 'undefined' && window.matchMedia?.('(max-width: 960px)').matches === true,
   )
+  const [dockMoreOpen, setDockMoreOpen] = useState(false)
 
   useEffect(() => {
     const query = window.matchMedia?.('(max-width: 960px)')
@@ -402,6 +414,19 @@ export default function App() {
     query.addEventListener('change', sync)
     return () => query.removeEventListener('change', sync)
   }, [])
+
+  useEffect(() => {
+    if (!dockMoreOpen) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDockMoreOpen(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [dockMoreOpen])
+
+  useEffect(() => {
+    if (!compactNav) setDockMoreOpen(false)
+  }, [compactNav])
 
   const [initial] = useState(loadState)
   const [initialPendingBroker] = useState(loadBrokerReconciliation)
@@ -4380,6 +4405,13 @@ export default function App() {
         : id === 'settings'
           ? pendingCount
           : 0
+  const mobilePrimaryViews = MOBILE_PRIMARY_IDS.flatMap((id) => {
+    const item = visibleViews.find((entry) => entry.id === id)
+    return item ? [item] : []
+  })
+  const mobileMoreViews = visibleViews.filter((item) => !MOBILE_PRIMARY_IDS.includes(item.id))
+  const mobileMoreActive = !MOBILE_PRIMARY_IDS.includes(view)
+  const mobileMoreBadge = mobileMoreViews.reduce((total, item) => total + badgeFor(item.id), 0)
 
   const openSymbol = useCallback((symbol: string) => {
     setSelected(symbol)
@@ -5067,47 +5099,148 @@ export default function App() {
           </div>
 
           {compactNav && (
-            <nav className="dock" aria-label="Terminal sections">
-              {visibleViews.map((item) => {
-                const badge = badgeFor(item.id)
-                return (
-                  <button
-                    key={item.id}
-                    className={view === item.id ? 'dock__btn is-active' : 'dock__btn'}
-                    aria-label={item.label}
-                    aria-current={view === item.id ? 'page' : undefined}
-                    onClick={() => setView(item.id)}
+            <>
+              <nav className="dock" aria-label="Terminal sections">
+                {mobilePrimaryViews.map((item) => {
+                  const badge = badgeFor(item.id)
+                  return (
+                    <button
+                      key={item.id}
+                      className={view === item.id ? 'dock__btn is-active' : 'dock__btn'}
+                      aria-label={item.label}
+                      aria-current={view === item.id ? 'page' : undefined}
+                      onClick={() => setView(item.id)}
+                    >
+                      <span className="dock__icon" aria-hidden="true">
+                        <svg
+                          viewBox="0 0 24 24"
+                          width="16"
+                          height="16"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          {DOCK_ICONS[item.id]}
+                        </svg>
+                      </span>
+                      <span className="dock__label dock__label--full">{item.label}</span>
+                      <span className="dock__label dock__label--short" aria-hidden="true">
+                        {item.short}
+                      </span>
+                      <span className="dock__hint">{item.hint}</span>
+                      {badge > 0 && <span className="dock__badge">{badge}</span>}
+                    </button>
+                  )
+                })}
+                <button
+                  type="button"
+                  className={`dock__btn dock__btn--more${mobileMoreActive ? ' is-active' : ''}`}
+                  aria-label="More"
+                  aria-haspopup="dialog"
+                  aria-expanded={dockMoreOpen}
+                  aria-controls="dock-more"
+                  onClick={() => setDockMoreOpen(true)}
+                >
+                  <span className="dock__icon" aria-hidden="true">
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="16"
+                      height="16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      {MORE_ICON}
+                    </svg>
+                  </span>
+                  <span className="dock__label dock__label--full">More</span>
+                  <span className="dock__label dock__label--short" aria-hidden="true">
+                    More
+                  </span>
+                  <span className="dock__hint">All sections</span>
+                  {mobileMoreBadge > 0 && <span className="dock__badge">{mobileMoreBadge}</span>}
+                  {bot.running && <span className="dock__live" aria-hidden="true" />}
+                </button>
+                <span className="dock__view">
+                  {activeView.label} · {activeView.hint}
+                </span>
+              </nav>
+
+              {dockMoreOpen && (
+                <div
+                  className="dock-more"
+                  role="presentation"
+                  onClick={(event) => {
+                    if (event.target === event.currentTarget) setDockMoreOpen(false)
+                  }}
+                >
+                  <div
+                    className="dock-more__panel"
+                    id="dock-more"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="dock-more-title"
                   >
-                    <span className="dock__icon" aria-hidden="true">
-                      <svg
-                        viewBox="0 0 24 24"
-                        width="16"
-                        height="16"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
+                    <header className="dock-more__head">
+                      <div>
+                        <span className="kicker">Terminal</span>
+                        <h2 id="dock-more-title">All sections</h2>
+                      </div>
+                      <button
+                        type="button"
+                        className="dock-more__close"
+                        aria-label="Close sections"
+                        onClick={() => setDockMoreOpen(false)}
+                        autoFocus
                       >
-                        {DOCK_ICONS[item.id]}
-                      </svg>
-                    </span>
-                    <span className="dock__label dock__label--full">{item.label}</span>
-                    <span className="dock__label dock__label--short" aria-hidden="true">
-                      {item.short}
-                    </span>
-                    <span className="dock__hint">{item.hint}</span>
-                    {badge > 0 && <span className="dock__badge">{badge}</span>}
-                    {item.id === 'bot' && bot.running && (
-                      <span className="dock__live" aria-hidden="true" />
-                    )}
-                  </button>
-                )
-              })}
-              <span className="dock__view">
-                {activeView.label} · {activeView.hint}
-              </span>
-            </nav>
+                        ×
+                      </button>
+                    </header>
+                    <div className="dock-more__grid">
+                      {mobileMoreViews.map((item) => {
+                        const badge = badgeFor(item.id)
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={view === item.id ? 'is-active' : ''}
+                            aria-current={view === item.id ? 'page' : undefined}
+                            onClick={() => {
+                              setView(item.id)
+                              setDockMoreOpen(false)
+                            }}
+                          >
+                            <span className="dock-more__icon" aria-hidden="true">
+                              <svg
+                                viewBox="0 0 24 24"
+                                width="18"
+                                height="18"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.6"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                {DOCK_ICONS[item.id]}
+                              </svg>
+                            </span>
+                            <span className="dock-more__copy">
+                              <strong>{item.label}</strong>
+                              <small>{item.hint}</small>
+                            </span>
+                            {badge > 0 && <span className="dock-more__badge">{badge}</span>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

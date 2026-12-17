@@ -313,6 +313,14 @@ try {
     () => document.documentElement.scrollWidth - window.innerWidth,
   )
   assert(overflow <= 1, `mobile layout overflows by ${overflow}px`)
+  const dockBox = await page.locator('.dock').boundingBox()
+  assert(
+    dockBox && dockBox.y >= 0 && dockBox.y + dockBox.height <= 845,
+    `mobile dock is outside the viewport: ${JSON.stringify(dockBox)}`,
+  )
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('dialog', { name: 'All sections' }).waitFor()
+  await page.getByRole('button', { name: 'Close sections' }).click()
 
   assert(errors.length === 0, `browser errors: ${errors.join(' | ')}`)
   console.log('Browser smoke: reload, bot hydration and mobile layout verified')
