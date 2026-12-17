@@ -55,7 +55,7 @@ export function roundTrips(fills: Fill[]): RoundTrip[] {
       const take = Math.min(lot.qty, remaining)
       out.push({
         symbol: fill.symbol,
-        strategy: fill.strategy ?? lot.strategy,
+        strategy: lot.strategy ?? fill.strategy,
         qty: take,
         entryTs: lot.ts,
         exitTs: fill.ts,

@@ -40,6 +40,28 @@ describe('five-agent proposal review', () => {
     createdAt: new Date().toISOString(),
   }))
 
+  it('lets a risk-reducing exit through even when an entry review rejects it', () => {
+    const onApprove = vi.fn()
+    const proposal: Proposal = {
+      id: 'proposal-exit',
+      ts: Date.now(),
+      symbol: 'BTC',
+      side: 'sell',
+      qty: 1,
+      price: 100,
+      reason: 'Stop loss hit',
+      status: 'pending',
+      reviews,
+    }
+
+    render(<Proposals proposals={[proposal]} onApprove={onApprove} onSkip={vi.fn()} />)
+
+    const approve = screen.getByRole('button', { name: 'Approve' })
+    expect(approve.hasAttribute('disabled')).toBe(false)
+    approve.click()
+    expect(onApprove).toHaveBeenCalledWith('proposal-exit')
+  })
+
   it('shows every desk opinion and blocks a rejected proposal', () => {
     const proposal: Proposal = {
       id: 'proposal-reviewed',

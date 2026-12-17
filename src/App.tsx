@@ -18,7 +18,6 @@ import {
   matchStrategyToMarket,
   patchRisk,
   riskFor,
-  sizeForStopRisk,
   runBotStep,
   type BotConfig,
   type BotIntent,
@@ -40,6 +39,7 @@ import {
   type Portfolio,
   type Side,
   type WorkingOrder,
+  validExitLevels,
 } from './trade'
 import {
   PAPER_BROKER_ID,
@@ -49,11 +49,12 @@ import {
   type BrokerConnection,
 } from './brokers'
 import { clockTime, money, price as fmtPrice, signedPct, units } from './format'
-import { exitHit, exitsFrom, trailExit, type ExitBook } from './exits'
+import { exitForFill, exitHit, trailExit, type ExitBook } from './exits'
 import {
   evaluateAlerts,
   loadAlerts,
   newAlert,
+  parseAlerts,
   rearmAlert,
   saveAlerts,
   snoozeAlert,
@@ -76,7 +77,9 @@ import {
   activateMockPlan,
   cancelSubscription as cancelSubscriptionState,
   loadSubscription,
+  clearBillingReturn,
   openPaddleCheckout,
+  readBillingReturn,
   openPaystackCheckout,
   saveSubscription,
   type BillingCycle,
@@ -84,7 +87,12 @@ import {
   type CheckoutCompletion,
   type PaidPlanId,
 } from './billing'
-import { claimBilling } from './billingClaim'
+import {
+  claimBilling,
+  clearPendingBillingClaim,
+  loadPendingBillingClaim,
+  savePendingBillingClaim,
+} from './billingClaim'
 import { PLANS } from './plans'
 import { matchFill, strategyRecords } from './match'
 import {
@@ -101,9 +109,17 @@ import { closedNote, marketState, quoteStale } from './session'
 import { noteOnce, type AuditEvent, type AuditKind } from './audit'
 import type { EquityPoint } from './timeline'
 import {
+  changeLocalPassword,
+  hasLocalAccount,
+  roleForEmail,
+  updateLocalAccountName,
+  validEmail,
+} from './auth'
+import {
   clearProfile,
   loadProfile,
   loadSettings,
+  parseSettings,
   saveProfile,
   saveSettings,
   type Profile,
@@ -115,20 +131,29 @@ import type { ChartPlan, ChartTrade, PlanLevel } from './chartPlan'
 import {
   buildProposalReviews,
   deskIsGreen,
-  rankStrategyCandidates,
   reviewBlockReason,
   proposeExitLevels,
   reviewSummary,
   type AgentQuestionContext,
   type ProposalReview,
 } from './agents'
+import { prepareDeskBatch, type DeskProgress } from './deskBatch'
+import {
+  openReviewForSymbol,
+  recordAgentOpinion,
+  settleAgentExit,
+  settleAgentOpinion,
+} from './agentHistory'
+import { fetchSentiment, type SentimentSnapshot } from './sentiment'
 import {
   CHART_RANGES,
   DEFAULT_CHART_PREFS,
   STUDY_DEFS,
   loadChartPrefs,
+  parseChartPrefs,
   saveChartPrefs,
   type ChartMode,
+  type ChartPrefs,
   type ChartRangeId,
   type ChartStudies,
 } from './chartPrefs'
@@ -157,23 +182,29 @@ import DeskLog from './components/DeskLog'
 import Proposals from './components/Proposals'
 import AgentsPanel from './components/AgentsPanel'
 import SettingsView from './components/SettingsView'
+import AdminPanel from './components/AdminPanel'
 import LoginScreen from './components/LoginScreen'
 import Topbar from './components/Topbar'
 import {
   loadExtraStocks,
   loadFavorites,
+  parseExtraStocks,
+  parseFavorites,
   saveExtraStocks,
   saveFavorites,
   toggleFavorite,
+  type SavedStock,
 } from './watchlistStore'
 import CommandPalette, { type Command } from './components/CommandPalette'
 import AnalyticsPanel from './components/AnalyticsPanel'
 import RiskPanel from './components/RiskPanel'
 import Reconciliation from './components/Reconciliation'
+import DeskSyncPanel from './components/DeskSyncPanel'
 import {
-  DESK_STORAGE_KEY,
   MAX_BACKUP_SIZE,
   SCHEMA_VERSION,
+  acknowledgeStorageConflict,
+  deskStorageKey,
   loadState,
   parseState,
   saveDesk,
@@ -181,9 +212,26 @@ import {
   type StoredState,
 } from './storage'
 import { catchUp, humanSpan, requestWakeLock, TICK_MS } from './scheduler'
+import { loadDeskSync, pushDeskSync, saveDeskSync } from './deskSync'
 import { startBridgeStream, startCoinbaseStream, type StreamStatus } from './quoteStream'
+import {
+  loadBrokerReconciliation,
+  saveBrokerReconciliation,
+  type BrokerReconciliationState,
+} from './brokerReconciliation'
 
 const MAX_SPARKLINE_STOCKS = 40
+interface BackupExtras {
+  settings?: Settings
+  alerts?: PriceAlert[]
+  favorites?: string[]
+  stocks?: SavedStock[]
+  chart?: ChartPrefs
+}
+/** An accepted broker order stops reserving risk capacity after this long. */
+const BROKER_RESERVATION_TTL_MS = 10 * 60 * 1000
+/** A rejected attached exit is retried after this pause instead of every quote. */
+const BROKER_EXIT_RETRY_MS = 60_000
 
 /** Best-effort desktop notification; the desk log is the source of truth. */
 function notifyPriceAlert(alert: PriceAlert): void {
@@ -209,8 +257,15 @@ type ViewId =
   | 'scripts'
   | 'brokers'
   | 'settings'
+  | 'admin'
 
-const VIEWS: { id: ViewId; label: string; short: string; hint: string }[] = [
+const VIEWS: {
+  id: ViewId
+  label: string
+  short: string
+  hint: string
+  adminOnly?: boolean
+}[] = [
   {
     id: 'overview',
     label: 'Overview',
@@ -227,6 +282,13 @@ const VIEWS: { id: ViewId; label: string; short: string; hint: string }[] = [
   { id: 'scripts', label: 'Scripts', short: 'Scripts', hint: 'Chart or plain English' },
   { id: 'brokers', label: 'Brokers', short: 'Brokers', hint: 'Venues & keys' },
   { id: 'settings', label: 'Setup', short: 'Setup', hint: 'Profile & approvals' },
+  {
+    id: 'admin',
+    label: 'Admin',
+    short: 'Admin',
+    hint: 'Local accounts & OAuth',
+    adminOnly: true,
+  },
 ]
 
 /** One compact stroke icon per tab, drawn to match the rest of the chrome. */
@@ -311,6 +373,12 @@ const DOCK_ICONS: Record<ViewId, ReactNode> = {
       <circle cx="8.5" cy="17" r="2.2" />
     </>
   ),
+  admin: (
+    <>
+      <path d="M12 3 4.5 6v5.2c0 4.4 3.1 8.2 7.5 9.8 4.4-1.6 7.5-5.4 7.5-9.8V6L12 3Z" />
+      <path d="M9.5 12.2 11.3 14l3.7-4" />
+    </>
+  ),
 }
 
 export default function App() {
@@ -336,7 +404,11 @@ export default function App() {
   }, [])
 
   const [initial] = useState(loadState)
+  const [initialPendingBroker] = useState(loadBrokerReconciliation)
+  const [pendingBroker, setPendingBroker] =
+    useState<BrokerReconciliationState>(initialPendingBroker)
   const [storageWarning, setStorageWarning] = useState(false)
+  const [storageConflict, setStorageConflict] = useState(false)
   const [portfolio, setPortfolio] = useState<Portfolio>(initial.portfolio)
   const portfolioRef = useRef(portfolio)
   const heldSymbolsKey = Object.keys(portfolio.holdings).sort().join(',')
@@ -381,7 +453,11 @@ export default function App() {
   const [activeBroker, setActiveBroker] = useState<string>(initial.activeBroker)
   const activeBrokerRef = useRef(activeBroker)
   const routingRef = useRef(false)
-  const pendingBrokerExitsRef = useRef(new Set<string>())
+  const pendingBrokerExitsRef = useRef(
+    new Set(initialPendingBroker.exits.map((entry) => entry.symbol)),
+  )
+  const noVenueExitWarningRef = useRef(new Set<string>())
+  const brokerExitRetryAtRef = useRef(new Map<string, number>())
   const [routes, setRoutes] = useState<Partial<Record<AssetClass, string>>>(initial.routes)
   const routesRef = useRef(routes)
 
@@ -648,23 +724,77 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const [profile, setProfile] = useState<Profile | null>(loadProfile)
+  const [profile, setProfile] = useState<Profile | null>(() => {
+    const saved = loadProfile()
+    if (saved?.provider === 'password' && !hasLocalAccount(saved.email)) return null
+    return saved
+  })
+  const isAdmin = useMemo(() => {
+    if (!profile) return false
+    if (profile.provider === 'password') return roleForEmail(profile.email) === 'admin'
+    return profile.role === 'admin'
+  }, [profile])
+  const displayProfile = useMemo(
+    () =>
+      profile ? { ...profile, role: isAdmin ? ('admin' as const) : ('trader' as const) } : null,
+    [profile, isAdmin],
+  )
+  useEffect(() => {
+    if (view === 'admin' && !isAdmin) setView('trade')
+  }, [view, isAdmin])
   const [subscription, setSubscription] = useState<BillingState>(loadSubscription)
   const [billingNotice, setBillingNotice] = useState('')
   const [settings, setSettings] = useState<Settings>(loadSettings)
   const settingsRef = useRef(settings)
   const [proposals, setProposals] = useState<Proposal[]>([])
+  const [botActivity, setBotActivity] = useState<DeskProgress[]>([])
+  const [sentimentBySymbol, setSentimentBySymbol] = useState<Record<string, SentimentSnapshot>>({})
   const proposalsRef = useRef(proposals)
   const [alerts, setAlerts] = useState<PriceAlert[]>(loadAlerts)
   const alertsRef = useRef(alerts)
   const approvingProposalIdsRef = useRef(new Set<string>())
   const approvalReservationsRef = useRef(
-    new Map<string, { assetClass: AssetClass; notional: number; opensPosition: boolean }>(),
+    new Map<
+      string,
+      {
+        assetClass: AssetClass
+        symbol: string
+        notional: number
+        opensPosition: boolean
+        expiresAt: number
+      }
+    >(
+      initialPendingBroker.reservations.map((entry) => [
+        entry.id,
+        {
+          assetClass: entry.assetClass,
+          symbol: entry.symbol,
+          notional: entry.notional,
+          opensPosition: entry.opensPosition,
+          expiresAt: entry.expiresAt,
+        },
+      ]),
+    ),
   )
+  const persistPendingBroker = useCallback(() => {
+    const next: BrokerReconciliationState = {
+      exits: [...pendingBrokerExitsRef.current].map((symbol) => ({ symbol, at: Date.now() })),
+      reservations: [...approvalReservationsRef.current.entries()].map(([id, entry]) => ({
+        id,
+        ...entry,
+        at: Date.now(),
+      })),
+    }
+    saveBrokerReconciliation(next)
+    setPendingBroker(next)
+  }, [])
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === DESK_STORAGE_KEY || event.key === null) setStorageWarning(true)
+      if (event.key === deskStorageKey() || event.key === null) {
+        setStorageConflict(true)
+        setStorageWarning(true)
+      }
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -838,10 +968,33 @@ export default function App() {
     proposalsRef.current = proposals
   }, [proposals])
 
+  const sentimentRef = useRef<Record<string, SentimentSnapshot>>(sentimentBySymbol)
+  useEffect(() => {
+    sentimentRef.current = sentimentBySymbol
+  }, [sentimentBySymbol])
+
+  useEffect(() => {
+    if (!selected) return
+    const controller = new AbortController()
+    void fetchSentiment(selected, { signal: controller.signal }).then((snapshot) => {
+      if (!snapshot || controller.signal.aborted) return
+      setSentimentBySymbol((prev) =>
+        prev[snapshot.symbol]?.fetchedAt === snapshot.fetchedAt
+          ? prev
+          : { ...prev, [snapshot.symbol]: snapshot },
+      )
+    })
+    return () => controller.abort()
+  }, [selected])
+
   useEffect(() => {
     alertsRef.current = alerts
     saveAlerts(alerts)
   }, [alerts])
+
+  const pushBotActivity = useCallback((event: DeskProgress) => {
+    setBotActivity((prev) => [...prev, event].slice(-24))
+  }, [])
 
   /** Turns a bot intent into a fully reviewed proposal. */
   const proposalForIntent = useCallback(
@@ -875,30 +1028,61 @@ export default function App() {
           0,
         )
       const riskBudget = (equity * risk.riskPct) / 100
-      const stopDistance = Math.abs(intent.price - exits.stopLoss)
-      const qty = stopDistance > 0 ? Math.min(intent.qty, riskBudget / stopDistance) : intent.qty
-      const proposal: Proposal = {
-        id: `prop-${Date.now()}-${i}-${intent.symbol}`,
-        ts: Date.now(),
-        symbol: intent.symbol,
-        side: intent.side,
-        qty,
-        price: intent.price,
-        reason: intent.reason,
-        status: 'pending',
-        strategy,
-        indicators: intent.indicators,
-        stopLoss: exits.stopLoss,
-        takeProfit: exits.takeProfit,
-        rr: exits.rr,
+      const make = (levels: { stopLoss: number; takeProfit: number; rr: number }): Proposal => {
+        const stopDistance = Math.abs(intent.price - levels.stopLoss)
+        const qty = stopDistance > 0 ? Math.min(intent.qty, riskBudget / stopDistance) : intent.qty
+        const proposal: Proposal = {
+          id: `prop-${Date.now()}-${i}-${intent.symbol}`,
+          ts: Date.now(),
+          symbol: intent.symbol,
+          side: intent.side,
+          qty,
+          price: intent.price,
+          reason: intent.reason,
+          status: 'pending',
+          strategy,
+          regime: intent.regime,
+          indicators: intent.indicators,
+          stopLoss: levels.stopLoss,
+          takeProfit: levels.takeProfit,
+          rr: levels.rr,
+        }
+        proposal.reviews = buildProposalReviews(proposal, {
+          instruments: engine.instruments,
+          portfolio: portfolioRef.current,
+          equity,
+          risk,
+          mandates: settingsRef.current.mandates,
+          sentiment: sentimentRef.current[intent.symbol] ?? null,
+        })
+        return proposal
       }
-      proposal.reviews = buildProposalReviews(proposal, {
-        instruments: engine.instruments,
-        portfolio: portfolioRef.current,
-        equity,
-        risk,
+
+      const first = make(exits)
+      if (!instrument || deskIsGreen(first.reviews) || reviewSummary(first.reviews).blocked) {
+        recordAgentOpinion(first)
+        return first
+      }
+      const levelDp = instrument.price < 1 ? Math.max(instrument.dp, 4) : instrument.dp
+      const exact = make({
+        stopLoss: Number(
+          (
+            intent.price *
+            (intent.side === 'buy' ? 1 - risk.stopLossPct / 100 : 1 + risk.stopLossPct / 100)
+          ).toFixed(levelDp),
+        ),
+        takeProfit: Number(
+          (
+            intent.price *
+            (intent.side === 'buy' ? 1 + risk.takeProfitPct / 100 : 1 - risk.takeProfitPct / 100)
+          ).toFixed(levelDp),
+        ),
+        rr: risk.stopLossPct > 0 ? risk.takeProfitPct / risk.stopLossPct : 0,
       })
-      return proposal
+      const chosen =
+        reviewSummary(exact.reviews).approve > reviewSummary(first.reviews).approve ? exact : first
+      recordAgentOpinion(chosen)
+      return chosen
     },
     [engine],
   )
@@ -909,6 +1093,12 @@ export default function App() {
    */
   const enqueueProposals = useCallback(
     (intents: BotIntent[]) => {
+      if (intents.length > 0) {
+        pushBotActivity({
+          phase: 'scan',
+          message: `Bot scan found ${intents.length} signal${intents.length === 1 ? '' : 's'}; parking them for approval.`,
+        })
+      }
       setProposals((prev) => {
         const fresh = intents
           .filter(
@@ -919,10 +1109,19 @@ export default function App() {
               ),
           )
           .map((intent, i) => proposalForIntent(intent, i))
+        for (const proposal of fresh) {
+          const summary = reviewSummary(proposal.reviews)
+          pushBotActivity({
+            phase: 'reviewed',
+            symbol: proposal.symbol,
+            message: `${proposal.symbol}: ${summary.approve}/5 approve, ${summary.revise} revise, ${summary.reject} reject — queued for approval.`,
+            reviews: proposal.reviews,
+          })
+        }
         return [...fresh, ...prev].slice(0, 20)
       })
     },
-    [proposalForIntent],
+    [proposalForIntent, pushBotActivity],
   )
 
   useEffect(() => {
@@ -983,7 +1182,7 @@ export default function App() {
               strategyName: STRATEGIES.find((item) => item.id === strategy)?.name,
             })
       const proposal: Proposal = {
-        id: `manual-${Date.now()}-${symbol}`,
+        id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${symbol}`,
         ts: Date.now(),
         symbol,
         side,
@@ -992,6 +1191,7 @@ export default function App() {
         reason: `Manual ${type} entry on ${strategy}`,
         status: 'pending',
         strategy,
+        regime: marketCondition(ins.history).regime,
         indicators: setup?.indicators,
         stopLoss: proposed.stopLoss,
         takeProfit: proposed.takeProfit,
@@ -1002,7 +1202,10 @@ export default function App() {
         portfolio: portfolioRef.current,
         equity: equityOf(portfolioRef.current),
         risk,
+        mandates: settingsRef.current.mandates,
+        sentiment: sentimentRef.current[symbol] ?? null,
       })
+      recordAgentOpinion(proposal)
       return proposal
     },
     [engine, equityOf],
@@ -1029,81 +1232,53 @@ export default function App() {
   )
 
   /**
-   * Builds a full setup for the auto desk: every strategy that covers the
-   * market is scored, the best current long signal becomes the proposal, and
-   * the five agents review its exits before the operator can launch it.
+   * Builds a reviewed batch for the auto desk. An empty market scans the whole
+   * enabled universe; otherwise the scan is limited to that symbol. The batch
+   * stops at the risk governor's position, entry and cash limits.
    */
-  const prepareAutoSetup = useCallback(
-    (rawSymbol: string) => {
-      const symbol = rawSymbol.trim().toUpperCase()
-      const ins = engine.get(symbol)
-      if (!ins) {
-        return { ok: false as const, error: `${symbol || 'That symbol'} is not on the desk.` }
-      }
-      if ((portfolioRef.current.holdings[symbol]?.qty ?? 0) > 1e-8) {
-        return {
-          ok: false as const,
-          error: `Already holding ${symbol}. Close that position before launching a new setup.`,
-        }
-      }
-      const candidates = rankStrategyCandidates(ins, botRef.current)
-      const best = candidates.find((candidate) => candidate.dir === 1)
-      if (!best) {
-        return {
-          ok: false as const,
-          error: `No long setup across the strategies that trade ${ins.cls}.`,
-          candidates,
-        }
-      }
-      const risk = riskFor(botRef.current, best.strategy)
-      const exits = proposeExitLevels({
-        side: 'buy',
-        entry: ins.price,
-        instrument: ins,
-        risk,
-        strategyName: best.name,
-      })
-      const equity = equityOf(portfolioRef.current)
-      const notional = sizeForStopRisk(
-        equity,
-        risk.riskPct,
-        exits.stopLossPct,
-        equity * (botRef.current.maxAllocPct / 100),
-        portfolioRef.current.cash,
-        marketCondition(ins.history).volatilityPct,
+  const prepareAutoDesk = useCallback(
+    async (rawSymbol: string, requested = 1, onProgress?: (progress: DeskProgress) => void) => {
+      const venue = brokersRef.current.find((broker) => broker.id === activeBrokerRef.current)
+      const routedToVenue = Boolean(venue && venue.kind !== 'paper')
+      const instruments =
+        routedToVenue && venue
+          ? engine.instruments.filter((item) => Boolean(venueSymbol(venue.kind, item.symbol)))
+          : engine.instruments
+      const now = Date.now()
+      const activeReservations = [...approvalReservationsRef.current.values()].filter(
+        (entry) => entry.expiresAt > now,
       )
-      const qty = ins.price > 0 ? notional / ins.price : 0
-      if (!Number.isFinite(qty) || qty <= 0) {
-        return {
-          ok: false as const,
-          error: `The risk budget cannot size a ${symbol} entry right now.`,
-          candidates,
-        }
+      const reservedClassExposure: Partial<Record<AssetClass, number>> = {}
+      for (const entry of activeReservations) {
+        reservedClassExposure[entry.assetClass] =
+          (reservedClassExposure[entry.assetClass] ?? 0) + entry.notional
       }
-      const tuning = {
-        ...defaultParams(best.strategy),
-        ...(botRef.current.params[best.strategy] ?? {}),
-      }
-      const intent: BotIntent = {
-        symbol,
-        side: 'buy',
-        qty,
-        price: ins.price,
-        reason: `Auto desk picked ${best.name} (${best.backtestPct >= 0 ? '+' : ''}${best.backtestPct.toFixed(2)}% backtest): ${best.signal}`,
-        strategy: best.strategy,
-        indicators: indicatorReadings(
-          best.strategy,
-          ins.history,
-          tuning,
-          pipSize(ins.price, ins.cls),
-          ins.historyBars,
-        ),
-        stopLoss: exits.stopLoss,
-        takeProfit: exits.takeProfit,
-      }
-      return { ok: true as const, proposal: proposalForIntent(intent, 0), candidates }
+      return prepareDeskBatch(
+        {
+          instruments,
+          valuationInstruments: engine.instruments,
+          cfg: botRef.current,
+          portfolio: portfolioRef.current,
+          limits: settingsRef.current.limits,
+          riskBlocks: riskBlocksRef.current,
+          tradeHistory,
+          requested,
+          symbol: rawSymbol,
+          now,
+          requiresVerifiedHistory: routedToVenue,
+          requiresLiveQuote: routedToVenue,
+          paperExecution: !routedToVenue,
+          mandates: settingsRef.current.mandates,
+          sentimentLoader: (symbol) => fetchSentiment(symbol),
+          reservedPositions: activeReservations.filter((entry) => entry.opensPosition).length,
+          reservedTradesToday: activeReservations.length,
+          reservedExposure: activeReservations.reduce((sum, entry) => sum + entry.notional, 0),
+          reservedClassExposure,
+        },
+        onProgress,
+      )
     },
-    [engine, equityOf, proposalForIntent],
+    [engine, tradeHistory],
   )
 
   /**
@@ -1120,6 +1295,8 @@ export default function App() {
       for (const fill of booked) {
         const held = pf.holdings[fill.symbol]
         if (!held) {
+          noVenueExitWarningRef.current.delete(fill.symbol)
+          brokerExitRetryAtRef.current.delete(fill.symbol)
           if (next[fill.symbol]) {
             delete next[fill.symbol]
             changed = true
@@ -1130,10 +1307,7 @@ export default function App() {
         if (fill.side !== 'buy' || !ins) continue
         if (next[fill.symbol]) continue
         const risk = riskFor(botRef.current, fill.strategy ?? botRef.current.strategy)
-        next[fill.symbol] =
-          fill.stopLoss && fill.takeProfit
-            ? { stopLoss: fill.stopLoss, takeProfit: fill.takeProfit }
-            : exitsFrom(held.avgCost, risk, ins.dp)
+        next[fill.symbol] = exitForFill(fill, held.avgCost, risk, ins.dp)
         changed = true
       }
       if (!changed) return
@@ -1160,22 +1334,89 @@ export default function App() {
     setAuditLog(next)
   }, [])
 
+  const stopAutoForReconciliation = useCallback(
+    (detail: string) => {
+      const stopped = { ...botRef.current, running: false }
+      botRef.current = stopped
+      setBot(stopped)
+      setSettings((prev) => {
+        const withApproval = { ...prev, requireApproval: true }
+        saveSettings(withApproval)
+        settingsRef.current = withApproval
+        return withApproval
+      })
+      logEvent({ kind: 'trade', detail })
+    },
+    [logEvent],
+  )
+
+  const clearPendingBrokerExit = (symbol: string) => {
+    pendingBrokerExitsRef.current.delete(symbol)
+    brokerExitRetryAtRef.current.delete(symbol)
+    persistPendingBroker()
+    logEvent({
+      kind: 'order',
+      subject: symbol,
+      detail: 'Operator cleared the pending venue exit after checking the venue.',
+    })
+  }
+
+  const clearPendingBrokerReservation = (id: string) => {
+    const entry = approvalReservationsRef.current.get(id)
+    approvalReservationsRef.current.delete(id)
+    persistPendingBroker()
+    if (entry) {
+      logEvent({
+        kind: 'order',
+        subject: entry.symbol,
+        detail: 'Operator cleared the pending venue buy reservation after checking the venue.',
+      })
+    }
+  }
+
+  const clearAllPendingBroker = () => {
+    approvalReservationsRef.current.clear()
+    pendingBrokerExitsRef.current.clear()
+    brokerExitRetryAtRef.current.clear()
+    persistPendingBroker()
+    logEvent({ kind: 'order', detail: 'Operator cleared all pending venue checks.' })
+  }
+
   /** Drops any auto-execution intent that the five-agent desk rejects. */
   const reviewedIntents = useCallback(
-    (intents: BotIntent[]): BotIntent[] =>
-      intents.flatMap((intent) => {
+    (intents: BotIntent[]): BotIntent[] => {
+      if (intents.length > 0) {
+        pushBotActivity({
+          phase: 'scan',
+          message: `Bot scan found ${intents.length} signal${intents.length === 1 ? '' : 's'} in the verified universe.`,
+        })
+      }
+      return intents.flatMap((intent) => {
+        // Exits are risk-reducing and never wait on the entry desk review.
+        if (intent.side === 'sell') return [intent]
         const proposal = proposalForIntent(intent, 0)
         const summary = reviewSummary(proposal.reviews)
-        if (deskIsGreen(proposal.reviews)) {
+        const green = deskIsGreen(proposal.reviews)
+        pushBotActivity({
+          phase: green ? 'reviewed' : 'review',
+          symbol: proposal.symbol,
+          message: green
+            ? `${proposal.symbol}: 5/5 approve — released to auto execution.`
+            : `${proposal.symbol}: ${summary.approve}/5 approve, ${summary.revise} revise, ${summary.reject} reject.`,
+          reviews: proposal.reviews,
+        })
+        if (green) {
           return [
             {
               ...intent,
               qty: proposal.qty,
               stopLoss: proposal.stopLoss,
               takeProfit: proposal.takeProfit,
+              proposalId: proposal.id,
             },
           ]
         }
+        if (summary.blocked) settleAgentOpinion(proposal.id, 'blocked')
         logEvent({
           kind: 'block',
           subject: intent.symbol,
@@ -1186,8 +1427,9 @@ export default function App() {
               : 'Desk review was incomplete; auto execution skipped it.',
         })
         return []
-      }),
-    [proposalForIntent, logEvent],
+      })
+    },
+    [proposalForIntent, logEvent, pushBotActivity],
   )
 
   /**
@@ -1209,6 +1451,44 @@ export default function App() {
     [engine],
   )
 
+  /** Books fills into the visible feed and the synchronous archive in one step. */
+  const recordFills = useCallback(
+    (booked: Fill[], annotate = true) => {
+      if (booked.length === 0) return
+      const seen = new Set(historyRef.current.map((fill) => fill.id))
+      const fresh = (annotate ? withMatches(booked) : booked).filter((fill) => !seen.has(fill.id))
+      if (fresh.length === 0) return
+      for (const fill of fresh) {
+        const remaining = portfolioRef.current.holdings[fill.symbol]?.qty ?? 0
+        if (fill.side === 'sell' && remaining <= 1e-8) {
+          const reviewed = fill.proposalId ?? openReviewForSymbol(fill.symbol)?.id
+          if (reviewed) {
+            settleAgentExit(reviewed, {
+              exitPrice: fill.price,
+              realizedPnl: fill.pnl,
+              reason: fill.reason,
+              now: fill.ts,
+            })
+          }
+        } else if (fill.proposalId) {
+          settleAgentOpinion(fill.proposalId, 'filled', { fillPrice: fill.price, now: fill.ts })
+        }
+      }
+      historyRef.current = [...fresh, ...historyRef.current].slice(0, 1200)
+      setTradeHistory((prev) => {
+        const known = new Set(prev.map((fill) => fill.id))
+        const added = fresh.filter((fill) => !known.has(fill.id))
+        return added.length === 0 ? prev : [...added, ...prev].slice(0, 1200)
+      })
+      setFills((prev) => {
+        const known = new Set(prev.map((fill) => fill.id))
+        const added = fresh.filter((fill) => !known.has(fill.id))
+        return added.length === 0 ? prev : [...added, ...prev].slice(0, 160)
+      })
+    },
+    [withMatches],
+  )
+
   /**
    * Sends the bot's proposed orders to the routed venue one by one and books
    * only fills the venue confirms. One batch is in flight at a time so a slow
@@ -1221,9 +1501,36 @@ export default function App() {
       const booked: Fill[] = []
       let lastMessage: string | null = null
       let failed = false
+      let acceptedWithoutFill = false
+      const markUncertain = (intent: BotIntent) => {
+        if (intent.side === 'sell') {
+          pendingBrokerExitsRef.current.add(intent.symbol)
+          return
+        }
+        const instrument = engine.get(intent.symbol)
+        if (!instrument) return
+        approvalReservationsRef.current.set(
+          `uncertain-${Date.now()}-${intent.symbol}-${Math.random().toString(36).slice(2, 6)}`,
+          {
+            assetClass: instrument.cls,
+            symbol: intent.symbol,
+            notional: intent.qty * intent.price,
+            opensPosition: !(portfolioRef.current.holdings[intent.symbol]?.qty > 0),
+            expiresAt: Date.now() + BROKER_RESERVATION_TTL_MS,
+          },
+        )
+      }
       try {
         for (const intent of intents) {
           if (!venueSymbol(conn.kind, intent.symbol)) continue
+          if (intent.side === 'sell' && pendingBrokerExitsRef.current.has(intent.symbol)) continue
+          if (
+            intent.side === 'buy' &&
+            [...approvalReservationsRef.current.values()].some(
+              (entry) => entry.expiresAt > Date.now() && entry.symbol === intent.symbol,
+            )
+          )
+            continue
           const routed = await submitBrokerOrder(conn, {
             symbol: intent.symbol,
             side: intent.side,
@@ -1233,22 +1540,45 @@ export default function App() {
           lastMessage = routed.message
           if (!routed.ok) {
             failed = true
+            if (routed.status === 'unknown') {
+              markUncertain(intent)
+              acceptedWithoutFill = true
+              logEvent({ kind: 'order', subject: intent.symbol, detail: routed.message })
+              break
+            }
             logEvent({ kind: 'order', subject: intent.symbol, detail: routed.message })
             continue
           }
           if (routed.status === 'accepted') {
+            const acceptedInstrument = engine.get(intent.symbol)
+            if (intent.side === 'sell') pendingBrokerExitsRef.current.add(intent.symbol)
+            if (intent.side === 'buy' && acceptedInstrument) {
+              approvalReservationsRef.current.set(
+                `bot-${Date.now()}-${intent.symbol}-${Math.random().toString(36).slice(2, 6)}`,
+                {
+                  assetClass: acceptedInstrument.cls,
+                  symbol: intent.symbol,
+                  notional: intent.qty * acceptedInstrument.price,
+                  opensPosition: !(portfolioRef.current.holdings[intent.symbol]?.qty > 0),
+                  expiresAt: Date.now() + BROKER_RESERVATION_TTL_MS,
+                },
+              )
+            }
+            acceptedWithoutFill = true
             logEvent({ kind: 'order', subject: intent.symbol, detail: routed.message })
-            continue
+            break
           }
           if (!routed.filledQty || !routed.averagePrice) {
             failed = true
+            markUncertain(intent)
+            acceptedWithoutFill = true
             logEvent({
               kind: 'order',
               subject: intent.symbol,
               detail:
                 'The venue response lacked confirmed fill details; check the venue before retrying.',
             })
-            continue
+            break
           }
           if (routed.status === 'partial') {
             logEvent({
@@ -1271,8 +1601,24 @@ export default function App() {
               subject: intent.symbol,
               detail: `The venue confirmed a fill, but it could not be booked locally: ${result.error}`,
             })
+            const intentInstrument = engine.get(intent.symbol)
+            if (intent.side === 'sell') {
+              pendingBrokerExitsRef.current.add(intent.symbol)
+            } else if (intentInstrument) {
+              approvalReservationsRef.current.set(
+                `unbooked-${Date.now()}-${intent.symbol}-${Math.random().toString(36).slice(2, 6)}`,
+                {
+                  assetClass: intentInstrument.cls,
+                  symbol: intent.symbol,
+                  notional: routed.filledQty * routed.averagePrice,
+                  opensPosition: !(portfolioRef.current.holdings[intent.symbol]?.qty > 0),
+                  expiresAt: Date.now() + BROKER_RESERVATION_TTL_MS,
+                },
+              )
+            }
             continue
           }
+          if (intent.side === 'sell') pendingBrokerExitsRef.current.delete(intent.symbol)
           pf = result.portfolio
           booked.push({
             id: routed.orderId
@@ -1290,13 +1636,30 @@ export default function App() {
             indicators: intent.indicators,
             stopLoss: intent.stopLoss,
             takeProfit: intent.takeProfit,
+            proposalId: intent.proposalId,
           })
         }
         if (booked.length > 0) {
           portfolioRef.current = pf
           setPortfolio(pf)
-          setFills((prev) => [...withMatches(booked), ...prev].slice(0, 160))
+          recordFills(booked)
           syncExits(pf, booked)
+        }
+        if (acceptedWithoutFill) {
+          const stopped = { ...botRef.current, running: false }
+          botRef.current = stopped
+          setBot(stopped)
+          setSettings((prev) => {
+            const withApproval = { ...prev, requireApproval: true }
+            saveSettings(withApproval)
+            settingsRef.current = withApproval
+            return withApproval
+          })
+          logEvent({
+            kind: 'trade',
+            detail:
+              'A routed venue order could not be confirmed as filled. Auto scanning was stopped until reconciliation.',
+          })
         }
         if (lastMessage) {
           const message = lastMessage
@@ -1314,25 +1677,32 @@ export default function App() {
           setBrokers(next)
         }
       } finally {
+        persistPendingBroker()
         routingRef.current = false
       }
     },
-    [logEvent, syncExits, withMatches],
+    [engine, logEvent, persistPendingBroker, syncExits, recordFills],
   )
 
   const dispatchAttachedExit = useCallback(
-    async (symbol: string, ins: Instrument, qty: number, reason: string) => {
-      if (routingRef.current || pendingBrokerExitsRef.current.has(symbol)) return
+    async (symbol: string, ins: Instrument, qty: number, reason: string, proposalId?: string) => {
+      const retryAt = brokerExitRetryAtRef.current.get(symbol) ?? 0
+      if (routingRef.current || pendingBrokerExitsRef.current.has(symbol) || retryAt > Date.now())
+        return
       const brokerId = routesRef.current[ins.cls] ?? activeBrokerRef.current
       const conn = brokersRef.current.find((broker) => broker.id === brokerId)
       if (!conn || conn.kind === 'paper' || !venueSymbol(conn.kind, symbol)) {
-        logEvent({
-          kind: 'order',
-          subject: symbol,
-          detail: 'Stop/target was hit, but no linked venue supports closing this instrument.',
-        })
+        if (!noVenueExitWarningRef.current.has(symbol)) {
+          noVenueExitWarningRef.current.add(symbol)
+          logEvent({
+            kind: 'order',
+            subject: symbol,
+            detail: 'Stop/target was hit, but no linked venue supports closing this instrument.',
+          })
+        }
         return
       }
+      noVenueExitWarningRef.current.delete(symbol)
 
       pendingBrokerExitsRef.current.add(symbol)
       routingRef.current = true
@@ -1345,10 +1715,22 @@ export default function App() {
           price: ins.price,
         })
         if (!routed.ok) {
+          brokerExitRetryAtRef.current.delete(symbol)
           keepPending = routed.status !== 'rejected'
-          logEvent({ kind: 'order', subject: symbol, detail: routed.message })
+          if (routed.status === 'rejected') {
+            brokerExitRetryAtRef.current.set(symbol, Date.now() + BROKER_EXIT_RETRY_MS)
+          }
+          logEvent({
+            kind: 'order',
+            subject: symbol,
+            detail:
+              routed.status === 'rejected'
+                ? `${routed.message} Retrying in 60 seconds.`
+                : routed.message,
+          })
           return
         }
+        brokerExitRetryAtRef.current.delete(symbol)
         if (routed.status === 'accepted' || !routed.filledQty || !routed.averagePrice) {
           keepPending = true
           logEvent({
@@ -1385,11 +1767,17 @@ export default function App() {
           source: 'manual',
           reason: `${reason} · confirmed fill by ${conn.label}`,
           pnl: result.pnl,
+          ...(proposalId ? { proposalId } : {}),
         }
         portfolioRef.current = result.portfolio
         setPortfolio(result.portfolio)
-        setFills((prev) => [...withMatches([fill]), ...prev].slice(0, 160))
+        recordFills([fill])
         syncExits(result.portfolio, [fill])
+        logEvent({
+          kind: 'trade',
+          subject: symbol,
+          detail: `${reason} · ${conn.label} confirmed the exit at ${fmtPrice(routed.averagePrice, ins.dp)}.`,
+        })
         if (routed.status === 'partial') {
           logEvent({
             kind: 'order',
@@ -1399,6 +1787,7 @@ export default function App() {
         }
       } catch (error) {
         keepPending = true
+        brokerExitRetryAtRef.current.delete(symbol)
         logEvent({
           kind: 'order',
           subject: symbol,
@@ -1406,11 +1795,113 @@ export default function App() {
         })
       } finally {
         if (!keepPending) pendingBrokerExitsRef.current.delete(symbol)
+        persistPendingBroker()
         routingRef.current = false
       }
     },
-    [logEvent, syncExits, withMatches],
+    [logEvent, persistPendingBroker, syncExits, recordFills],
   )
+
+  /**
+   * Evaluates attached stops and targets against the latest quote. It is
+   * intentionally separate from the scan loop so a streaming quote can close a
+   * position at the moment it crosses a level instead of waiting for the next
+   * 900 ms scan.
+   */
+  const checkExits = useCallback(() => {
+    const book = exitsRef.current
+    if (routingRef.current || Object.keys(book).length === 0) return
+    let pf = portfolioRef.current
+    const exitFills: Fill[] = []
+    let nextBook: ExitBook | null = null
+    for (const [symbol, armed] of Object.entries(book)) {
+      const held = pf.holdings[symbol]
+      const ins = engine.get(symbol)
+      if (!held || !ins) {
+        noVenueExitWarningRef.current.delete(symbol)
+        brokerExitRetryAtRef.current.delete(symbol)
+        nextBook = { ...(nextBook ?? book) }
+        delete nextBook[symbol]
+        continue
+      }
+      if (marketState(ins.cls) !== 'open') continue
+      if (quoteStale(ins, Date.now(), settingsRef.current.limits.maxQuoteAgeSec * 1000)) continue
+      let exit = armed
+      const trailed = trailExit(exit, ins.price, ins.dp)
+      if (trailed) {
+        exit = trailed
+        nextBook = { ...(nextBook ?? book) }
+        nextBook[symbol] = trailed
+      }
+      const hit = exitHit(exit, ins.price)
+      if (!hit) continue
+      if (pendingBrokerExitsRef.current.has(symbol)) continue
+      const brokerId = routesRef.current[ins.cls] ?? activeBrokerRef.current
+      const exitVenue = brokersRef.current.find((broker) => broker.id === brokerId)
+      if (
+        (exitVenue && exitVenue.kind !== 'paper') ||
+        (!exitVenue && brokerId !== PAPER_BROKER_ID)
+      ) {
+        void dispatchAttachedExit(
+          symbol,
+          ins,
+          held.qty,
+          hit === 'stop' ? 'Stop loss hit' : 'Take profit hit',
+          armed.proposalId,
+        )
+        continue
+      }
+      const result = applyOrder(pf, symbol, ins.price, 'sell', held.qty)
+      if (!result.ok) {
+        logEvent({
+          kind: 'block',
+          subject: symbol,
+          detail: `Attached exit could not be booked: ${result.error}`,
+        })
+        continue
+      }
+      pf = result.portfolio
+      nextBook = { ...(nextBook ?? book) }
+      delete nextBook[symbol]
+      exitFills.push({
+        id: `exit-${Date.now()}-${symbol}`,
+        ts: Date.now(),
+        symbol,
+        side: 'sell',
+        qty: held.qty,
+        price: ins.price,
+        source: 'manual',
+        reason:
+          hit === 'stop'
+            ? `Stop loss hit at ${fmtPrice(ins.price, ins.dp)}`
+            : `Take profit hit at ${fmtPrice(ins.price, ins.dp)}`,
+        pnl: result.pnl,
+        ...(armed.proposalId ? { proposalId: armed.proposalId } : {}),
+      })
+    }
+    if (nextBook) {
+      exitsRef.current = nextBook
+      setExits(nextBook)
+    }
+    if (exitFills.length > 0) {
+      portfolioRef.current = pf
+      setPortfolio(pf)
+      recordFills(exitFills, false)
+      for (const fill of exitFills) {
+        logEvent({
+          kind: 'trade',
+          subject: fill.symbol,
+          detail: `${fill.reason ?? 'Attached exit filled'} · ${units(fill.qty)} ${fill.symbol}.`,
+        })
+      }
+    }
+  }, [engine, dispatchAttachedExit, logEvent, recordFills])
+
+  // Every applied quote can move the tape through a stop or target. `now` is
+  // bumped by the quote pump, so this effect runs between scans as well.
+  useEffect(() => {
+    checkExits()
+  }, [now, checkExits])
 
   /**
    * One scan of the desk: advance the tape, roll the day, run the bot, fill
@@ -1420,6 +1911,9 @@ export default function App() {
    */
   const step = useCallback(() => {
     engine.tick()
+    // Risk-reducing exits are checked before the bot can add risk or a limit
+    // can fill on the same tick.
+    checkExits()
 
     const pricesNow: Record<string, number> = {}
     for (const ins of engine.instruments) pricesNow[ins.symbol] = ins.price
@@ -1468,7 +1962,9 @@ export default function App() {
         return heldInstrument ? sum + holding.qty * heldInstrument.price : sum
       }, 0)
       const reserved = reservedClassExposure.get(ins.cls) ?? 0
-      const approvalReservations = [...approvalReservationsRef.current.values()]
+      const approvalReservations = [...approvalReservationsRef.current.values()].filter(
+        (entry) => entry.expiresAt > scannedAt,
+      )
       const approvalReservedClass = approvalReservations
         .filter((entry) => entry.assetClass === ins.cls)
         .reduce((sum, entry) => sum + entry.notional, 0)
@@ -1476,6 +1972,11 @@ export default function App() {
         (sum, entry) => sum + entry.notional,
         0,
       )
+      if (approvalReservations.some((entry) => entry.symbol === ins.symbol)) {
+        const reason = 'A venue buy for this symbol is still awaiting confirmation.'
+        logEvent({ kind: 'block', subject: ins.symbol, detail: reason })
+        return reason
+      }
       const opensPosition = !portfolioRef.current.holdings[ins.symbol]
       const venue = botRef.current.routeToBroker
         ? brokersRef.current.find((b) => b.id === activeBrokerRef.current)
@@ -1490,7 +1991,7 @@ export default function App() {
         currentPositions: holdings.length,
         reservedPositions:
           reservedPositions + approvalReservations.filter((entry) => entry.opensPosition).length,
-        tradesToday: entriesToday(tradeHistory, scannedAt),
+        tradesToday: entriesToday(historyRef.current, scannedAt),
         reservedTradesToday: reservedTradesToday + approvalReservations.length,
         opensPosition,
         equity: equityOf(portfolioRef.current),
@@ -1518,6 +2019,10 @@ export default function App() {
       const venue = botRef.current.routeToBroker
         ? brokersRef.current.find((b) => b.id === activeBrokerRef.current)
         : undefined
+      const maxPositionPct = Math.min(
+        12,
+        botRef.current.maxAllocPct / Math.max(1, settingsRef.current.limits.maxPositions),
+      )
       if (settingsRef.current.requireApproval) {
         // Approval mode: the scan only proposes, the trader decides.
         const plan = runBotStep(
@@ -1529,6 +2034,7 @@ export default function App() {
           true,
           exitsRef.current,
           entryBlock,
+          maxPositionPct,
         )
         if (plan.intents.length > 0) enqueueProposals(plan.intents)
       } else if (!routingRef.current && venue && venue.kind !== 'paper') {
@@ -1541,6 +2047,7 @@ export default function App() {
           true,
           exitsRef.current,
           entryBlock,
+          maxPositionPct,
         )
         const intents = reviewedIntents(plan.intents)
         if (intents.length > 0) void dispatchBotIntents(intents, venue)
@@ -1554,6 +2061,7 @@ export default function App() {
           true,
           exitsRef.current,
           entryBlock,
+          maxPositionPct,
         )
         const intents = reviewedIntents(plan.intents)
         if (intents.length > 0) {
@@ -1580,12 +2088,13 @@ export default function App() {
               indicators: intent.indicators,
               stopLoss: intent.stopLoss,
               takeProfit: intent.takeProfit,
+              proposalId: intent.proposalId,
             })
           }
           if (booked.length > 0) {
             portfolioRef.current = pf
             setPortfolio(pf)
-            setFills((prev) => [...withMatches(booked), ...prev].slice(0, 160))
+            recordFills(booked)
             syncExits(pf, booked)
           }
         }
@@ -1599,10 +2108,27 @@ export default function App() {
       const next: WorkingOrder[] = ordersRef.current.map((order) => {
         if (order.status !== 'working') return order
         const ins = engine.get(order.symbol)
-        if (!ins) return { ...order, status: 'cancelled', note: 'Instrument unavailable' }
+        if (!ins) {
+          if (order.proposalId) settleAgentOpinion(order.proposalId, 'expired')
+          return { ...order, status: 'cancelled', note: 'Instrument unavailable' }
+        }
+        if (marketState(ins.cls) !== 'open') return order
+        if (quoteStale(ins, Date.now(), settingsRef.current.limits.maxQuoteAgeSec * 1000))
+          return order
         if (!limitReached(order, ins.price)) return order
+        if (!validExitLevels(order.side, ins.price, order.stopLoss, order.takeProfit)) {
+          if (order.proposalId) settleAgentOpinion(order.proposalId, 'expired')
+          return {
+            ...order,
+            status: 'cancelled',
+            note: 'Stop and target are on the wrong side of the fill price',
+          }
+        }
         const result = applyOrder(pf, order.symbol, ins.price, order.side, order.qty)
-        if (!result.ok) return { ...order, status: 'cancelled', note: result.error }
+        if (!result.ok) {
+          if (order.proposalId) settleAgentOpinion(order.proposalId, 'expired')
+          return { ...order, status: 'cancelled', note: result.error }
+        }
         pf = result.portfolio
         fillsNow.push({
           id: `limit-${order.id}`,
@@ -1616,6 +2142,9 @@ export default function App() {
           pnl: result.pnl,
           stopLoss: order.stopLoss,
           takeProfit: order.takeProfit,
+          ...(order.strategy ? { strategy: order.strategy } : {}),
+          ...(order.indicators ? { indicators: order.indicators } : {}),
+          ...(order.proposalId ? { proposalId: order.proposalId } : {}),
         })
         return { ...order, status: 'filled', note: `Filled at ${fmtPrice(ins.price, ins.dp)}` }
       })
@@ -1624,77 +2153,14 @@ export default function App() {
       if (fillsNow.length > 0) {
         portfolioRef.current = pf
         setPortfolio(pf)
-        setFills((prev) => [...withMatches(fillsNow), ...prev].slice(0, 160))
+        recordFills(fillsNow)
         syncExits(pf, fillsNow)
       }
     }
 
-    // attached stops and targets: whatever opened the trade — the bot, a
-    // chart plan, a script or the ticket — it closes when either level hits
-    const book = exitsRef.current
-    if (!routingRef.current && Object.keys(book).length > 0) {
-      let pf = portfolioRef.current
-      const exitFills: Fill[] = []
-      let nextBook: ExitBook | null = null
-      for (const [symbol, armed] of Object.entries(book)) {
-        const held = pf.holdings[symbol]
-        const ins = engine.get(symbol)
-        if (!held || !ins) {
-          nextBook = { ...(nextBook ?? book) }
-          delete nextBook[symbol]
-          continue
-        }
-        let exit = armed
-        const trailed = trailExit(exit, ins.price, ins.dp)
-        if (trailed) {
-          exit = trailed
-          nextBook = { ...(nextBook ?? book) }
-          nextBook[symbol] = trailed
-        }
-        const hit = exitHit(exit, ins.price)
-        if (!hit) continue
-        if (pendingBrokerExitsRef.current.has(symbol)) continue
-        const brokerId = routesRef.current[ins.cls] ?? activeBrokerRef.current
-        const exitVenue = brokersRef.current.find((broker) => broker.id === brokerId)
-        if (exitVenue && exitVenue.kind !== 'paper') {
-          void dispatchAttachedExit(
-            symbol,
-            ins,
-            held.qty,
-            hit === 'stop' ? 'Stop loss hit' : 'Take profit hit',
-          )
-          continue
-        }
-        const result = applyOrder(pf, symbol, ins.price, 'sell', held.qty)
-        if (!result.ok) continue
-        pf = result.portfolio
-        nextBook = { ...(nextBook ?? book) }
-        delete nextBook[symbol]
-        exitFills.push({
-          id: `exit-${Date.now()}-${symbol}`,
-          ts: Date.now(),
-          symbol,
-          side: 'sell',
-          qty: held.qty,
-          price: ins.price,
-          source: 'manual',
-          reason:
-            hit === 'stop'
-              ? `Stop loss hit at ${fmtPrice(ins.price, ins.dp)}`
-              : `Take profit hit at ${fmtPrice(ins.price, ins.dp)}`,
-          pnl: result.pnl,
-        })
-      }
-      if (nextBook) {
-        exitsRef.current = nextBook
-        setExits(nextBook)
-      }
-      if (exitFills.length > 0) {
-        portfolioRef.current = pf
-        setPortfolio(pf)
-        setFills((prev) => [...exitFills, ...prev].slice(0, 160))
-      }
-    }
+    // Stops and targets also run on quote updates; this keeps the scan path
+    // idempotent and ensures the levels are checked before new entries.
+    checkExits()
 
     const equityNow = equityOf(portfolioRef.current)
     const sampledAt = Date.now()
@@ -1707,13 +2173,12 @@ export default function App() {
     engine,
     equityOf,
     dispatchBotIntents,
-    dispatchAttachedExit,
     enqueueProposals,
     reviewedIntents,
     syncExits,
+    checkExits,
     logEvent,
-    tradeHistory,
-    withMatches,
+    recordFills,
   ])
 
   const lastScanRef = useRef(Date.now())
@@ -1823,6 +2288,33 @@ export default function App() {
     }
   }, [])
 
+  // A new venue or route can make a previously unsupported exit routable.
+  useEffect(() => {
+    noVenueExitWarningRef.current.clear()
+    brokerExitRetryAtRef.current.clear()
+  }, [brokers, routes, activeBroker])
+
+  // Opt-in server snapshots are pushed on a slow timer, never per render. The
+  // local save remains the primary copy; a failed push only leaves a log note.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.hidden) return
+      const sync = loadDeskSync()
+      if (!sync.auto || !sync.key || !sync.url) return
+      void pushDeskSync(sync, deskSnapshotRef.current).then((result) => {
+        if (result.ok) {
+          const latest = loadDeskSync()
+          if (latest.url === sync.url && latest.key === sync.key) {
+            saveDeskSync({ ...latest, lastPushedAt: Date.now() })
+          }
+          return
+        }
+        logEvent({ kind: 'feed', detail: `Server sync failed: ${result.error}` })
+      })
+    }, 30_000)
+    return () => window.clearInterval(id)
+  }, [logEvent])
+
   const selectedPending =
     !engine.get(selected) && (catalogStatus.at === 0 || Boolean(catalogStatus.loading))
   const instrument = engine.get(selected) ?? engine.instruments[0]
@@ -1855,6 +2347,8 @@ export default function App() {
       risk: riskFor(bot, bot.strategy),
       maxQuoteAgeSec: settings.limits.maxQuoteAgeSec,
       brokerLabel: activeBrokerConn.kind === 'paper' ? 'Paper ledger' : activeBrokerConn.label,
+      mandates: settings.mandates,
+      sentiment: sentimentBySymbol[instrument.symbol] ?? null,
     }),
     [
       agentInstruments,
@@ -1863,6 +2357,8 @@ export default function App() {
       equity,
       bot,
       settings.limits.maxQuoteAgeSec,
+      settings.mandates,
+      sentimentBySymbol,
       activeBrokerConn,
     ],
   )
@@ -2016,6 +2512,7 @@ export default function App() {
         indicators?: IndicatorReading[]
         stopLoss?: number
         takeProfit?: number
+        proposalId?: string
       },
       /**
        * Who originated the order. An approved bot proposal is still a bot entry
@@ -2023,12 +2520,26 @@ export default function App() {
        */
       origin: 'manual' | 'bot' = 'manual',
     ): Promise<
-      { ok: true; accepted?: boolean; message?: string } | { ok: false; error: string }
+      | { ok: true; accepted?: boolean; message?: string }
+      | { ok: false; error: string; uncertain?: boolean }
     > => {
       const ins = engine.get(symbol)
       if (!ins) return { ok: false, error: `${symbol} is not a listed instrument.` }
+      if (activeBrokerConn.kind !== 'paper' && !venueSymbol(activeBrokerConn.kind, ins.symbol)) {
+        return {
+          ok: false,
+          error: `${activeBrokerConn.label} does not list ${ins.symbol}. Switch to the paper ledger.`,
+        }
+      }
       if (!Number.isFinite(qty) || qty <= 0)
         return { ok: false, error: 'Enter a quantity above zero.' }
+      if (side === 'sell' && pendingBrokerExitsRef.current.has(ins.symbol)) {
+        return {
+          ok: false,
+          error:
+            'A venue exit for this symbol is still awaiting confirmation. Reconcile it before retrying.',
+        }
+      }
       if (type === 'market' && routingRef.current) {
         return { ok: false, error: 'A broker order is still being processed. Try again shortly.' }
       }
@@ -2047,6 +2558,18 @@ export default function App() {
         if (!Number.isFinite(limit) || limit <= 0) {
           return { ok: false, error: 'Enter a limit price above zero.' }
         }
+        if (!validExitLevels(side, limit, setup?.stopLoss, setup?.takeProfit)) {
+          return {
+            ok: false,
+            error: 'The stop and target are on the wrong side of the limit price.',
+          }
+        }
+        if (activeBrokerConn.kind !== 'paper') {
+          return {
+            ok: false,
+            error: `${activeBrokerConn.label} only accepts market orders here. Switch to the paper ledger for a resting limit order.`,
+          }
+        }
         const order: WorkingOrder = {
           id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           ts: Date.now(),
@@ -2059,6 +2582,9 @@ export default function App() {
           note: '',
           stopLoss: setup?.stopLoss,
           takeProfit: setup?.takeProfit,
+          ...(setup?.strategy ? { strategy: setup.strategy } : {}),
+          ...(setup?.indicators ? { indicators: setup.indicators } : {}),
+          ...(setup?.proposalId ? { proposalId: setup.proposalId } : {}),
         }
         const next = [order, ...ordersRef.current].slice(0, 40)
         ordersRef.current = next
@@ -2066,12 +2592,38 @@ export default function App() {
         return { ok: true }
       }
 
+      if (
+        type === 'market' &&
+        !validExitLevels(side, ins.price, setup?.stopLoss, setup?.takeProfit)
+      ) {
+        return {
+          ok: false,
+          error: 'The stop and target are on the wrong side of the current price.',
+        }
+      }
       const preview = applyOrder(portfolioRef.current, ins.symbol, ins.price, side, qty)
       if (!preview.ok) return preview
 
       let fillQty = qty
       let fillPrice = ins.price
       let fillId: string | undefined
+      const markUncertain = () => {
+        if (!routedExternally) return
+        if (side === 'sell') {
+          pendingBrokerExitsRef.current.add(ins.symbol)
+          return
+        }
+        approvalReservationsRef.current.set(
+          `uncertain-${Date.now()}-${ins.symbol}-${Math.random().toString(36).slice(2, 6)}`,
+          {
+            assetClass: ins.cls,
+            symbol: ins.symbol,
+            notional: fillQty * fillPrice,
+            opensPosition: !(portfolioRef.current.holdings[ins.symbol]?.qty > 0),
+            expiresAt: Date.now() + BROKER_RESERVATION_TTL_MS,
+          },
+        )
+      }
       if (routedExternally) routingRef.current = true
       try {
         if (routedExternally) {
@@ -2094,18 +2646,49 @@ export default function App() {
           brokersRef.current = nextBrokers
           setBrokers(nextBrokers)
           if (!routed.ok) {
+            const uncertain = routed.status === 'unknown'
+            if (uncertain) markUncertain()
             logEvent({ kind: 'order', subject: ins.symbol, detail: routed.message })
-            return { ok: false, error: routed.message }
+            if (uncertain && origin !== 'bot') {
+              stopAutoForReconciliation(
+                'A manual or scripted venue order could not be confirmed. Auto scanning was stopped until reconciliation.',
+              )
+            }
+            return { ok: false, error: routed.message, uncertain }
           }
           if (routed.status === 'accepted') {
+            if (side === 'sell') pendingBrokerExitsRef.current.add(ins.symbol)
+            if (side === 'buy' && origin === 'manual') {
+              approvalReservationsRef.current.set(
+                `manual-${Date.now()}-${ins.symbol}-${Math.random().toString(36).slice(2, 6)}`,
+                {
+                  assetClass: ins.cls,
+                  symbol: ins.symbol,
+                  notional: qty * ins.price,
+                  opensPosition: !(portfolioRef.current.holdings[ins.symbol]?.qty > 0),
+                  expiresAt: Date.now() + BROKER_RESERVATION_TTL_MS,
+                },
+              )
+            }
             logEvent({ kind: 'order', subject: ins.symbol, detail: routed.message })
+            if (origin !== 'bot') {
+              stopAutoForReconciliation(
+                'A manual or scripted venue order was accepted without a confirmed fill. Auto scanning was stopped until reconciliation.',
+              )
+            }
             return { ok: true, accepted: true, message: routed.message }
           }
           if (!routed.filledQty || !routed.averagePrice) {
             const message =
               'The venue response lacked confirmed fill details. Check the venue before retrying.'
+            markUncertain()
             logEvent({ kind: 'order', subject: ins.symbol, detail: message })
-            return { ok: false, error: message }
+            if (origin !== 'bot') {
+              stopAutoForReconciliation(
+                'A manual or scripted venue order could not be confirmed. Auto scanning was stopped until reconciliation.',
+              )
+            }
+            return { ok: false, error: message, uncertain: true }
           }
           fillQty = routed.filledQty
           // Use the venue's per-order average fill instead of a position-level
@@ -2121,13 +2704,40 @@ export default function App() {
           }
         }
 
+        if (!validExitLevels(side, fillPrice, setup?.stopLoss, setup?.takeProfit)) {
+          return {
+            ok: false,
+            error: 'The fill price moved past the stop or target; the order was not booked.',
+          }
+        }
         const result = applyOrder(portfolioRef.current, ins.symbol, fillPrice, side, fillQty)
         if (!result.ok) {
           const message = routedExternally
             ? `The venue confirmed a fill, but it could not be booked locally: ${result.error}. Reconcile before retrying.`
             : result.error
-          if (routedExternally) logEvent({ kind: 'order', subject: ins.symbol, detail: message })
-          return { ok: false, error: message }
+          if (routedExternally) {
+            logEvent({ kind: 'order', subject: ins.symbol, detail: message })
+            if (origin !== 'bot') {
+              stopAutoForReconciliation(
+                'A manual or scripted venue fill could not be booked locally. Auto scanning was stopped until reconciliation.',
+              )
+            }
+            if (side === 'sell') {
+              pendingBrokerExitsRef.current.add(ins.symbol)
+            } else {
+              approvalReservationsRef.current.set(
+                `unbooked-${Date.now()}-${ins.symbol}-${Math.random().toString(36).slice(2, 6)}`,
+                {
+                  assetClass: ins.cls,
+                  symbol: ins.symbol,
+                  notional: fillQty * fillPrice,
+                  opensPosition: !(portfolioRef.current.holdings[ins.symbol]?.qty > 0),
+                  expiresAt: Date.now() + BROKER_RESERVATION_TTL_MS,
+                },
+              )
+            }
+          }
+          return { ok: false, error: message, uncertain: routedExternally }
         }
 
         const fill: Fill = {
@@ -2149,65 +2759,339 @@ export default function App() {
           indicators: setup?.indicators,
           stopLoss: setup?.stopLoss,
           takeProfit: setup?.takeProfit,
+          proposalId: setup?.proposalId,
         }
         if (side === 'sell') pendingBrokerExitsRef.current.delete(ins.symbol)
         portfolioRef.current = result.portfolio
         setPortfolio(result.portfolio)
-        setFills((prev) => [...withMatches([fill]), ...prev].slice(0, 160))
+        recordFills([fill])
         syncExits(result.portfolio, [fill])
         return { ok: true }
       } finally {
+        persistPendingBroker()
         if (routedExternally) routingRef.current = false
       }
     },
-    [engine, activeBrokerConn, logEvent, syncExits, withMatches],
+    [
+      engine,
+      activeBrokerConn,
+      logEvent,
+      persistPendingBroker,
+      stopAutoForReconciliation,
+      syncExits,
+      recordFills,
+    ],
   )
 
-  /** Executes an auto-desk setup immediately, or parks it for approval. */
-  const executeDeskSetup = useCallback(
-    async (proposal: Proposal, mode: 'auto' | 'approval') => {
-      const summary = reviewSummary(proposal.reviews)
-      if (!summary.complete || summary.blocked) {
-        return { ok: false as const, error: reviewBlockReason(proposal.reviews) }
+  /** Executes a batch of auto-desk setups immediately, or parks it for approval. */
+  const executeDeskSetups = useCallback(
+    async (setups: Proposal[], mode: 'auto' | 'approval' | 'mixed') => {
+      if (setups.length === 0) {
+        return { ok: false as const, error: 'No setups were prepared.' }
       }
-      if (mode === 'auto' && !deskIsGreen(proposal.reviews)) {
-        return {
-          ok: false as const,
-          error: `Auto execution needs five approves: ${summary.approve} approve, ${summary.revise} revise, ${summary.reject} reject. Queue it for approval instead.`,
-        }
-      }
-      if (mode === 'approval') {
-        const queued: Proposal = {
+
+      const ready = setups.filter((proposal) => {
+        const summary = reviewSummary(proposal.reviews)
+        return summary.complete && !summary.blocked
+      })
+      const green = ready.filter((proposal) => deskIsGreen(proposal.reviews))
+      const queue = (items: Proposal[]) => {
+        if (items.length === 0) return 0
+        const pendingSymbols = new Set(
+          proposalsRef.current
+            .filter((proposal) => proposal.status === 'pending')
+            .map((proposal) => proposal.symbol),
+        )
+        const fresh = items.filter((proposal) => {
+          if (pendingSymbols.has(proposal.symbol)) return false
+          pendingSymbols.add(proposal.symbol)
+          return true
+        })
+        if (fresh.length === 0) return 0
+        const now = Date.now()
+        const queued = fresh.map((proposal, index) => ({
           ...proposal,
-          id: `agent-${Date.now()}-${proposal.symbol}`,
-          ts: Date.now(),
-          status: 'pending',
-        }
-        setProposals((prev) => [queued, ...prev].slice(0, 20))
+          id: `agent-${now}-${index}-${proposal.symbol}`,
+          ts: now,
+          status: 'pending' as const,
+        }))
+        const next = [...queued, ...proposalsRef.current].slice(0, 40)
+        proposalsRef.current = next
+        setProposals(next)
         logEvent({
           kind: 'order',
-          subject: proposal.symbol,
-          detail: `Agent desk queued ${proposal.strategy ?? 'the best model'} for approval.`,
+          detail: `Agent desk queued ${queued.length} setup${queued.length === 1 ? '' : 's'} for approval.`,
         })
-        return { ok: true as const, message: 'Queued for approval.' }
+        return queued.length
       }
-      const strategy = proposal.strategy ?? botRef.current.strategy
-      const result = await placeOrder(
-        proposal.symbol,
-        proposal.side,
-        proposal.qty,
-        'market',
-        0,
-        {
-          strategy,
-          indicators: proposal.indicators,
-          stopLoss: proposal.stopLoss,
-          takeProfit: proposal.takeProfit,
-        },
-        'bot',
+
+      if (mode === 'approval') {
+        if (ready.length === 0) {
+          return { ok: false as const, error: reviewBlockReason(setups[0]?.reviews) }
+        }
+        const queued = queue(ready)
+        if (queued === 0) {
+          return {
+            ok: false as const,
+            error: 'Those setups are already waiting for approval.',
+          }
+        }
+        setSettings((prev) => {
+          const withApproval = { ...prev, requireApproval: true }
+          saveSettings(withApproval)
+          settingsRef.current = withApproval
+          return withApproval
+        })
+        return {
+          ok: true as const,
+          message: `Queued ${queued} setup${queued === 1 ? '' : 's'} for approval. Auto execution is paused while you review them.`,
+        }
+      }
+
+      if (mode === 'mixed' && green.length === 0) {
+        if (ready.length === 0) {
+          return { ok: false as const, error: reviewBlockReason(setups[0]?.reviews) }
+        }
+        const queued = queue(ready)
+        if (queued === 0) {
+          return {
+            ok: false as const,
+            error: 'Those setups are already waiting for approval.',
+          }
+        }
+        return {
+          ok: true as const,
+          message: `No unanimous setup to fill. Queued ${queued} reviewed setup${queued === 1 ? '' : 's'} for approval.`,
+        }
+      }
+
+      if (green.length === 0) {
+        return {
+          ok: false as const,
+          error:
+            'Auto execution needs five approves on each setup. Queue the batch for approval instead.',
+        }
+      }
+      if (green.length < setups.length) {
+        logEvent({
+          kind: 'block',
+          detail: `Auto desk skipped ${setups.length - green.length} setup${setups.length - green.length === 1 ? '' : 's'} without a unanimous review.`,
+        })
+      }
+
+      let executed = 0
+      let accepted = 0
+      let uncertain = 0
+      const failures: string[] = []
+      const now = Date.now()
+      const entriesBefore = entriesToday(historyRef.current, now)
+      const routedToVenue = activeBrokerConn.kind !== 'paper'
+      const activeReservations = [...approvalReservationsRef.current.values()].filter(
+        (entry) => entry.expiresAt > now,
       )
-      if (!result.ok) return result
-      const next = { ...botRef.current, strategy, running: true }
+      const reservedSymbols = new Set(activeReservations.map((entry) => entry.symbol))
+      const approvalReservedClass = new Map<AssetClass, number>()
+      for (const entry of activeReservations) {
+        approvalReservedClass.set(
+          entry.assetClass,
+          (approvalReservedClass.get(entry.assetClass) ?? 0) + entry.notional,
+        )
+      }
+      const approvalReservedExposure = activeReservations.reduce(
+        (sum, entry) => sum + entry.notional,
+        0,
+      )
+      const approvalReservedPositions = activeReservations.filter(
+        (entry) => entry.opensPosition,
+      ).length
+      let reservedExposure = 0
+      let reservedPositions = 0
+      let reservedTrades = 0
+      const reservedClass = new Map<AssetClass, number>()
+      const stopForReconciliation = () => {
+        const stopped = { ...botRef.current, running: false }
+        botRef.current = stopped
+        setBot(stopped)
+        setSettings((prev) => {
+          const withApproval = { ...prev, requireApproval: true }
+          saveSettings(withApproval)
+          settingsRef.current = withApproval
+          return withApproval
+        })
+      }
+
+      for (const proposal of green) {
+        const instrument = engine.get(proposal.symbol)
+        if (!instrument) {
+          failures.push(`${proposal.symbol}: not a listed instrument`)
+          continue
+        }
+        if (reservedSymbols.has(proposal.symbol)) {
+          failures.push(`${proposal.symbol}: a venue buy is still awaiting confirmation`)
+          continue
+        }
+        const drift = Math.abs(instrument.price / proposal.price - 1) * 100
+        if (drift > settingsRef.current.maxDriftPct) {
+          failures.push(`${proposal.symbol}: price moved ${drift.toFixed(2)}% since the setup`)
+          continue
+        }
+
+        const holdings = Object.entries(portfolioRef.current.holdings).filter(
+          ([, held]) => held.qty > 1e-8,
+        )
+        const currentExposure = holdings.reduce((sum, [symbol, held]) => {
+          const heldInstrument = engine.get(symbol)
+          return heldInstrument ? sum + held.qty * heldInstrument.price : sum
+        }, 0)
+        const currentClassExposure = holdings.reduce((sum, [symbol, held]) => {
+          const heldInstrument = engine.get(symbol)
+          return heldInstrument?.cls === instrument.cls
+            ? sum + held.qty * heldInstrument.price
+            : sum
+        }, 0)
+        const opensPosition = !(portfolioRef.current.holdings[proposal.symbol]?.qty > 1e-8)
+        const proposedNotional = proposal.qty * instrument.price
+        const gate = checkBotEntry({
+          instrument,
+          proposedNotional,
+          currentClassExposure,
+          reservedClassExposure:
+            (reservedClass.get(instrument.cls) ?? 0) +
+            (approvalReservedClass.get(instrument.cls) ?? 0),
+          currentExposure,
+          reservedExposure: reservedExposure + approvalReservedExposure,
+          currentPositions: holdings.length,
+          reservedPositions: reservedPositions + approvalReservedPositions,
+          tradesToday: entriesBefore + executed,
+          reservedTradesToday: reservedTrades + activeReservations.length,
+          opensPosition,
+          equity: equityOf(portfolioRef.current),
+          limits: settingsRef.current.limits,
+          riskBlocks: riskBlocksRef.current.filter((block) => block.code !== 'graduation'),
+          now,
+          requiresVerifiedHistory: routedToVenue,
+          requiresLiveQuote: routedToVenue,
+        })
+        if (gate) {
+          logEvent({ kind: gate.kind, subject: proposal.symbol, detail: gate.reason })
+          failures.push(`${proposal.symbol}: ${gate.reason}`)
+          continue
+        }
+
+        const strategy = proposal.strategy ?? botRef.current.strategy
+        const result = await placeOrder(
+          proposal.symbol,
+          proposal.side,
+          proposal.qty,
+          'market',
+          0,
+          {
+            strategy,
+            indicators: proposal.indicators,
+            stopLoss: proposal.stopLoss,
+            takeProfit: proposal.takeProfit,
+            proposalId: proposal.id,
+          },
+          'bot',
+        )
+        if (result.ok) {
+          if (result.accepted) {
+            accepted += 1
+            if (proposal.side === 'buy') {
+              approvalReservationsRef.current.set(
+                `desk-${Date.now()}-${proposal.symbol}-${Math.random().toString(36).slice(2, 6)}`,
+                {
+                  assetClass: instrument.cls,
+                  symbol: proposal.symbol,
+                  notional: proposedNotional,
+                  opensPosition,
+                  expiresAt: Date.now() + BROKER_RESERVATION_TTL_MS,
+                },
+              )
+              reservedSymbols.add(proposal.symbol)
+            }
+            reservedExposure += proposedNotional
+            reservedClass.set(
+              instrument.cls,
+              (reservedClass.get(instrument.cls) ?? 0) + proposedNotional,
+            )
+            if (opensPosition) reservedPositions += 1
+            reservedTrades += 1
+          } else {
+            executed += 1
+          }
+        } else {
+          failures.push(`${proposal.symbol}: ${result.error}`)
+          if (result.uncertain) {
+            uncertain += 1
+            reservedSymbols.add(proposal.symbol)
+            reservedExposure += proposedNotional
+            reservedClass.set(
+              instrument.cls,
+              (reservedClass.get(instrument.cls) ?? 0) + proposedNotional,
+            )
+            if (opensPosition) reservedPositions += 1
+            reservedTrades += 1
+          }
+        }
+      }
+
+      persistPendingBroker()
+      const queued =
+        mode === 'mixed' ? queue(ready.filter((proposal) => !deskIsGreen(proposal.reviews))) : 0
+      const acceptedNote =
+        accepted > 0
+          ? ` ${accepted} venue order${accepted === 1 ? '' : 's'} accepted but not confirmed; auto desk stays off until you confirm the fill.`
+          : ''
+      if (uncertain > 0) {
+        stopForReconciliation()
+        logEvent({
+          kind: 'trade',
+          detail: `Venue outcome for ${uncertain} order${uncertain === 1 ? '' : 's'} could not be confirmed. Auto execution was stopped until reconciliation.`,
+        })
+        return {
+          ok: true as const,
+          message:
+            `${executed > 0 ? `Filled ${executed} setup${executed === 1 ? '' : 's'}.` : ''}${queued > 0 ? ` Queued ${queued} reviewed setup${queued === 1 ? '' : 's'} for approval.` : ''} ${uncertain} venue order${uncertain === 1 ? '' : 's'} could not be confirmed; auto desk stays off until reconciliation.${acceptedNote}${failures.length > 0 ? ` Check: ${failures.slice(0, 2).join(' · ')}` : ''}`.trim(),
+        }
+      }
+      if (executed === 0) {
+        if (accepted > 0) {
+          stopForReconciliation()
+          logEvent({
+            kind: 'trade',
+            detail: `Venue accepted ${accepted} order${accepted === 1 ? '' : 's'} without a confirmed fill. Auto execution was stopped until reconciliation.`,
+          })
+          return {
+            ok: true as const,
+            message: `Venue accepted ${accepted} order${accepted === 1 ? '' : 's'}.${queued > 0 ? ` Queued ${queued} reviewed setup${queued === 1 ? '' : 's'} for approval.` : ''} Auto desk stays off until you confirm the fill.`,
+          }
+        }
+        if (queued > 0) {
+          return {
+            ok: true as const,
+            message: `Could not fill a unanimous setup${failures.length > 0 ? ` (${failures[0]})` : ''}. Queued ${queued} reviewed setup${queued === 1 ? '' : 's'} for approval.`,
+          }
+        }
+        return {
+          ok: false as const,
+          error: failures[0] ?? 'The auto desk could not fill any of the prepared setups.',
+        }
+      }
+
+      if (accepted > 0) {
+        stopForReconciliation()
+        logEvent({
+          kind: 'trade',
+          detail: `Agent desk filled ${executed}/${green.length} setups; ${accepted} venue order${accepted === 1 ? '' : 's'} await confirmation. Auto scanning was stopped until reconciliation.`,
+        })
+        return {
+          ok: true as const,
+          message: `Filled ${executed}/${green.length} unanimous setup${green.length === 1 ? '' : 's'}.${queued > 0 ? ` Queued ${queued} reviewed setup${queued === 1 ? '' : 's'} for approval.` : ''}${acceptedNote}${failures.length > 0 ? ` Failed: ${failures.slice(0, 2).join(' · ')}` : ''}`,
+        }
+      }
+
+      const next = { ...botRef.current, strategyMode: 'market-fit' as const, running: true }
       botRef.current = next
       setBot(next)
       setSettings((prev) => {
@@ -2218,17 +3102,102 @@ export default function App() {
       })
       logEvent({
         kind: 'trade',
-        subject: proposal.symbol,
-        detail: `Agent desk executed ${strategy} on ${proposal.symbol} and started the auto desk.`,
+        detail: `Agent desk filled ${executed}/${green.length} setups${queued > 0 ? ` and queued ${queued} for approval` : ''}, then armed market-fit auto scanning.`,
       })
       return {
         ok: true as const,
-        message: result.accepted
-          ? `Sent to the venue; auto desk is scanning with ${strategy}.`
-          : `Executed on the paper ledger; auto desk is scanning with ${strategy}.`,
+        message: `Filled ${executed}/${green.length} unanimous setup${green.length === 1 ? '' : 's'}${queued > 0 ? ` and queued ${queued} for approval` : ''}. Auto desk is live and scanning the enabled markets for more within your risk settings.${failures.length > 0 ? ` Failed: ${failures.slice(0, 2).join(' · ')}` : ''}`,
       }
     },
-    [logEvent, placeOrder],
+    [activeBrokerConn, engine, equityOf, logEvent, persistPendingBroker, placeOrder],
+  )
+
+  /**
+   * The one reviewed-order path used by the ticket, generated scripts and the
+   * in-page API. It records/reuses the five-agent review, enforces the block,
+   * places the order with the reviewed levels and settles the review on failure.
+   */
+  const reviewAndPlace = useCallback(
+    async (
+      symbol: string,
+      side: Side,
+      qty: number,
+      type: OrderType,
+      limit: number,
+      setup?: {
+        strategy: StrategyId
+        indicators?: IndicatorReading[]
+        stopLoss?: number
+        takeProfit?: number
+        proposalId?: string
+      },
+      prepared?: Proposal,
+    ): Promise<
+      | {
+          ok: true
+          accepted?: boolean
+          message?: string
+          reviews?: ProposalReview[]
+          levels?: { stopLoss: number; takeProfit: number; rr: number }
+        }
+      | {
+          ok: false
+          error: string
+          blocked?: boolean
+          reviews?: ProposalReview[]
+          levels?: { stopLoss: number; takeProfit: number; rr: number }
+        }
+    > => {
+      const reviewed =
+        prepared ??
+        reviewManualOrder(
+          symbol,
+          side,
+          qty,
+          type,
+          limit,
+          setup as
+            | {
+                strategy: StrategyId
+                indicators?: IndicatorReading[]
+                stopLoss?: number
+                takeProfit?: number
+              }
+            | undefined,
+        )
+      if (!reviewed) return placeOrder(symbol, side, qty, type, limit, setup)
+      if (prepared) recordAgentOpinion(prepared)
+      const summary = reviewSummary(reviewed.reviews)
+      const blocked = summary.blocked || !summary.complete
+      const levels =
+        reviewed.stopLoss && reviewed.takeProfit
+          ? {
+              stopLoss: reviewed.stopLoss,
+              takeProfit: reviewed.takeProfit,
+              rr: reviewed.rr ?? 0,
+            }
+          : undefined
+      if (blocked) {
+        settleAgentOpinion(reviewed.id, 'blocked')
+        return {
+          ok: false,
+          error: reviewBlockReason(reviewed.reviews),
+          blocked: true,
+          reviews: reviewed.reviews,
+          levels,
+        }
+      }
+      const result = await placeOrder(symbol, side, qty, type, limit, {
+        ...setup,
+        strategy: setup?.strategy ?? reviewed.strategy ?? botRef.current.strategy,
+        stopLoss: reviewed.stopLoss ?? setup?.stopLoss,
+        takeProfit: reviewed.takeProfit ?? setup?.takeProfit,
+        proposalId: reviewed.id,
+      })
+      if (!result.ok) settleAgentOpinion(reviewed.id, 'expired')
+      return { ...result, reviews: reviewed.reviews, levels }
+    },
+    [placeOrder, reviewManualOrder],
   )
 
   const submitOrder = useCallback(
@@ -2237,7 +3206,13 @@ export default function App() {
       qty: number,
       type: OrderType,
       limit: number,
-      setup?: { strategy: StrategyId; indicators: IndicatorReading[] },
+      setup?: {
+        strategy: StrategyId
+        indicators: IndicatorReading[]
+        stopLoss?: number
+        takeProfit?: number
+        proposalId?: string
+      },
     ): Promise<
       | {
           ok: true
@@ -2251,48 +3226,21 @@ export default function App() {
           levels?: { stopLoss: number; takeProfit: number; rr: number }
         }
     > => {
-      const reviewed = reviewManualOrder(selected, side, qty, type, limit, setup)
-      if (reviewed) {
-        const summary = reviewSummary(reviewed.reviews)
-        const blocked = summary.blocked || !summary.complete
+      const outcome = await reviewAndPlace(selected, side, qty, type, limit, setup)
+      if (outcome.reviews) {
+        const summary = reviewSummary(outcome.reviews)
         logEvent({
-          kind: blocked ? 'block' : 'order',
+          kind: !outcome.ok && outcome.blocked ? 'block' : 'order',
           subject: selected,
-          detail: blocked
-            ? reviewBlockReason(reviewed.reviews)
-            : `Desk review released the manual entry: ${summary.approve} approve · ${summary.revise} revise · 0 reject.`,
+          detail:
+            !outcome.ok && outcome.blocked
+              ? outcome.error
+              : `Desk review released the manual entry: ${summary.approve} approve · ${summary.revise} revise · 0 reject.`,
         })
-        const levels =
-          reviewed.stopLoss && reviewed.takeProfit
-            ? {
-                stopLoss: reviewed.stopLoss,
-                takeProfit: reviewed.takeProfit,
-                rr: reviewed.rr ?? 0,
-              }
-            : undefined
-        if (blocked) {
-          return {
-            ok: false,
-            error: reviewBlockReason(reviewed.reviews),
-            reviews: reviewed.reviews,
-            levels,
-          }
-        }
-        const reviewedSetup =
-          reviewed.stopLoss && reviewed.takeProfit
-            ? {
-                ...setup,
-                strategy: setup?.strategy ?? reviewed.strategy ?? botRef.current.strategy,
-                stopLoss: reviewed.stopLoss,
-                takeProfit: reviewed.takeProfit,
-              }
-            : setup
-        const result = await placeOrder(selected, side, qty, type, limit, reviewedSetup)
-        return { ...result, reviews: reviewed.reviews, levels }
       }
-      return placeOrder(selected, side, qty, type, limit, setup)
+      return outcome
     },
-    [logEvent, placeOrder, reviewManualOrder, selected],
+    [logEvent, reviewAndPlace, selected],
   )
 
   const closeSymbol = useCallback(
@@ -2306,7 +3254,13 @@ export default function App() {
 
   /** Records a proposal's outcome with a line explaining it. */
   const settleProposal = useCallback((id: string, status: Proposal['status'], note: string) => {
-    setProposals((prev) => prev.map((p) => (p.id === id ? { ...p, status, note } : p)))
+    // Update the ref with the state so a fast second click cannot approve the
+    // same proposal again before React commits the status change.
+    const next = proposalsRef.current.map((p) => (p.id === id ? { ...p, status, note } : p))
+    proposalsRef.current = next
+    setProposals(next)
+    if (status === 'skipped') settleAgentOpinion(id, 'skipped')
+    else if (status === 'expired') settleAgentOpinion(id, 'expired')
   }, [])
 
   const skipProposal = useCallback(
@@ -2323,16 +3277,18 @@ export default function App() {
       const proposal = proposalsRef.current.find((p) => p.id === id)
       if (!proposal || proposal.status !== 'pending' || approvingProposalIdsRef.current.has(id))
         return
-      const review = reviewSummary(proposal.reviews)
-      if (!review.complete || review.blocked) {
-        logEvent({
-          kind: 'block',
-          subject: proposal.symbol,
-          detail: review.blocked
-            ? 'Approval blocked: at least one desk agent rejected this proposal.'
-            : 'Approval blocked: the five-agent desk review is incomplete.',
-        })
-        return
+      if (proposal.side !== 'sell') {
+        const review = reviewSummary(proposal.reviews)
+        if (!review.complete || review.blocked) {
+          logEvent({
+            kind: 'block',
+            subject: proposal.symbol,
+            detail: review.blocked
+              ? 'Approval blocked: at least one desk agent rejected this proposal.'
+              : 'Approval blocked: the five-agent desk review is incomplete.',
+          })
+          return
+        }
       }
       approvingProposalIdsRef.current.add(id)
       try {
@@ -2344,8 +3300,10 @@ export default function App() {
         const notional = proposal.qty * ins.price
         let reservation: {
           assetClass: AssetClass
+          symbol: string
           notional: number
           opensPosition: boolean
+          expiresAt: number
         } | null = null
         if (proposal.side === 'buy') {
           const holdings = Object.entries(portfolioRef.current.holdings).filter(
@@ -2360,7 +3318,18 @@ export default function App() {
             return heldInstrument ? sum + holding.qty * heldInstrument.price : sum
           }, 0)
           const opensPosition = !portfolioRef.current.holdings[ins.symbol]
-          const activeReservations = [...approvalReservationsRef.current.values()]
+          const now = Date.now()
+          const activeReservations = [...approvalReservationsRef.current.values()].filter(
+            (entry) => entry.expiresAt > now,
+          )
+          if (activeReservations.some((entry) => entry.symbol === ins.symbol)) {
+            settleProposal(
+              id,
+              'expired',
+              'A venue buy for this symbol is still awaiting confirmation.',
+            )
+            return
+          }
           const reservedClassExposure = activeReservations
             .filter((entry) => entry.assetClass === ins.cls)
             .reduce((sum, entry) => sum + entry.notional, 0)
@@ -2370,7 +3339,6 @@ export default function App() {
           )
           const reservedPositions = activeReservations.filter((entry) => entry.opensPosition).length
           const reservedTradesToday = activeReservations.length
-          const now = Date.now()
           const venue = botRef.current.routeToBroker
             ? brokersRef.current.find((broker) => broker.id === activeBrokerRef.current)
             : undefined
@@ -2383,7 +3351,7 @@ export default function App() {
             reservedExposure,
             currentPositions: holdings.length,
             reservedPositions,
-            tradesToday: entriesToday(tradeHistory, now),
+            tradesToday: entriesToday(historyRef.current, now),
             reservedTradesToday,
             opensPosition,
             equity: equityOf(portfolioRef.current),
@@ -2398,7 +3366,13 @@ export default function App() {
             settleProposal(id, 'expired', gate.reason)
             return
           }
-          reservation = { assetClass: ins.cls, notional, opensPosition }
+          reservation = {
+            assetClass: ins.cls,
+            symbol: ins.symbol,
+            notional,
+            opensPosition,
+            expiresAt: now + BROKER_RESERVATION_TTL_MS,
+          }
         }
         const drift = Math.abs(ins.price / proposal.price - 1) * 100
         if (drift > settingsRef.current.maxDriftPct) {
@@ -2423,10 +3397,28 @@ export default function App() {
               indicators: proposal.indicators,
               stopLoss: proposal.stopLoss,
               takeProfit: proposal.takeProfit,
+              proposalId: proposal.id,
             },
             'bot',
           )
           keepReservation = Boolean(result.ok && result.accepted && reservation)
+          if ((result.ok && result.accepted) || (!result.ok && result.uncertain)) {
+            const stopped = { ...botRef.current, running: false }
+            botRef.current = stopped
+            setBot(stopped)
+            setSettings((prev) => {
+              const withApproval = { ...prev, requireApproval: true }
+              saveSettings(withApproval)
+              settingsRef.current = withApproval
+              return withApproval
+            })
+            logEvent({
+              kind: 'trade',
+              detail: result.ok
+                ? 'An approved venue order was accepted without a confirmed fill. Auto scanning was stopped until reconciliation.'
+                : 'An approved venue order could not be confirmed as filled. Auto scanning was stopped until reconciliation.',
+            })
+          }
           settleProposal(
             id,
             result.ok ? (result.accepted ? 'accepted' : 'approved') : 'expired',
@@ -2440,20 +3432,33 @@ export default function App() {
           if (!keepReservation) approvalReservationsRef.current.delete(id)
         }
       } finally {
+        persistPendingBroker()
         approvingProposalIdsRef.current.delete(id)
       }
     },
-    [engine, placeOrder, settleProposal, equityOf, logEvent, tradeHistory],
+    [engine, placeOrder, persistPendingBroker, settleProposal, equityOf, logEvent],
   )
 
   /** Applies generated script steps in order and reports what happened. */
   const runScript = useCallback(
-    async (steps: ScriptStep[]): Promise<string[]> => {
+    async (steps: ScriptStep[], prepared?: Proposal): Promise<string[]> => {
       const log: string[] = []
+      // A sweep ticket already carries the exact five-agent review shown on
+      // screen. Use that review for its order instead of silently reviewing
+      // the same setup a second time with different state.
+      let pendingPrepared = prepared
       for (const step of steps) {
         switch (step.kind) {
           case 'order': {
-            const strategy = botRef.current.strategy
+            const usePrepared =
+              pendingPrepared &&
+              step.symbol === pendingPrepared.symbol &&
+              step.side === pendingPrepared.side &&
+              Math.abs(step.qty - Math.abs(pendingPrepared.qty)) < 1e-9
+                ? pendingPrepared
+                : null
+            if (usePrepared) pendingPrepared = undefined
+            const strategy = usePrepared?.strategy ?? botRef.current.strategy
             const risk = riskFor(botRef.current, strategy)
             const ins = engine.get(step.symbol)
             const entry = step.limit ?? ins?.price ?? 0
@@ -2466,36 +3471,20 @@ export default function App() {
                 ? entry * (1 + risk.takeProfitPct / 100)
                 : entry * (1 - risk.takeProfitPct / 100)
             const setup = step.side === 'buy' ? { strategy, stopLoss, takeProfit } : undefined
-            const reviewed = reviewManualOrder(
+            const result = await reviewAndPlace(
               step.symbol,
               step.side,
               step.qty,
               step.limit ? 'limit' : 'market',
               step.limit ?? 0,
               setup,
-            )
-            const blocked = reviewBlockReason(reviewed?.reviews)
-            if (blocked) {
-              log.push(blocked)
-              logEvent({ kind: 'block', subject: step.symbol, detail: blocked })
-              break
-            }
-            const result = await placeOrder(
-              step.symbol,
-              step.side,
-              step.qty,
-              step.limit ? 'limit' : 'market',
-              step.limit ?? 0,
-              reviewed?.stopLoss && reviewed.takeProfit
-                ? {
-                    strategy,
-                    stopLoss: reviewed.stopLoss,
-                    takeProfit: reviewed.takeProfit,
-                  }
-                : setup,
+              usePrepared ?? undefined,
             )
             if (!result.ok) {
               log.push(`${step.symbol}: ${result.error}`)
+              if (result.blocked) {
+                logEvent({ kind: 'block', subject: step.symbol, detail: result.error })
+              }
             } else if (step.limit) {
               log.push(
                 `Resting ${step.side} of ${step.qty} ${step.symbol} at ${step.limit} — it fills when the market trades through.`,
@@ -2545,7 +3534,9 @@ export default function App() {
           case 'route': {
             if (step.to === 'paper') {
               routeBroker(PAPER_BROKER_ID)
-              setBot((prev) => ({ ...prev, routeToBroker: false }))
+              const next = { ...botRef.current, routeToBroker: false }
+              botRef.current = next
+              setBot(next)
               log.push('Orders route to the paper ledger.')
             } else {
               const venue = brokersRef.current.find(
@@ -2555,7 +3546,9 @@ export default function App() {
                 log.push('No linked broker to route to — connect one first.')
               } else {
                 routeBroker(venue.id)
-                setBot((prev) => ({ ...prev, routeToBroker: true }))
+                const next = { ...botRef.current, routeToBroker: true }
+                botRef.current = next
+                setBot(next)
                 log.push(`Orders route to ${venue.label}.`)
               }
             }
@@ -2565,50 +3558,18 @@ export default function App() {
       }
       return log
     },
-    [engine, placeOrder, closeSymbol, routeBroker, reviewManualOrder, logEvent],
+    [engine, closeSymbol, routeBroker, reviewAndPlace, logEvent],
   )
 
   // The API generated scripts call, kept fresh through a ref.
   const apiRef = useRef<KestrelApi | null>(null)
   apiRef.current = {
     order: async (symbol, side, qty) => {
-      const reviewed = reviewManualOrder(symbol, side, qty, 'market', 0)
-      const blocked = reviewBlockReason(reviewed?.reviews)
-      if (blocked) throw new Error(blocked)
-      const result = await placeOrder(
-        symbol,
-        side,
-        qty,
-        'market',
-        0,
-        side === 'buy'
-          ? {
-              strategy: botRef.current.strategy,
-              stopLoss: reviewed?.stopLoss,
-              takeProfit: reviewed?.takeProfit,
-            }
-          : undefined,
-      )
+      const result = await reviewAndPlace(symbol, side, qty, 'market', 0)
       if (!result.ok) throw new Error(result.error)
     },
     limit: async (symbol, side, qty, limitPrice) => {
-      const reviewed = reviewManualOrder(symbol, side, qty, 'limit', limitPrice)
-      const blocked = reviewBlockReason(reviewed?.reviews)
-      if (blocked) throw new Error(blocked)
-      const result = await placeOrder(
-        symbol,
-        side,
-        qty,
-        'limit',
-        limitPrice,
-        side === 'buy'
-          ? {
-              strategy: botRef.current.strategy,
-              stopLoss: reviewed?.stopLoss,
-              takeProfit: reviewed?.takeProfit,
-            }
-          : undefined,
-      )
+      const result = await reviewAndPlace(symbol, side, qty, 'limit', limitPrice)
       if (!result.ok) throw new Error(result.error)
     },
     close: async (symbol) => {
@@ -2664,10 +3625,12 @@ export default function App() {
   }, [])
 
   const cancelOrder = (id: string) => {
-    const next = ordersRef.current.map((order) =>
-      order.id === id
-        ? { ...order, status: 'cancelled' as const, note: 'Cancelled by you' }
-        : order,
+    const order = ordersRef.current.find((entry) => entry.id === id)
+    if (order?.proposalId) settleAgentOpinion(order.proposalId, 'expired')
+    const next = ordersRef.current.map((entry) =>
+      entry.id === id
+        ? { ...entry, status: 'cancelled' as const, note: 'Cancelled by you' }
+        : entry,
     )
     ordersRef.current = next
     setOrders(next)
@@ -2796,8 +3759,12 @@ export default function App() {
   }
 
   const resetAccount = () => {
-    if (routingRef.current) {
-      window.alert('Wait for the broker order to finish before resetting the account.')
+    if (
+      routingRef.current ||
+      pendingBrokerExitsRef.current.size > 0 ||
+      approvalReservationsRef.current.size > 0
+    ) {
+      window.alert('Reconcile pending broker orders before resetting the account.')
       return
     }
     if (!window.confirm('Reset the account to $100,000, clear fills and cancel working orders?'))
@@ -2807,6 +3774,7 @@ export default function App() {
     cooldownsRef.current = {}
     setPortfolio(fresh)
     setFills([])
+    historyRef.current = []
     setTradeHistory([])
     setOrders([])
     ordersRef.current = []
@@ -2814,33 +3782,75 @@ export default function App() {
     setExits({})
     setEquitySeries([])
     setFlows([])
+    setBotActivity([])
+    noVenueExitWarningRef.current.clear()
+    brokerExitRetryAtRef.current.clear()
     setProposals([])
+    proposalsRef.current = []
+    approvalReservationsRef.current.clear()
+    pendingBrokerExitsRef.current.clear()
+    persistPendingBroker()
+    approvingProposalIdsRef.current.clear()
     const freshAnchor = newDayAnchor(START_CASH, Date.now())
     governorRef.current = freshAnchor
     dayAnchorRef.current = freshAnchor
     setGovernor(freshAnchor)
     auditRef.current = []
     setAuditLog([])
-    setBot((prev) => ({ ...prev, running: false }))
+    const stopped = { ...botRef.current, running: false }
+    botRef.current = stopped
+    setBot(stopped)
     logEvent({ kind: 'order', detail: 'Reset the paper account to $100,000.' })
   }
 
-  const updateBot = (patch: Partial<BotConfig>) => setBot((prev) => ({ ...prev, ...patch }))
+  const updateBot = (patch: Partial<BotConfig>) => {
+    const next = { ...botRef.current, ...patch }
+    botRef.current = next
+    setBot(next)
+  }
+
+  const reloadForAccount = () => {
+    if (import.meta.env.MODE !== 'test') window.location.reload()
+  }
 
   const signIn = (next: Profile) => {
     saveProfile(next)
     setProfile(next)
+    reloadForAccount()
   }
 
   const updateProfile = (next: Profile) => {
-    saveProfile(next)
-    setProfile(next)
+    const name = next.name.trim()
+    const email = next.email.trim().toLowerCase()
+    if (!name) throw new Error('Enter a name for this profile.')
+    if (next.provider === 'password' && !email) {
+      throw new Error('A local password profile needs its sign-in email.')
+    }
+    if (email && !validEmail(email)) throw new Error('Enter a valid email address.')
+    const safe =
+      next.provider === 'password' && next.email
+        ? updateLocalAccountName(next.email, name)
+        : { ...next, name, email }
+    saveProfile(safe)
+    setProfile(safe)
+  }
+
+  const changePassword = async (currentPassword: string, newPassword: string) => {
+    if (!profile || profile.provider !== 'password') {
+      throw new Error('Only a local password account can change its password here.')
+    }
+    await changeLocalPassword(profile.email, currentPassword, newPassword)
   }
 
   const signOut = () => {
     clearProfile()
+    const stopped = { ...botRef.current, running: false }
+    botRef.current = stopped
+    setBot(stopped)
     setProfile(null)
+    setBillingNotice('')
     setView('trade')
+    reloadForAccount()
   }
 
   const commitSubscription = (next: BillingState) => {
@@ -2857,8 +3867,13 @@ export default function App() {
   }
 
   const cancelBillingPlan = () => {
+    if (!subscription || subscription.plan === 'scout') return
+    if (subscription.provider !== 'mock') {
+      setBillingNotice('Manage or cancel a live plan in the provider portal.')
+      return
+    }
     commitSubscription(cancelSubscriptionState(subscription.provider))
-    setBillingNotice('Plan canceled. The desk is back on Scout.')
+    setBillingNotice('Test plan canceled. The desk is back on Scout.')
   }
 
   const settleCheckout = async (
@@ -2868,14 +3883,16 @@ export default function App() {
   ) => {
     let claimError = ''
     if (completion.reference) {
+      const reference = completion.reference.trim()
+      const email = profile?.email.trim().toLowerCase() ?? ''
+      if (reference && email && subscription.provider !== 'mock') {
+        savePendingBillingClaim({ provider: subscription.provider, reference, email })
+      }
       setBillingNotice('Confirming payment with the billing backend...')
       try {
-        const claimed = await claimBilling(
-          subscription.provider,
-          completion.reference,
-          profile?.email ?? '',
-        )
+        const claimed = await claimBilling(subscription.provider, reference, email)
         if (claimed) {
+          clearPendingBillingClaim()
           commitSubscription(claimed)
           const name = PLANS.find((entry) => entry.id === claimed.plan)?.name ?? claimed.plan
           setBillingNotice(`${name} plan active. Payment verified.`)
@@ -2901,6 +3918,9 @@ export default function App() {
 
   const startCheckout = async (plan: PaidPlanId, cycle: BillingCycle) => {
     if (!profile) throw new Error('Sign in before starting checkout.')
+    if (!profile.email.trim()) {
+      throw new Error('Add an email to your profile before starting checkout.')
+    }
     setBillingNotice('')
     if (subscription.provider === 'paddle') {
       await openPaddleCheckout(plan, cycle, profile.email, (completion) => {
@@ -2920,6 +3940,70 @@ export default function App() {
     }
     return 'Test mode: use the local checkout below.'
   }
+
+  // A provider redirect returns here without a client callback. Never trust the
+  // query as proof of payment: verify a reference with the backend, otherwise
+  // wait for the signed webhook to update the entitlement. A reference that
+  // failed to verify is kept and retried on the next load.
+  useEffect(() => {
+    if (!profile) return
+    const returned = readBillingReturn()
+    const pending = loadPendingBillingClaim()
+    if (returned) clearBillingReturn()
+    if (returned && !returned.reference) {
+      setBillingNotice(
+        'Payment received. Access will activate when the signed provider webhook confirms it.',
+      )
+      return
+    }
+    const email = profile.email.trim().toLowerCase()
+    const retrying = !returned
+    const reference = returned?.reference || pending?.reference || ''
+    if (!reference) return
+    if (subscription.provider === 'mock' || !email) {
+      setBillingNotice(
+        'Payment received. Access will activate when the signed provider webhook confirms it.',
+      )
+      return
+    }
+    if (
+      !returned &&
+      pending &&
+      (pending.provider !== subscription.provider || pending.email !== email)
+    ) {
+      return
+    }
+    savePendingBillingClaim({ provider: subscription.provider, reference, email })
+    let cancelled = false
+    setBillingNotice(
+      retrying
+        ? 'Retrying payment verification with the billing backend...'
+        : 'Confirming payment with the billing backend...',
+    )
+    void claimBilling(subscription.provider, reference, email)
+      .then((claimed) => {
+        if (cancelled) return
+        if (!claimed) {
+          setBillingNotice(
+            'Payment received. Access will activate when the signed provider webhook confirms it.',
+          )
+          return
+        }
+        clearPendingBillingClaim()
+        commitSubscription(claimed)
+        const name = PLANS.find((entry) => entry.id === claimed.plan)?.name ?? claimed.plan
+        setBillingNotice(`${name} plan active. Payment verified.`)
+      })
+      .catch((error) => {
+        if (cancelled) return
+        setBillingNotice(
+          `${error instanceof Error ? error.message : 'Payment verification failed.'} The reference is saved and will retry on the next load. If payment succeeded, contact support with your receipt.`,
+        )
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [profile, subscription.provider])
 
   const changeSettings = (patch: Partial<Settings>) => {
     setSettings((prev) => {
@@ -2951,12 +4035,16 @@ export default function App() {
   const autoOn = bot.running && !settings.requireApproval
   const toggleAutoExecute = () => {
     if (autoOn) {
-      setBot((prev) => ({ ...prev, running: false }))
+      const next = { ...botRef.current, running: false }
+      botRef.current = next
+      setBot(next)
       changeSettings({ requireApproval: true })
       return
     }
     changeSettings({ requireApproval: false })
-    setBot((prev) => ({ ...prev, running: true }))
+    const next = { ...botRef.current, running: true }
+    botRef.current = next
+    setBot(next)
   }
 
   // Hold the screen awake while the bot is armed. Wake Lock is the closest a
@@ -2987,10 +4075,23 @@ export default function App() {
   }, [autoOn, logEvent])
 
   /** Puts a whole saved terminal in place, refs included, so the next tick sees it. */
-  const applyState = (next: StoredState) => {
+  const applyState = (next: StoredState): boolean => {
+    if (
+      routingRef.current ||
+      pendingBrokerExitsRef.current.size > 0 ||
+      approvalReservationsRef.current.size > 0
+    ) {
+      logEvent({
+        kind: 'order',
+        detail: 'Reconcile pending broker orders before restoring a snapshot.',
+      })
+      return false
+    }
+    deskSnapshotRef.current = next
     portfolioRef.current = next.portfolio
     setPortfolio(next.portfolio)
     setFills(next.fills)
+    historyRef.current = next.history
     setTradeHistory(next.history)
     botRef.current = next.bot
     setBot(next.bot)
@@ -3010,7 +4111,15 @@ export default function App() {
     governorRef.current = next.governor
     setGovernor(next.governor)
     setFlows(next.flows)
+    setBotActivity([])
+    setProposals([])
+    proposalsRef.current = []
     cooldownsRef.current = {}
+    approvalReservationsRef.current.clear()
+    pendingBrokerExitsRef.current.clear()
+    persistPendingBroker()
+    approvingProposalIdsRef.current.clear()
+    return true
   }
 
   const exportState = () => {
@@ -3036,7 +4145,21 @@ export default function App() {
             app: 'kestrel',
             version: SCHEMA_VERSION,
             savedAt: new Date().toISOString(),
-            state: { version: SCHEMA_VERSION, ...saved },
+            state: {
+              version: SCHEMA_VERSION,
+              ...saved,
+              settings,
+              alerts: alerts.slice(0, 200),
+              favorites: favorites.slice(0, 200),
+              stocks: loadExtraStocks(),
+              chart: {
+                symbol: selected,
+                range,
+                mode: chartMode,
+                studies: chartStudies,
+                drawTools: chartDrawTools,
+              },
+            },
           },
           null,
           2,
@@ -3058,11 +4181,26 @@ export default function App() {
       return
     }
     let next: StoredState | null
+    let extras: BackupExtras | null = null
     try {
       const parsed = JSON.parse(await file.text()) as { state?: unknown }
       const candidate =
         parsed && typeof parsed === 'object' && 'state' in parsed ? parsed.state : parsed
       next = parseState(JSON.stringify(candidate))
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        const raw = candidate as Record<string, unknown>
+        extras = {
+          ...(raw.settings && typeof raw.settings === 'object'
+            ? { settings: parseSettings(raw.settings) }
+            : {}),
+          ...(Array.isArray(raw.alerts) ? { alerts: parseAlerts(raw.alerts) } : {}),
+          ...(Array.isArray(raw.favorites) ? { favorites: parseFavorites(raw.favorites) } : {}),
+          ...(Array.isArray(raw.stocks) ? { stocks: parseExtraStocks(raw.stocks) } : {}),
+          ...(raw.chart && typeof raw.chart === 'object'
+            ? { chart: parseChartPrefs(raw.chart) }
+            : {}),
+        }
+      }
     } catch {
       next = null
     }
@@ -3071,11 +4209,42 @@ export default function App() {
       return
     }
     if (!window.confirm('Replace the current paper account with this backup?')) return
-    if (routingRef.current) {
-      window.alert('Wait for the broker order to finish before restoring a backup.')
+    if (
+      routingRef.current ||
+      pendingBrokerExitsRef.current.size > 0 ||
+      approvalReservationsRef.current.size > 0
+    ) {
+      window.alert('Reconcile pending broker orders before restoring a backup.')
       return
     }
-    applyState(next)
+    if (!applyState(next)) return
+    if (extras?.settings) {
+      saveSettings(extras.settings)
+      settingsRef.current = extras.settings
+      setSettings(extras.settings)
+    }
+    if (extras?.alerts) {
+      saveAlerts(extras.alerts)
+      alertsRef.current = extras.alerts
+      setAlerts(extras.alerts)
+    }
+    if (extras?.favorites) {
+      saveFavorites(extras.favorites)
+      setFavorites(extras.favorites)
+    }
+    if (extras?.stocks) {
+      for (const stock of extras.stocks) engine.addStock(stock.symbol, stock.name)
+      saveExtraStocks(extras.stocks)
+      setNow(Date.now())
+    }
+    if (extras?.chart) {
+      saveChartPrefs(extras.chart)
+      setSelected(extras.chart.symbol)
+      setRange(extras.chart.range)
+      setChartMode(extras.chart.mode)
+      setChartStudies(extras.chart.studies)
+      setChartDrawTools(Boolean(extras.chart.drawTools))
+    }
   }
 
   const change = changePct(instrument)
@@ -3196,6 +4365,7 @@ export default function App() {
   const clock = new Date(now).toLocaleTimeString('en-GB', { hour12: false })
   const linkedBrokers = brokers.filter((b) => b.kind !== 'paper' && b.status === 'linked').length
   const pendingCount = proposals.filter((p) => p.status === 'pending').length
+  const visibleViews = VIEWS.filter((item) => !item.adminOnly || isAdmin)
   const activeView = VIEWS.find((v) => v.id === view) ?? {
     id: view,
     label: 'Settings',
@@ -3211,8 +4381,13 @@ export default function App() {
           ? pendingCount
           : 0
 
+  const openSymbol = useCallback((symbol: string) => {
+    setSelected(symbol)
+    setView('trade')
+  }, [])
+
   const paletteCommands: Command[] = [
-    ...VIEWS.map((item) => ({
+    ...visibleViews.map((item) => ({
       id: `view-${item.id}`,
       label: item.label,
       hint: item.hint,
@@ -3270,15 +4445,36 @@ export default function App() {
         name={profile.name}
       />
       {storageWarning && (
-        <p className="error" role="alert">
-          This desk could not be saved or another tab changed it. Export a backup and reload before
-          continuing to avoid overwriting newer data.
-        </p>
+        <div className="error" role="alert">
+          <span>
+            {storageConflict
+              ? 'Another tab changed this desk. Reload its newer state, or explicitly keep this tab and overwrite it.'
+              : 'This desk could not be saved. Export a backup and check browser storage before continuing.'}
+          </span>
+          {storageConflict && (
+            <span className="error__actions">
+              <button className="mini-btn" type="button" onClick={() => window.location.reload()}>
+                Reload latest
+              </button>
+              <button
+                className="mini-btn mini-btn--quiet"
+                type="button"
+                onClick={() => {
+                  acknowledgeStorageConflict()
+                  setStorageConflict(false)
+                  setStorageWarning(!saveDesk(deskSnapshotRef.current))
+                }}
+              >
+                Keep this tab
+              </button>
+            </span>
+          )}
+        </div>
       )}
 
       {!compactNav && (
         <nav className="nexus-nav" aria-label="Terminal sections">
-          {VIEWS.map((item) => {
+          {visibleViews.map((item) => {
             const badge = badgeFor(item.id)
             return (
               <button
@@ -3554,6 +4750,7 @@ export default function App() {
                       recommendation={ticketRecommendation}
                       pickedPrice={chartPick}
                       onRoute={routeBroker}
+                      onOpenTrades={() => setView('trades')}
                       onSubmit={submitOrder}
                       onPropose={(side, type, limit) =>
                         proposeTicketExits(
@@ -3613,10 +4810,11 @@ export default function App() {
 
               {view === 'settings' && (
                 <SettingsView
-                  profile={profile}
+                  profile={displayProfile!}
                   settings={settings}
                   onChangeSettings={changeSettings}
                   onSaveProfile={updateProfile}
+                  onChangePassword={changePassword}
                   onSignOut={signOut}
                   onExport={exportState}
                   onImport={(file) => void importState(file)}
@@ -3633,8 +4831,17 @@ export default function App() {
                   onCheckout={startCheckout}
                   onActivateMock={activateMockBilling}
                   onCancelBilling={cancelBillingPlan}
+                  syncPanel={
+                    <DeskSyncPanel
+                      state={deskSnapshot}
+                      onApply={applyState}
+                      onNotice={(message) => logEvent({ kind: 'feed', detail: message })}
+                    />
+                  }
                 />
               )}
+
+              {view === 'admin' && isAdmin && <AdminPanel profile={displayProfile!} />}
 
               {view === 'trades' && (
                 <div className="view">
@@ -3655,7 +4862,7 @@ export default function App() {
                   <div className="trades-grid">
                     <div className="stack">
                       {holdingRows.length > 0 && (
-                        <TradeCharts rows={holdingRows} onSelect={setSelected} />
+                        <TradeCharts rows={holdingRows} onSelect={openSymbol} />
                       )}
                       <section className="panel">
                         <header className="panel__head">
@@ -3693,11 +4900,11 @@ export default function App() {
                         onOpenSettings={() => setView('settings')}
                         onAdjust={adjustAccount}
                       />
-                      <Positions rows={holdingRows} onSelect={setSelected} />
+                      <Positions rows={holdingRows} onSelect={openSymbol} />
                       <TradeLog
                         fills={tradeHistory}
                         priceOf={(symbol) => engine.get(symbol)?.price}
-                        onSelect={setSelected}
+                        onSelect={openSymbol}
                       />
                     </div>
                     <div className="stack">
@@ -3706,12 +4913,8 @@ export default function App() {
                         onApprove={(id) => void approveProposal(id)}
                         onSkip={skipProposal}
                       />
-                      <WorkingOrders
-                        orders={orders}
-                        onCancel={cancelOrder}
-                        onSelect={setSelected}
-                      />
-                      <Activity fills={fills} onSelect={setSelected} />
+                      <WorkingOrders orders={orders} onCancel={cancelOrder} onSelect={openSymbol} />
+                      <Activity fills={fills} onSelect={openSymbol} />
                     </div>
                   </div>
                 </div>
@@ -3783,7 +4986,13 @@ export default function App() {
                     onRemove={removeBroker}
                     onRoute={routeBroker}
                   />
-                  <Reconciliation fills={tradeHistory} />
+                  <Reconciliation
+                    fills={tradeHistory}
+                    pending={pendingBroker}
+                    onClearExit={clearPendingBrokerExit}
+                    onClearReservation={clearPendingBrokerReservation}
+                    onClearAll={clearAllPendingBroker}
+                  />
                 </div>
               )}
 
@@ -3801,8 +5010,13 @@ export default function App() {
                   <AgentsPanel
                     proposals={proposals}
                     context={agentContext}
-                    onPrepareSetup={prepareAutoSetup}
-                    onExecuteSetup={executeDeskSetup}
+                    onPrepareSetup={prepareAutoDesk}
+                    onExecuteSetup={executeDeskSetups}
+                    unattendedBlock={
+                      riskBlocks.find((block) => block.code === 'graduation')?.reason ?? null
+                    }
+                    botActivity={botActivity}
+                    onOpenSettings={() => setView('settings')}
                   />
                 </div>
               )}
@@ -3828,6 +5042,7 @@ export default function App() {
                     holdingQty={portfolio.holdings[instrument.symbol]?.qty ?? 0}
                     portfolio={portfolio}
                     onRun={runScript}
+                    onOpenTrades={() => setView('trades')}
                     onShowLevels={(plan: ChartPlan) => {
                       setPlanLevels({ symbol: plan.read.symbol, levels: plan.levels })
                       setSelected(plan.read.symbol)
@@ -3836,6 +5051,8 @@ export default function App() {
                     onLevelsChange={(plan: ChartPlan) =>
                       setPlanLevels({ symbol: plan.read.symbol, levels: plan.levels })
                     }
+                    mandates={settings.mandates}
+                    sentiment={sentimentBySymbol[instrument.symbol] ?? null}
                   />
                   <PynecorePanel
                     instrument={instrument}
@@ -3851,7 +5068,7 @@ export default function App() {
 
           {compactNav && (
             <nav className="dock" aria-label="Terminal sections">
-              {VIEWS.map((item) => {
+              {visibleViews.map((item) => {
                 const badge = badgeFor(item.id)
                 return (
                   <button

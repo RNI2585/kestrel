@@ -1,0 +1,59 @@
+name: Cloudflare billing
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'billing/**'
+      - '.github/workflows/billing.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-billing
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check backend configuration
+        id: config
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && [ -n "$D1_DATABASE_ID" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare billing secrets are not configured; skipping deploy."
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.config.outputs.configured == 'true'
+        with:
+          node-version: 22
+
+      - name: Point Wrangler at the deployed D1 database
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          sed -E "s/database_id = \"[^\"]*\"/database_id = \"${D1_DATABASE_ID}\"/" \
+            billing/wrangler.toml > billing/wrangler.ci.toml
+
+      - name: Apply the billing schema
+        if: steps.config.outputs.configured == 'true'
+        run: npx --yes wrangler@4 d1 execute kestrel --remote --file billing/schema.sql --config billing/wrangler.ci.toml
+
+      - name: Deploy the billing Worker
+        if: steps.config.outputs.configured == 'true'
+        run: npx --yes wrangler@4 deploy --config billing/wrangler.ci.toml
+
+      - name: Remove the generated CI config
+        if: always()
+        run: rm -f billing/wrangler.ci.toml

@@ -29,7 +29,9 @@ function instrument(): Instrument {
 
 describe('scripts sweep setup ticket', () => {
   it('selects any sweep row, reviews it with all five agents and places the trade', async () => {
-    const onRun = vi.fn(async (_steps: ScriptStep[]) => ['Bought XAU at the selected setup.'])
+    const onRun = vi.fn(async (_steps: ScriptStep[], _prepared?: unknown) => [
+      'Bought XAU at the selected setup.',
+    ])
     const onLevelsChange = vi.fn()
     const onShowLevels = vi.fn()
     const xau = instrument()
@@ -59,6 +61,7 @@ describe('scripts sweep setup ticket', () => {
 
     expect(screen.getByText(/Prepared setup · XAU/)).toBeTruthy()
     expect(screen.getByText(/All five agents cleared this setup/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Run script' })).toBeNull()
     expect(document.querySelectorAll('.chartplan__review')).toHaveLength(5)
 
     fireEvent.click(screen.getByRole('button', { name: 'Place trade' }))
@@ -66,6 +69,9 @@ describe('scripts sweep setup ticket', () => {
 
     const steps = onRun.mock.calls[0][0]
     expect(steps.some((step) => step.kind === 'order')).toBe(true)
+    const prepared = onRun.mock.calls[0][1] as { id?: string; reviews?: unknown[] } | undefined
+    expect(prepared?.id).toContain('sweep-')
+    expect(prepared?.reviews).toHaveLength(5)
     expect(onLevelsChange).toHaveBeenCalled()
   })
 })

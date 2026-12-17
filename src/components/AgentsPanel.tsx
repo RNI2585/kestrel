@@ -13,11 +13,25 @@ import {
   type StrategyCandidate,
 } from '../agents'
 import { STRATEGIES } from '../bot'
+import type { DeskProgress } from '../deskBatch'
+import {
+  loadAgentHistory,
+  refreshAgentOutcomes,
+  summarizeAgentPerformance,
+  type AgentHistoryRecord,
+} from '../agentHistory'
 import type { Proposal } from '../settings'
 import { clockTime, price, signedPct, units } from '../format'
 
 type PrepareResult =
-  | { ok: true; proposal: Proposal; candidates: StrategyCandidate[] }
+  | {
+      ok: true
+      proposals: Proposal[]
+      candidates: StrategyCandidate[]
+      target?: number
+      scanned?: number
+      skipped?: string[]
+    }
   | { ok: false; error: string; candidates?: StrategyCandidate[] }
 
 type ExecuteResult = { ok: true; message?: string } | { ok: false; error: string }
@@ -25,8 +39,20 @@ type ExecuteResult = { ok: true; message?: string } | { ok: false; error: string
 interface Props {
   proposals: Proposal[]
   context: AgentQuestionContext
-  onPrepareSetup?: (symbol: string) => PrepareResult
-  onExecuteSetup?: (proposal: Proposal, mode: 'auto' | 'approval') => Promise<ExecuteResult>
+  onPrepareSetup?: (
+    symbol: string,
+    count: number,
+    onProgress?: (progress: DeskProgress) => void,
+  ) => PrepareResult | Promise<PrepareResult>
+  onExecuteSetup?: (
+    proposals: Proposal[],
+    mode: 'auto' | 'approval' | 'mixed',
+  ) => Promise<ExecuteResult>
+  /** Why the unattended bot cannot add entries yet, if a gate is active. */
+  unattendedBlock?: string | null
+  /** Recent scan/review events from the unattended bot. */
+  botActivity?: DeskProgress[]
+  onOpenSettings?: () => void
 }
 
 const VERDICT_LABEL: Record<ProposalReview['verdict'], string> = {
@@ -40,7 +66,15 @@ const VERDICT_LABEL: Record<ProposalReview['verdict'], string> = {
  * has filed an opinion; a single reject blocks approval. Each agent is also a
  * live desk contact: click one, or ask the whole desk about a market.
  */
-export default function AgentsPanel({ proposals, context, onPrepareSetup, onExecuteSetup }: Props) {
+export default function AgentsPanel({
+  proposals,
+  context,
+  onPrepareSetup,
+  onExecuteSetup,
+  unattendedBlock,
+  botActivity = [],
+  onOpenSettings,
+}: Props) {
   const pending = proposals.filter((proposal) => proposal.status === 'pending')
   const reviews = pending.flatMap((proposal) => proposal.reviews ?? [])
   const byAgent = new Map<string, ProposalReview[]>()
@@ -53,13 +87,50 @@ export default function AgentsPanel({ proposals, context, onPrepareSetup, onExec
   const [answers, setAnswers] = useState<AgentAnswer[]>([])
   const [deskQuestion, setDeskQuestion] = useState('')
   const [deskAnswers, setDeskAnswers] = useState<AgentAnswer[]>([])
-  const [launchSymbol, setLaunchSymbol] = useState(context.instrument.symbol)
-  const [setup, setSetup] = useState<Proposal | null>(null)
+  const [launchSymbol, setLaunchSymbol] = useState('')
+  const [launchCount, setLaunchCount] = useState(10)
+  const [setups, setSetups] = useState<Proposal[]>([])
   const [candidates, setCandidates] = useState<StrategyCandidate[]>([])
+  const [launchTarget, setLaunchTarget] = useState<number | null>(null)
+  const [launchScanned, setLaunchScanned] = useState<number | null>(null)
+  const [launchSkipped, setLaunchSkipped] = useState<string[]>([])
   const [launchError, setLaunchError] = useState<string | null>(null)
   const [launchMessage, setLaunchMessage] = useState<string | null>(null)
   const [launchBusy, setLaunchBusy] = useState(false)
+  const [launchProgress, setLaunchProgress] = useState<DeskProgress[]>([])
+  const [history, setHistory] = useState<AgentHistoryRecord[]>(() => loadAgentHistory())
+  const [historySymbol, setHistorySymbol] = useState('all')
+  const [historyRegime, setHistoryRegime] = useState('all')
   const consoleRef = useRef<HTMLElement | null>(null)
+
+  const reloadHistory = () => {
+    setHistory(refreshAgentOutcomes(loadAgentHistory(), context.instruments))
+  }
+
+  useEffect(() => {
+    setHistory(refreshAgentOutcomes(loadAgentHistory(), context.instruments))
+  }, [context.instruments, proposals])
+
+  const historySymbols = useMemo(
+    () => [...new Set(history.map((record) => record.symbol))].sort(),
+    [history],
+  )
+  const historyRegimes = useMemo(() => {
+    const known = [
+      ...new Set(history.flatMap((record) => (record.regime ? [record.regime] : []))),
+    ].sort()
+    return history.some((record) => !record.regime) ? [...known, 'Unknown'] : known
+  }, [history])
+  const filteredHistory = useMemo(
+    () =>
+      history.filter(
+        (record) =>
+          (historySymbol === 'all' || record.symbol === historySymbol) &&
+          (historyRegime === 'all' || (record.regime ?? 'Unknown') === historyRegime),
+      ),
+    [history, historySymbol, historyRegime],
+  )
+  const performance = useMemo(() => summarizeAgentPerformance(filteredHistory), [filteredHistory])
 
   const selected = AGENTS.find((agent) => agent.id === selectedId) ?? AGENTS[0]
   const current = useMemo(
@@ -77,11 +148,15 @@ export default function AgentsPanel({ proposals, context, onPrepareSetup, onExec
     setDeskQuestion('')
     setDeskAnswers([])
     setQuestion('')
-    setLaunchSymbol(context.instrument.symbol)
-    setSetup(null)
+    setLaunchSymbol('')
+    setSetups([])
     setCandidates([])
+    setLaunchTarget(null)
+    setLaunchScanned(null)
+    setLaunchSkipped([])
     setLaunchError(null)
     setLaunchMessage(null)
+    setLaunchProgress([])
   }, [context.instrument.symbol])
 
   const ask = (agentId: string, raw: string) => {
@@ -119,62 +194,75 @@ export default function AgentsPanel({ proposals, context, onPrepareSetup, onExec
     ask(selected.id, prompt)
   }
 
-  const prepareSetup = (event: FormEvent<HTMLFormElement>) => {
+  const prepareSetup = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!onPrepareSetup || launchBusy) return
     setLaunchBusy(true)
-    setSetup(null)
+    setSetups([])
     setCandidates([])
+    setLaunchTarget(null)
+    setLaunchScanned(null)
+    setLaunchSkipped([])
     setLaunchError(null)
     setLaunchMessage(null)
+    setLaunchProgress([])
     const symbol = launchSymbol.trim().toUpperCase()
-    window.setTimeout(() => {
-      try {
-        const result = onPrepareSetup(symbol)
-        if (!result.ok) {
-          setLaunchError(result.error)
-          setCandidates(result.candidates ?? [])
-        } else {
-          setSetup(result.proposal)
-          setCandidates(result.candidates)
-        }
-      } catch (error) {
-        setLaunchError(error instanceof Error ? error.message : String(error))
-      } finally {
-        setLaunchBusy(false)
+    try {
+      const result = await onPrepareSetup(symbol, launchCount, (progress) => {
+        setLaunchProgress((prev) => [...prev, progress].slice(-24))
+      })
+      if (!result.ok) {
+        setLaunchError(result.error)
+        setCandidates(result.candidates ?? [])
+      } else {
+        setSetups(result.proposals)
+        setCandidates(result.candidates)
+        setLaunchTarget(result.target ?? result.proposals.length)
+        setLaunchScanned(result.scanned ?? null)
+        setLaunchSkipped(result.skipped ?? [])
       }
-    }, 20)
+    } catch (error) {
+      setLaunchError(error instanceof Error ? error.message : String(error))
+    } finally {
+      reloadHistory()
+      setLaunchBusy(false)
+    }
   }
 
-  const executeSetup = async (mode: 'auto' | 'approval') => {
-    if (!setup || !onExecuteSetup || launchBusy) return
+  const greenSetups = setups.filter((proposal) => deskIsGreen(proposal.reviews))
+  const readySetups = setups.filter((proposal) => {
+    const summary = reviewSummary(proposal.reviews)
+    return summary.complete && !summary.blocked
+  })
+  const queuedSetups = readySetups.length - greenSetups.length
+
+  const executeSetup = async (mode: 'auto' | 'approval' | 'mixed') => {
+    if (!onExecuteSetup || launchBusy) return
+    const targets = mode === 'auto' ? greenSetups : readySetups
+    if (targets.length === 0) return
     setLaunchBusy(true)
     setLaunchError(null)
     try {
-      const result = await onExecuteSetup(setup, mode)
+      const result = await onExecuteSetup(targets, mode)
       if (result.ok) {
-        setLaunchMessage(result.message ?? 'Setup sent to the auto desk.')
-        setSetup(null)
+        setLaunchMessage(result.message ?? 'Setups sent to the auto desk.')
+        setSetups([])
+        setCandidates([])
+        setLaunchTarget(null)
+        setLaunchScanned(null)
+        setLaunchSkipped([])
       } else {
         setLaunchError(result.error)
       }
     } catch (error) {
       setLaunchError(error instanceof Error ? error.message : String(error))
     } finally {
+      reloadHistory()
       setLaunchBusy(false)
     }
   }
 
-  const setupSummary = setup ? reviewSummary(setup.reviews) : null
-  const setupBlocked = setupSummary ? setupSummary.blocked || !setupSummary.complete : true
-  const setupGreen = setup ? deskIsGreen(setup.reviews) : false
-  const setupStrategy = setup?.strategy
-    ? STRATEGIES.find((strategy) => strategy.id === setup.strategy)
-    : undefined
-  const setupInstrument = setup
-    ? context.instruments.find((item) => item.symbol === setup.symbol)
-    : undefined
-  const setupDp = setupInstrument?.dp ?? 2
+  const launchShort = launchTarget !== null && setups.length < launchTarget
 
   return (
     <div className="agents">
@@ -215,17 +303,20 @@ export default function AgentsPanel({ proposals, context, onPrepareSetup, onExec
             <span className="panel__meta">Five-agent review</span>
           </header>
           <p className="hint">
-            Score every strategy that trades the market, take the highest-ranked long signal, build
-            the entry with desk exits, and run the full five-agent review before launching.
+            Leave the market blank to scan every enabled instrument, or name one market. The desk
+            ranks the strongest long setups, sizes each leg inside your position and exposure
+            limits, and runs all five reviews before anything reaches the tape. The trade count is
+            capped by Setup → Max open positions and Max entries a day.
           </p>
           <form className="agents__launch-form" onSubmit={prepareSetup}>
             <label htmlFor="agents-launch-market">
-              <span>Market</span>
+              <span>Market (optional)</span>
               <input
                 id="agents-launch-market"
+                aria-label="Market (optional)"
                 value={launchSymbol}
                 onChange={(event) => setLaunchSymbol(event.target.value.toUpperCase())}
-                placeholder="BTC"
+                placeholder="Any market"
                 list="agents-launch-markets"
                 autoComplete="off"
               />
@@ -238,10 +329,41 @@ export default function AgentsPanel({ proposals, context, onPrepareSetup, onExec
                 ))}
               </datalist>
             </label>
+            <label className="agents__launch-count" htmlFor="agents-launch-count">
+              <span>Trades</span>
+              <input
+                id="agents-launch-count"
+                aria-label="Trades"
+                type="number"
+                min={1}
+                max={30}
+                step={1}
+                value={launchCount}
+                onChange={(event) =>
+                  setLaunchCount(Math.max(1, Math.min(30, Number(event.target.value) || 1)))
+                }
+              />
+            </label>
             <button className="submit" type="submit" disabled={launchBusy}>
-              {launchBusy ? 'Scoring…' : 'Prepare best setup'}
+              {launchBusy ? 'Scanning…' : 'Prepare desk'}
             </button>
           </form>
+
+          <DeskLiveWire
+            title={launchBusy ? 'Desk is live' : 'Desk wire'}
+            busy={launchBusy}
+            progress={launchProgress}
+            empty="Waiting for the first scan pass…"
+          />
+          {botActivity.length > 0 && (
+            <DeskLiveWire
+              title="Bot wire"
+              busy={false}
+              progress={botActivity}
+              empty="The bot has not scanned since this session started."
+              bot
+            />
+          )}
 
           {launchError && (
             <p className="agents__launch-error" role="alert">
@@ -253,88 +375,167 @@ export default function AgentsPanel({ proposals, context, onPrepareSetup, onExec
               {launchMessage}
             </p>
           )}
+          {unattendedBlock && (
+            <p className="agents__launch-gate">
+              <span>Unattended bot paused: {unattendedBlock}.</span>
+              {onOpenSettings && (
+                <button className="agents__link" type="button" onClick={onOpenSettings}>
+                  Open Setup
+                </button>
+              )}
+            </p>
+          )}
 
-          {setup && setupSummary && (
-            <div className="agents__launch-preview">
-              <div className="agents__launch-head">
-                <div>
-                  <strong>
-                    {setup.symbol} · {setupStrategy?.name ?? setup.strategy}
-                  </strong>
-                  <span>{setup.reason}</span>
-                </div>
-                <span className={setupBlocked ? 'is-reject' : 'is-approve'}>
-                  {setupBlocked ? 'Blocked' : 'Cleared'}
+          {setups.length > 0 && (
+            <>
+              <div className="agents__launch-summary">
+                <strong>
+                  {setups.length} setup{setups.length === 1 ? '' : 's'} prepared
+                </strong>
+                <span>
+                  {launchScanned !== null ? `${launchScanned} markets scanned` : 'Universe scan'}
+                  {launchTarget !== null ? ` · target ${launchTarget}` : ''}
                 </span>
               </div>
-              <dl className="agents__launch-levels">
-                <div>
-                  <dt>Entry</dt>
-                  <dd>{price(setup.price, setupDp)}</dd>
-                </div>
-                <div>
-                  <dt>Stop</dt>
-                  <dd>{price(setup.stopLoss ?? 0, setupDp)}</dd>
-                </div>
-                <div>
-                  <dt>Target</dt>
-                  <dd>{price(setup.takeProfit ?? 0, setupDp)}</dd>
-                </div>
-                <div>
-                  <dt>Size</dt>
-                  <dd>{units(setup.qty)}</dd>
-                </div>
-                <div>
-                  <dt>R:R</dt>
-                  <dd>1:{(setup.rr ?? 0).toFixed(2)}</dd>
-                </div>
-              </dl>
-              <div className="agents__opinions">
-                {(setup.reviews ?? []).map((review) => (
-                  <span
-                    key={review.agentId}
-                    className={`agents__opinion is-${review.verdict}`}
-                    title={review.comment}
-                  >
-                    {review.agentName} · {VERDICT_LABEL[review.verdict]}
-                  </span>
-                ))}
-              </div>
-              {setupBlocked && (
-                <p className="agents__launch-error">{reviewBlockReason(setup.reviews)}</p>
-              )}
-              {!setupBlocked && !setupGreen && (
-                <p className="agents__launch-error">
-                  Auto execution needs all five agents to approve. Queue this setup for approval or
-                  wait for a unanimous review.
+              {launchShort && (
+                <p className="agents__launch-message">
+                  Only {setups.length} of {launchTarget} available slots fit the current risk
+                  settings. Executing on auto lets the desk keep scanning for the remaining slots.
                 </p>
               )}
+              <div className="agents__launch-list">
+                {setups.map((item) => {
+                  const summary = reviewSummary(item.reviews)
+                  const blocked = summary.blocked || !summary.complete
+                  const green = deskIsGreen(item.reviews)
+                  const strategy = item.strategy
+                    ? STRATEGIES.find((entry) => entry.id === item.strategy)
+                    : undefined
+                  const instrument = context.instruments.find(
+                    (entry) => entry.symbol === item.symbol,
+                  )
+                  const dp = instrument
+                    ? instrument.price < 1
+                      ? Math.max(instrument.dp, 4)
+                      : instrument.dp
+                    : 2
+                  const historySource =
+                    item.historySource ?? (instrument?.historyVerified ? 'verified' : 'simulated')
+                  return (
+                    <div className="agents__launch-preview" key={item.id}>
+                      <div className="agents__launch-head">
+                        <div>
+                          <strong>
+                            {item.symbol} · {strategy?.name ?? item.strategy}
+                          </strong>
+                          <span>{item.reason}</span>
+                        </div>
+                        <div className="agents__launch-flags">
+                          <span className={`agents__history-source is-${historySource}`}>
+                            {historySource === 'verified' ? 'Verified bars' : 'Simulated bars'}
+                          </span>
+                          <span
+                            className={blocked ? 'is-reject' : green ? 'is-approve' : 'is-revise'}
+                          >
+                            {blocked ? 'Blocked' : green ? 'Cleared' : 'Revise'}
+                          </span>
+                        </div>
+                      </div>
+                      <dl className="agents__launch-levels">
+                        <div>
+                          <dt>Entry</dt>
+                          <dd>{price(item.price, dp)}</dd>
+                        </div>
+                        <div>
+                          <dt>Stop</dt>
+                          <dd>{price(item.stopLoss ?? 0, dp)}</dd>
+                        </div>
+                        <div>
+                          <dt>Target</dt>
+                          <dd>{price(item.takeProfit ?? 0, dp)}</dd>
+                        </div>
+                        <div>
+                          <dt>Size</dt>
+                          <dd>{units(item.qty)}</dd>
+                        </div>
+                        <div>
+                          <dt>R:R</dt>
+                          <dd>1:{(item.rr ?? 0).toFixed(2)}</dd>
+                        </div>
+                      </dl>
+                      <div className="agents__opinions">
+                        {(item.reviews ?? []).map((review) => (
+                          <span
+                            key={review.agentId}
+                            className={`agents__opinion is-${review.verdict}`}
+                            title={review.comment}
+                          >
+                            {review.agentName} · {VERDICT_LABEL[review.verdict]}
+                          </span>
+                        ))}
+                      </div>
+                      {blocked && (
+                        <p className="agents__launch-error">{reviewBlockReason(item.reviews)}</p>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
               {onExecuteSetup && (
                 <div className="agents__launch-actions">
                   <button
                     className="submit"
                     type="button"
-                    disabled={setupBlocked || !setupGreen || launchBusy}
+                    disabled={greenSetups.length === 0 || launchBusy}
                     title={
-                      setupGreen
-                        ? 'All five agents approved this setup'
-                        : 'Auto execution needs all five agents to approve'
+                      greenSetups.length > 0
+                        ? 'Fill the setups with five unanimous approvals'
+                        : 'Auto execution needs all five agents to approve each setup'
                     }
                     onClick={() => void executeSetup('auto')}
                   >
-                    Execute on auto desk
+                    Execute {greenSetups.length} on auto desk
                   </button>
+                  {greenSetups.length > 0 && queuedSetups > 0 && (
+                    <button
+                      className="mini-btn"
+                      type="button"
+                      disabled={launchBusy}
+                      title="Fill the unanimous setups and park the reviewed remainder for approval"
+                      onClick={() => void executeSetup('mixed')}
+                    >
+                      Execute {greenSetups.length} + queue {queuedSetups}
+                    </button>
+                  )}
                   <button
                     className="mini-btn"
                     type="button"
-                    disabled={setupBlocked || launchBusy}
+                    disabled={readySetups.length === 0 || launchBusy}
                     onClick={() => void executeSetup('approval')}
                   >
-                    Queue for approval
+                    Queue {readySetups.length} for approval
                   </button>
                 </div>
               )}
-            </div>
+              {setups.length > 0 && greenSetups.length === 0 && (
+                <p className="agents__launch-error">
+                  No setup has five unanimous approvals yet. Queue the reviewed batch for approval,
+                  or leave the auto desk scanning for a cleaner signal.
+                </p>
+              )}
+              {launchSkipped.length > 0 && (
+                <details className="agents__candidates">
+                  <summary>{launchSkipped.length} candidates skipped by the governor</summary>
+                  <ul>
+                    {launchSkipped.slice(0, 8).map((reason) => (
+                      <li key={reason}>
+                        <span>{reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
           )}
 
           {candidates.length > 0 && (
@@ -342,8 +543,11 @@ export default function AgentsPanel({ proposals, context, onPrepareSetup, onExec
               <summary>{candidates.length} strategies scored</summary>
               <ul>
                 {candidates.slice(0, 5).map((candidate) => (
-                  <li key={candidate.strategy}>
-                    <span>{candidate.name}</span>
+                  <li key={`${candidate.symbol ?? ''}-${candidate.strategy}`}>
+                    <span>
+                      {candidate.symbol ? `${candidate.symbol} · ` : ''}
+                      {candidate.name}
+                    </span>
                     <span className={candidate.dir === 1 ? 'is-approve' : ''}>
                       {candidate.dir === 1
                         ? `Long · ${signedPct(candidate.backtestPct)} · ${candidate.trades} trades`
@@ -549,6 +753,169 @@ export default function AgentsPanel({ proposals, context, onPrepareSetup, onExec
           </ul>
         )}
       </section>
+
+      <section className="panel agents__accountability">
+        <header className="panel__head">
+          <div>
+            <span className="kicker">Agent accountability</span>
+            <h2>Opinions are kept with their outcomes</h2>
+          </div>
+          <span className="panel__meta">
+            {filteredHistory.length}/{history.length} reviewed proposals
+          </span>
+        </header>
+        <p className="hint">
+          A closed trade resolves the opening review with its exit price and realized P&amp;L. A
+          still-open fill is marked to market after a minute. Reviews that never filled stay pending
+          until they expire.
+        </p>
+        <div className="agents__filters">
+          <label>
+            <span>Market</span>
+            <select
+              aria-label="Filter agent performance by market"
+              value={historySymbol}
+              onChange={(event) => setHistorySymbol(event.target.value)}
+            >
+              <option value="all">All markets</option>
+              {historySymbols.map((symbol) => (
+                <option key={symbol} value={symbol}>
+                  {symbol}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>Regime</span>
+            <select
+              aria-label="Filter agent performance by regime"
+              value={historyRegime}
+              onChange={(event) => setHistoryRegime(event.target.value)}
+            >
+              <option value="all">All regimes</option>
+              {historyRegimes.map((regime) => (
+                <option key={regime} value={regime}>
+                  {regime}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="agents__history">
+          {performance.map((entry) => (
+            <div className="agents__history-row" key={entry.agentId}>
+              <strong>{entry.agentName}</strong>
+              <span>{entry.role}</span>
+              <span>{entry.approve} approve</span>
+              <span>{entry.reject} reject</span>
+              <span>{entry.filled} filled</span>
+              <span className="agents__history-rate">
+                {entry.hitRate === null ? '—' : `${Math.round(entry.hitRate * 100)}% hit`}
+              </span>
+            </div>
+          ))}
+          {performance.length === 0 && (
+            <p className="hint">
+              {history.length === 0
+                ? 'No reviews recorded yet. Prepare a desk batch to start the ledger.'
+                : 'No reviews match these filters.'}
+            </p>
+          )}
+        </div>
+        {filteredHistory.length > 0 && (
+          <ul className="agents__reviews" aria-label="Recent reviewed proposals">
+            {filteredHistory.slice(0, 12).map((record) => (
+              <li key={record.id}>
+                <strong>{record.symbol}</strong>
+                <span>{record.regime ?? 'Unknown'}</span>
+                <span className={`agents__outcome is-${record.outcome}`}>{record.outcome}</span>
+                <span>{record.movePct === undefined ? '—' : signedPct(record.movePct)}</span>
+                <span className="agents__proposal-reason">
+                  {record.exitReason ??
+                    (record.exitAt
+                      ? 'Closed'
+                      : record.outcome === 'filled'
+                        ? 'Open · marked to market'
+                        : '—')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function DeskLiveWire({
+  title,
+  busy,
+  progress,
+  empty,
+  bot = false,
+}: {
+  title: string
+  busy: boolean
+  progress: DeskProgress[]
+  empty: string
+  bot?: boolean
+}) {
+  const latest = progress[progress.length - 1]
+  const latestReviews = [...progress].reverse().find((item) => item.reviews)?.reviews
+  const phase = latest?.phase
+  if (!busy && progress.length === 0) return null
+  return (
+    <div
+      className={`agents__live${bot ? ' agents__live--bot' : ''}`}
+      aria-live="polite"
+      aria-busy={busy}
+    >
+      <div className="agents__live-head">
+        <strong>{title}</strong>
+        <span>{latest?.message ?? empty}</span>
+      </div>
+      <div className="agents__live-agents">
+        {AGENTS.map((agent) => {
+          const review = latestReviews?.find((item) => item.agentId === agent.id)
+          const state = review
+            ? review.verdict
+            : !busy
+              ? 'idle'
+              : phase === 'review'
+                ? 'reviewing'
+                : phase === 'scan' || phase === 'rank'
+                  ? agent.id === 'atlas'
+                    ? 'scanning'
+                    : 'waiting'
+                  : 'waiting'
+          return (
+            <div
+              key={agent.id}
+              className={`agents__live-agent is-${state}`}
+              style={{ '--agent': agent.accent } as CSSProperties}
+            >
+              <span>{agent.name}</span>
+              <small>
+                {review
+                  ? VERDICT_LABEL[review.verdict]
+                  : state === 'reviewing'
+                    ? 'Reviewing'
+                    : state === 'scanning'
+                      ? 'Scanning'
+                      : state === 'waiting'
+                        ? 'Waiting'
+                        : 'Idle'}
+              </small>
+              {review && <p>{review.comment}</p>}
+            </div>
+          )
+        })}
+      </div>
+      <ol className="agents__live-log">
+        {progress.slice(-8).map((item, index) => (
+          <li key={`${item.phase}-${item.symbol ?? ''}-${index}`}>{item.message}</li>
+        ))}
+      </ol>
     </div>
   )
 }

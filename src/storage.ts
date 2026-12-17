@@ -30,6 +30,7 @@ import {
   type StrategyParams,
 } from './bot'
 import { newDayAnchor, type DayAnchor } from './risk'
+import { readScopedItem, scopedStorageKey, writeScopedItem } from './localScope'
 
 /**
  * Everything the desk saves, and the rules for reading it back.
@@ -159,6 +160,19 @@ function parseFill(raw: unknown): Fill | null {
     reason: raw.reason,
   }
   if (typeof raw.pnl === 'number' && Number.isFinite(raw.pnl)) fill.pnl = raw.pnl
+  if (
+    typeof raw.proposalId === 'string' &&
+    raw.proposalId.length > 0 &&
+    raw.proposalId.length <= 120
+  ) {
+    fill.proposalId = raw.proposalId
+  }
+  if (typeof raw.stopLoss === 'number' && Number.isFinite(raw.stopLoss) && raw.stopLoss > 0) {
+    fill.stopLoss = raw.stopLoss
+  }
+  if (typeof raw.takeProfit === 'number' && Number.isFinite(raw.takeProfit) && raw.takeProfit > 0) {
+    fill.takeProfit = raw.takeProfit
+  }
   if (STRATEGIES.some((strategy) => strategy.id === raw.strategy)) {
     fill.strategy = raw.strategy as StrategyId
   }
@@ -203,32 +217,69 @@ function parseFills(raw: unknown, limit: number): Fill[] {
 
 function parseOrders(raw: unknown): WorkingOrder[] {
   if (!Array.isArray(raw)) return []
-  return raw
-    .slice(0, 40)
-    .filter(
-      (item): item is WorkingOrder =>
-        isRecord(item) &&
-        typeof item.id === 'string' &&
-        item.id.length > 0 &&
-        item.id.length <= 200 &&
-        typeof item.ts === 'number' &&
-        Number.isFinite(item.ts) &&
-        typeof item.symbol === 'string' &&
-        item.symbol.length > 0 &&
-        item.symbol.length <= 32 &&
-        (item.side === 'buy' || item.side === 'sell') &&
-        typeof item.qty === 'number' &&
-        Number.isFinite(item.qty) &&
-        item.qty > 0 &&
-        typeof item.limit === 'number' &&
-        Number.isFinite(item.limit) &&
-        item.limit > 0 &&
-        (item.status === 'working' || item.status === 'filled' || item.status === 'cancelled') &&
-        typeof item.broker === 'string' &&
-        item.broker.length <= 100 &&
-        typeof item.note === 'string' &&
-        item.note.length <= 2000,
-    )
+  const orders: WorkingOrder[] = []
+  for (const item of raw.slice(0, 40)) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      item.id.length === 0 ||
+      item.id.length > 200 ||
+      typeof item.ts !== 'number' ||
+      !Number.isFinite(item.ts) ||
+      typeof item.symbol !== 'string' ||
+      item.symbol.length === 0 ||
+      item.symbol.length > 32 ||
+      (item.side !== 'buy' && item.side !== 'sell') ||
+      typeof item.qty !== 'number' ||
+      !Number.isFinite(item.qty) ||
+      item.qty <= 0 ||
+      typeof item.limit !== 'number' ||
+      !Number.isFinite(item.limit) ||
+      item.limit <= 0 ||
+      (item.status !== 'working' && item.status !== 'filled' && item.status !== 'cancelled') ||
+      typeof item.broker !== 'string' ||
+      item.broker.length > 100 ||
+      typeof item.note !== 'string' ||
+      item.note.length > 2000
+    ) {
+      continue
+    }
+    const order: WorkingOrder = {
+      id: item.id,
+      ts: item.ts,
+      symbol: item.symbol,
+      side: item.side,
+      qty: item.qty,
+      limit: item.limit,
+      status: item.status,
+      broker: item.broker,
+      note: item.note,
+    }
+    if (typeof item.stopLoss === 'number' && Number.isFinite(item.stopLoss) && item.stopLoss > 0) {
+      order.stopLoss = item.stopLoss
+    }
+    if (
+      typeof item.takeProfit === 'number' &&
+      Number.isFinite(item.takeProfit) &&
+      item.takeProfit > 0
+    ) {
+      order.takeProfit = item.takeProfit
+    }
+    if (STRATEGIES.some((strategy) => strategy.id === item.strategy)) {
+      order.strategy = item.strategy as StrategyId
+    }
+    const indicators = parseIndicators(item.indicators)
+    if (indicators) order.indicators = indicators
+    if (
+      typeof item.proposalId === 'string' &&
+      item.proposalId.length > 0 &&
+      item.proposalId.length <= 120
+    ) {
+      order.proposalId = item.proposalId
+    }
+    orders.push(order)
+  }
+  return orders
 }
 
 /**
@@ -252,6 +303,13 @@ export function loadBot(raw: unknown): BotConfig {
       const stopLossPct = boundedNumber(saved.stopLossPct, defaults.stopLossPct, 1, 10)
       const hasSavedRisk = typeof saved.riskPct === 'number' && Number.isFinite(saved.riskPct)
       const previousSizingPct = boundedNumber(saved.riskPct, defaults.riskPct, 1, 10)
+      const trailPct =
+        typeof saved.trailPct === 'number' &&
+        Number.isFinite(saved.trailPct) &&
+        saved.trailPct > 0 &&
+        saved.trailPct <= 50
+          ? saved.trailPct
+          : undefined
       riskPrefs[s.id] = {
         riskPct:
           migratedRisk && hasSavedRisk
@@ -259,6 +317,7 @@ export function loadBot(raw: unknown): BotConfig {
             : boundedNumber(saved.riskPct, defaults.riskPct, 0.01, 3),
         stopLossPct,
         takeProfitPct: boundedNumber(saved.takeProfitPct, defaults.takeProfitPct, 2, 25),
+        ...(trailPct ? { trailPct } : {}),
       }
     }
   }
@@ -266,13 +325,22 @@ export function loadBot(raw: unknown): BotConfig {
     !riskPrefs[strategy] &&
     (stored.riskPct !== undefined ||
       stored.stopLossPct !== undefined ||
-      stored.takeProfitPct !== undefined)
+      stored.takeProfitPct !== undefined ||
+      stored.trailPct !== undefined)
   ) {
     const stopLossPct = boundedNumber(stored.stopLossPct, DEFAULT_RISK[strategy].stopLossPct, 1, 10)
     const previousSizingPct = boundedNumber(stored.riskPct, DEFAULT_RISK[strategy].riskPct, 1, 10)
     const hasSavedRisk = typeof stored.riskPct === 'number' && Number.isFinite(stored.riskPct)
+    const trailPct =
+      typeof stored.trailPct === 'number' &&
+      Number.isFinite(stored.trailPct) &&
+      stored.trailPct > 0 &&
+      stored.trailPct <= 50
+        ? stored.trailPct
+        : undefined
     riskPrefs[strategy] = {
       ...DEFAULT_RISK[strategy],
+      ...(trailPct ? { trailPct } : {}),
       riskPct:
         migratedRisk && hasSavedRisk
           ? boundedNumber(
@@ -397,7 +465,7 @@ export function parseState(raw: string | null): StoredState | null {
       !Number.isFinite(realized) ||
       typeof deposited !== 'number' ||
       !Number.isFinite(deposited) ||
-      deposited <= 0
+      deposited < 0
     ) {
       return null
     }
@@ -503,6 +571,13 @@ export function parseState(raw: string | null): StoredState | null {
             exit.entry = level.entry
             exit.trailPct = level.trailPct
           }
+          if (
+            typeof level.proposalId === 'string' &&
+            level.proposalId.length > 0 &&
+            level.proposalId.length <= 120
+          ) {
+            exit.proposalId = level.proposalId
+          }
           exits[symbol] = exit
         }
       }
@@ -575,12 +650,17 @@ export function parseState(raw: string | null): StoredState | null {
   }
 }
 
+export function deskStorageKey(): string {
+  return scopedStorageKey(DESK_STORAGE_KEY)
+}
+
 export function loadState(): StoredState {
   try {
-    expectedPrimary = localStorage.getItem(DESK_STORAGE_KEY)
-    const primary = parseState(expectedPrimary ?? localStorage.getItem(LEGACY_STORAGE_KEY))
+    const stored = readScopedItem(DESK_STORAGE_KEY) ?? readScopedItem(LEGACY_STORAGE_KEY)
+    expectedPrimary = stored
+    const primary = parseState(stored)
     if (primary) return primary
-    const backup = parseState(localStorage.getItem(STORAGE_BACKUP_KEY))
+    const backup = parseState(readScopedItem(STORAGE_BACKUP_KEY))
     if (backup) return backup
   } catch {
     // Storage can be disabled or unavailable; the desk still works in memory.
@@ -623,29 +703,77 @@ export function withoutSecrets(state: StoredState): BackupState {
   }
 }
 
+interface SaveCaps {
+  fills: number
+  history: number
+  orders: number
+  equity: number
+  audit: number
+  flows: number
+}
+
+const DEFAULT_SAVE_CAPS: SaveCaps = {
+  fills: 80,
+  history: 1200,
+  orders: 40,
+  equity: 1200,
+  audit: 200,
+  flows: 500,
+}
+
 /** What actually goes to storage: trimmed, newest-first, no secrets. */
-function serialise(state: StoredState): string {
+function serialise(state: StoredState, caps: SaveCaps = DEFAULT_SAVE_CAPS): string {
   return JSON.stringify({
     version: SCHEMA_VERSION,
     portfolio: state.portfolio,
-    fills: state.fills.slice(0, 80),
-    history: state.history.slice(0, 1200),
+    fills: state.fills.slice(0, caps.fills),
+    history: state.history.slice(0, caps.history),
     bot: state.bot,
-    orders: state.orders.slice(0, 40),
-    equity: state.equity.slice(-1200),
+    orders: state.orders.slice(0, caps.orders),
+    equity: state.equity.slice(-caps.equity),
     brokers: state.brokers.map(brokerWithoutSecrets),
     activeBroker: state.activeBroker,
     routes: state.routes,
     exits: state.exits,
-    audit: state.audit.slice(0, 200),
+    audit: state.audit.slice(0, caps.audit),
     governor: state.governor,
-    flows: state.flows.slice(-500),
+    flows: state.flows.slice(-caps.flows),
   })
+}
+
+/**
+ * Keeps a long archive from producing a document the loader would reject.
+ * Older history is the first thing to go; account state and exits are never
+ * trimmed.
+ */
+function serialiseBounded(state: StoredState): string | null {
+  const capSets: SaveCaps[] = [
+    DEFAULT_SAVE_CAPS,
+    { fills: 40, history: 400, orders: 20, equity: 600, audit: 100, flows: 200 },
+    { fills: 10, history: 100, orders: 5, equity: 200, audit: 20, flows: 50 },
+  ]
+  for (const caps of capSets) {
+    const next = serialise(state, caps)
+    if (next.length <= MAX_SAVE_CHARS) return next
+  }
+  return null
 }
 
 let lastBackupAt = 0
 let expectedPrimary: string | null = null
 const BACKUP_EVERY_MS = 5 * 60_000
+
+/**
+ * Explicitly accepts the current stored snapshot as the base after another tab
+ * changed it. The caller then writes this tab's state, overwriting that change.
+ */
+export function acknowledgeStorageConflict(): void {
+  try {
+    expectedPrimary = localStorage.getItem(deskStorageKey())
+  } catch {
+    expectedPrimary = null
+  }
+}
 
 /**
  * Writes the desk to this browser, keeping a known-good copy of the previous
@@ -654,17 +782,18 @@ const BACKUP_EVERY_MS = 5 * 60_000
  */
 export function saveDesk(state: StoredState, now = Date.now()): boolean {
   try {
-    const current = localStorage.getItem(DESK_STORAGE_KEY)
+    const current = localStorage.getItem(deskStorageKey())
     if (current !== expectedPrimary) return false
     if (now - lastBackupAt > BACKUP_EVERY_MS) {
       const previous = current ? parseState(current) : null
       if (previous) {
-        localStorage.setItem(STORAGE_BACKUP_KEY, serialise(previous))
+        writeScopedItem(STORAGE_BACKUP_KEY, serialise(previous))
         lastBackupAt = now
       }
     }
-    const next = serialise(state)
-    localStorage.setItem(DESK_STORAGE_KEY, next)
+    const next = serialiseBounded(state)
+    if (!next) return false
+    if (!writeScopedItem(DESK_STORAGE_KEY, next)) return false
     expectedPrimary = next
     return true
   } catch {

@@ -1,3 +1,4 @@
+import { readScopedItem, writeScopedItem } from './localScope'
 /** User-added US stock symbols, kept small and validated on every read. */
 export interface SavedStock {
   symbol: string
@@ -22,13 +23,16 @@ function isSavedStock(value: unknown): value is SavedStock {
   )
 }
 
+export function parseExtraStocks(parsed: unknown): SavedStock[] {
+  if (!Array.isArray(parsed)) return []
+  return parsed.filter(isSavedStock).slice(0, MAX_STOCKS)
+}
+
 export function loadExtraStocks(): SavedStock[] {
+  const raw = readScopedItem(KEY)
+  if (!raw) return []
   try {
-    const raw = localStorage.getItem(KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(isSavedStock).slice(0, MAX_STOCKS)
+    return parseExtraStocks(JSON.parse(raw))
   } catch {
     return []
   }
@@ -36,24 +40,26 @@ export function loadExtraStocks(): SavedStock[] {
 
 export function saveExtraStocks(stocks: SavedStock[]): boolean {
   try {
-    localStorage.setItem(KEY, JSON.stringify(stocks.slice(0, MAX_STOCKS)))
-    return true
+    return writeScopedItem(KEY, JSON.stringify(stocks.slice(0, MAX_STOCKS)))
   } catch {
     return false
   }
 }
 
+export function parseFavorites(parsed: unknown): string[] {
+  if (!Array.isArray(parsed)) return []
+  return [
+    ...new Set(
+      parsed.filter((item): item is string => typeof item === 'string' && SYMBOL.test(item)),
+    ),
+  ].slice(0, MAX_FAVORITES)
+}
+
 export function loadFavorites(): string[] {
+  const raw = readScopedItem(FAVORITES_KEY)
+  if (!raw) return []
   try {
-    const raw = localStorage.getItem(FAVORITES_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return [
-      ...new Set(
-        parsed.filter((item): item is string => typeof item === 'string' && SYMBOL.test(item)),
-      ),
-    ].slice(0, MAX_FAVORITES)
+    return parseFavorites(JSON.parse(raw))
   } catch {
     return []
   }
@@ -65,8 +71,7 @@ export function saveFavorites(symbols: string[]): boolean {
       0,
       MAX_FAVORITES,
     )
-    localStorage.setItem(FAVORITES_KEY, JSON.stringify(clean))
-    return true
+    return writeScopedItem(FAVORITES_KEY, JSON.stringify(clean))
   } catch {
     return false
   }

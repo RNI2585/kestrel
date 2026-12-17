@@ -43,6 +43,20 @@ describe('plain-English scripts', () => {
     ])
   })
 
+  it('recognizes the support, ICT and pip models by name', () => {
+    const cases: [string, string][] = [
+      ['support', 'support'],
+      ['ICT liquidity sweep', 'ict'],
+      ['pips', 'pips'],
+    ]
+    for (const [text, strategy] of cases) {
+      expect(parseScript(`Use ${text}`, SYMBOLS).steps).toContainEqual({
+        kind: 'strategy',
+        strategy,
+      })
+    }
+  })
+
   it('reports an unlisted symbol instead of guessing', () => {
     const parsed = parseScript('buy 2 XYZ', SYMBOLS)
     expect(parsed.steps).toEqual([])

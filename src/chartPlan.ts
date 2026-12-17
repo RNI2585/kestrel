@@ -38,6 +38,8 @@ export interface ChartRead {
   support: number
   resistance: number
   bars: number
+  /** Absolute gap between the live price and the last bar close, in percent. */
+  historyGapPct: number
   notes: string[]
 }
 
@@ -147,6 +149,9 @@ export function planFromChart(
     const back = history[Math.max(0, bars - 11)]
     return back > 0 ? (price / back - 1) * 100 : 0
   })()
+  const lastClose = bars > 0 ? history[bars - 1] : price
+  const historyGapPct =
+    Number.isFinite(lastClose) && lastClose > 0 ? Math.abs((price / lastClose - 1) * 100) : 0
 
   const bias: ChartRead['bias'] =
     trendPct > 0.08 && price > slow
@@ -163,6 +168,11 @@ export function planFromChart(
     `RSI(14) reads ${rsiValue.toFixed(1)} — ${rsiWord}; short average ${trendPct >= 0 ? '+' : ''}${trendPct.toFixed(2)}% against the long average.`,
     `10-bar momentum ${momentumPct >= 0 ? '+' : ''}${momentumPct.toFixed(2)}% with ${volatility} ${atrPct.toFixed(2)}% bars.`,
   ]
+  if (historyGapPct >= 8) {
+    notes.push(
+      `Live price ${fmt(price)} is ${historyGapPct.toFixed(1)}% away from the last chart close ${fmt(lastClose)}. The read may be stale; verify the feed before placing.`,
+    )
+  }
   if (bias === 'bearish') {
     notes.push('This account cannot go short, so a downtrend means stand aside or take the exit.')
   }
@@ -274,6 +284,7 @@ export function planFromChart(
       support,
       resistance,
       bars,
+      historyGapPct,
       notes,
     },
     strategy,

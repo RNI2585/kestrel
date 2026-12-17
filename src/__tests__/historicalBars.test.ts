@@ -261,6 +261,11 @@ describe('historical candle fetching', () => {
     const stale = await fetchHistoricalCandles('AAPL', '1D', undefined, Date.now() + 60_000)
     expect(stale?.stale).toBe(true)
     expect(stale?.source).toContain('(cached)')
+
+    const callsAfterFailure = fetchMock.mock.calls.length
+    const cachedAgain = await fetchHistoricalCandles('AAPL', '1D', undefined, Date.now() + 1_000)
+    expect(cachedAgain?.stale).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(callsAfterFailure)
   })
 
   it('returns null when every provider is unavailable', async () => {

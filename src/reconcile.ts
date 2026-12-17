@@ -77,8 +77,9 @@ export interface CostSummary {
 }
 
 /**
- * What trading cost. The ledger's `pnl` is already net of commission, so the
- * gross figure is rebuilt from it rather than guessed at.
+ * What trading cost. A sell fill's `pnl` is net of the exit commission but not
+ * of the entry commission, so subtract the buy-side fee here to report a true
+ * net result; adding every fee back gives the gross result.
  */
 export function costSummary(fills: Fill[]): CostSummary {
   let notional = 0
@@ -86,9 +87,11 @@ export function costSummary(fills: Fill[]): CostSummary {
   let netPnl = 0
   for (const fill of fills) {
     const value = Math.abs(fill.qty) * Math.abs(fill.price)
+    const fee = modelledFee(fill)
     notional += value
-    fees += modelledFee(fill)
+    fees += fee
     netPnl += fill.pnl ?? 0
+    if (fill.side === 'buy') netPnl -= fee
   }
   return {
     fills: fills.length,

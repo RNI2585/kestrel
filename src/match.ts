@@ -67,7 +67,7 @@ export function strategyRecords(fills: Fill[]): Partial<Record<StrategyId, Strat
     while (remaining > 1e-9 && queue.length > 0) {
       const lot = queue[0]
       const take = Math.min(lot.qty, remaining)
-      const id = fill.strategy ?? lot.strategy
+      const id = lot.strategy ?? fill.strategy
       if (id) credit(id, (fill.price - lot.price) * take)
       lot.qty -= take
       remaining -= take

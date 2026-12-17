@@ -35,15 +35,16 @@ describe('fees', () => {
   })
 
   it('sums cost on both sides and rebuilds the gross result', () => {
+    const sellPnl = 20 - 220 * FEE
     const summary = costSummary([
       local({ id: 'b1', ts: 1, side: 'buy', qty: 2, price: 100 }),
-      local({ id: 'b2', ts: 2, side: 'sell', qty: 2, price: 110, pnl: 19.92 }),
+      local({ id: 'b2', ts: 2, side: 'sell', qty: 2, price: 110, pnl: sellPnl }),
     ])
     expect(summary.fills).toBe(2)
     expect(summary.notional).toBeCloseTo(420, 8)
     expect(summary.fees).toBeCloseTo(420 * FEE, 8)
-    expect(summary.netPnl).toBeCloseTo(19.92, 8)
-    expect(summary.grossPnl).toBeCloseTo(19.92 + 420 * FEE, 8)
+    expect(summary.netPnl).toBeCloseTo(20 - 420 * FEE, 8)
+    expect(summary.grossPnl).toBeCloseTo(20, 8)
     expect(summary.feeBps).toBeCloseTo(FEE * 10_000, 8)
   })
 })

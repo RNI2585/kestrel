@@ -27,6 +27,23 @@ describe('market sessions', () => {
 
       expect(engine.get('BTC')?.price).toBe(64_000)
     })
+
+    it('appends later live quotes instead of rescaling the whole history', () => {
+      const engine = new MarketEngine()
+      engine.applyLive({
+        BTC: { price: 64_000, source: 'test feed', at: Date.now() },
+      })
+      const anchoredLength = engine.get('BTC')!.history.length
+
+      engine.applyLive({
+        BTC: { price: 65_000, source: 'test feed', at: Date.now() + 1 },
+      })
+
+      const history = engine.get('BTC')!.history
+      expect(history.length).toBeLessThanOrEqual(anchoredLength)
+      expect(history[history.length - 2]).toBeCloseTo(64_000, 6)
+      expect(history[history.length - 1]).toBe(65_000)
+    })
   })
 
   it('follows the New York cash session in winter and summer', () => {
@@ -145,6 +162,15 @@ describe('strategy records', () => {
       fill({ ts: 2, side: 'sell', price: 110 }),
     ])
     expect(records.momentum).toEqual({ trades: 1, wins: 1, pnl: 10 })
+  })
+
+  it('does not reassign a winner to whichever model fired the exit', () => {
+    const records = strategyRecords([
+      fill({ ts: 1, side: 'buy', price: 100, strategy: 'momentum' }),
+      fill({ ts: 2, side: 'sell', price: 110, strategy: 'rsi' }),
+    ])
+    expect(records.momentum).toEqual({ trades: 1, wins: 1, pnl: 10 })
+    expect(records.rsi).toBeUndefined()
   })
 
   it('leaves an open position uncounted', () => {

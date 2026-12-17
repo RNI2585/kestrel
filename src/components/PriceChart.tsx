@@ -19,7 +19,7 @@ import ChartTradeBadge from './ChartTradeBadge'
 const TONE: Record<PlanLevel['tone'], string> = {
   entry: '#4da3ff',
   stop: '#ff4d5e',
-  target: '#00c46a',
+  target: '#39d6a0',
 }
 
 const SMA_COLOR = '#f5c451'
@@ -344,7 +344,7 @@ export default function PriceChart({
                     x2={cx}
                     y1={y(candle.high)}
                     y2={y(candle.low)}
-                    stroke={up ? '#00c46a' : '#ff4d5e'}
+                    stroke={up ? '#39d6a0' : '#ff5c6c'}
                     strokeWidth="1"
                     vectorEffect="non-scaling-stroke"
                   />
@@ -353,7 +353,7 @@ export default function PriceChart({
                     y={bodyTop}
                     width={candleWidth}
                     height={bodyHeight}
-                    fill={up ? '#00c46a' : '#ff4d5e'}
+                    fill={up ? '#39d6a0' : '#ff5c6c'}
                     fillOpacity={up ? 0.82 : 0.76}
                     rx="0.8"
                   />

@@ -26,12 +26,13 @@ before it can be approved, auto-executed or filled:
 | ATLAS    | Research     | The instrument or thesis context is missing                      |
 | VOLT     | Trade design | Entry, stop or target geometry is invalid                        |
 | DELTA    | Risk         | There is no stop, or the worst-case loss exceeds the desk budget |
-| TAURUS   | Sentiment    | Price is already stretched against the entry                     |
+| TAURUS   | Sentiment    | Price is stretched against a range entry                         |
 | MERIDIAN | Execution    | The order size or price is not executable                        |
 
-`approve` and `revise` are advisory. A single `reject` is a hard stop. A
-proposal with fewer than five opinions is also blocked, so a partial review can
-never slip through.
+`approve` and `revise` are advisory. A single `reject` is a hard stop for an
+entry. A risk-reducing sell is an exit, not a new entry, so it can still proceed
+after an entry review rejects it. A proposal with fewer than five opinions is
+blocked as an entry, so a partial review can never slip through.
 
 ## Agent-proposed exits
 
@@ -64,13 +65,58 @@ views.
 
 ## Auto desk launch
 
-The Agent desk can prepare a trade without waiting for a bot scan. `Auto desk
-launch` takes a market symbol, scores every strategy that covers its asset class
-with `rankStrategyCandidates`, and uses the best current long signal. The setup
-is sized from the strategy risk profile, given agent stop/target levels, and
-reviewed by all five agents. `Execute on auto desk` places the trade through the
-paper or routed venue, arms the winning model and starts the bot in auto mode;
-`Queue for approval` puts the same reviewed setup in the proposal inbox instead.
+The Agent desk can prepare one trade or a whole desk without waiting for a bot
+scan. Leave **Market** blank to scan every enabled instrument, or name one
+market; set **Trades** to the requested batch size. `prepareDeskBatch` runs one
+broad scan over the universe, reuses those rows for ranking, then backtests the
+strongest rows and keeps the best long setup per market. Verified histories are
+tried first; when live bars are not ready, the scan falls back to the simulated
+tape so a paper desk can still prepare trades. Each setup card labels the tape it
+used as **Verified bars** or **Simulated bars**. `buildDeskProposal` sizes each
+leg from the strategy risk profile, divides the allocation budget across the
+configured position slots, and gives every setup agent stop/target levels and
+all five reviews.
+
+While the batch is being prepared the launch panel shows a live desk wire: the scan and ranking
+phases, then all five agent cards with their verdicts and comments as each candidate is reviewed.
+The panel stays visible after the batch is prepared so the operator can see why a setup was
+cleared or revised.
+
+TAURUS treats a trend-following entry at the top of the recent range as continuation rather than
+an automatic late-entry revise, provided the day move is not already extreme. Range strategies at
+the same stretch still get the revise warning. This keeps momentum and breakout setups executable
+without weakening the hard risk and geometry checks.
+
+On the paper ledger, MERIDIAN approves a simulated or snapshot tape because the paper fill is
+local. A broker-routed batch still needs a streaming live quote; the risk governor's live-quote
+gate remains authoritative for external orders.
+
+The batch is capped by **Max open positions** and **Max entries a day** in Setup.
+`Execute N on auto desk` fills every setup with five unanimous approvals through
+the paper or routed venue, then arms market-fit auto scanning so the desk keeps
+looking for more entries inside the same risk limits. `Execute N + queue M`
+fills the unanimous setups and parks the reviewed remainder in the proposal
+inbox in one action. `Queue N for approval` queues the reviewed setups that are
+not blocked; a blocked setup is never parked, and a symbol already waiting in
+the inbox is not queued twice. Preparation and execution both count accepted
+venue orders that have not been booked locally yet, so a batch cannot fill past
+the position or daily-entry caps. Unattended scans reserve the same way, so a
+venue that accepts without confirming cannot let the next scan overfill the
+desk. A batch that only partly fills still leaves the bot running; the next scan
+can add more trades until the risk governor is full.
+
+If a routed venue
+accepts an order without confirming the fill, or the outcome cannot be
+determined, that leg is not counted as filled and auto scanning stays off until
+the operator reconciles the venue. An accepted exit also stays pending, which
+blocks a second exit for the same symbol until the venue is checked. The pending
+exit guard lives for the current app session; reconcile the venue before
+reloading and retrying.
+
+The operator-initiated batch is not the same as unattended trading: the armed
+bot still has to satisfy the model graduation gate before it can add entries
+without approval. When that gate is active, the launch section explains why and
+links straight to Setup; the top risk banner carries the same message.
 
 ## Test lab execution
 
@@ -107,13 +153,15 @@ the answer switches to that instrument while keeping the current model context.
 ## Execution gate
 
 - Approval mode: the reviewed proposal appears in the inbox with its stop,
-  target, R:R and all five opinions. **Approve** is disabled after a reject.
-- Auto mode: `reviewedIntents` drops any intent that is incomplete or rejected
-  and writes a `block` audit event. The remaining intents go to the paper ledger
-  or the routed broker exactly as before.
+  target, R:R and all five opinions. **Approve** is disabled after a reject for
+  buys; a risk-reducing sell stays approvable.
+- Auto mode: `reviewedIntents` drops any buy intent that is incomplete or
+  rejected and writes a `block` audit event. Sells bypass the entry review as
+  exits. The remaining intents go to the paper ledger or the routed broker
+  exactly as before.
 - Manual entries: the order ticket runs the same five-agent review using the
-  armed strategy's stop and target. A reject blocks the fill and the opinions
-  stay visible in the ticket. In fixed mode the armed model wins over the
+  armed strategy's stop and target. A reject blocks a buy fill; sells are exits
+  and are not gated, and the opinions stay visible in the ticket. In fixed mode the armed model wins over the
   market-fit suggestion; in market-fit mode the selected fit model wins. That
   same model supplies the position exits. Risk-reducing sells remain exits and
   are not gated.
@@ -138,32 +186,45 @@ alerts, viewport persistence, real-bar backtests, the PyneCore sidecar and the
 mobile layout. Agent review logic and the disabled approval state are covered by
 Vitest.
 
+## Implemented follow-ups
+
+The first three gaps from the original review are now closed:
+
+- **Real sentiment input.** `src/sentiment.ts` loads Yahoo Finance headlines
+  through the Worker's `/api/news` proxy. TAURUS uses the bounded score and the
+  first headline in both the review and the market Q&A; when the feed is
+  unavailable it falls back to a price-only read.
+- **Agent performance history.** `src/agentHistory.ts` records each reviewed
+  proposal once, settles it by `proposalId` when a fill or block arrives, marks
+  filled buys to market after a minute, and shows per-agent approvals, fills,
+  wins and hit rate in the Agents view.
+- **Configurable mandates.** `src/mandates.ts` owns the defaults and bounds, and
+  **Setup → Agent mandates** exposes the thresholds without touching
+  `agents.ts`.
+
 ## Remaining gaps and suggested next steps
 
-1. **Real sentiment input.** TAURUS currently reads price stretch and position
-   context. A news/headline or social feed would make the mandate genuinely
-   independent of the tape.
-2. **Agent performance history.** Persist each opinion with the eventual fill
-   result, then show per-agent hit rate and calibration. This turns the desk
-   into an accountability layer rather than a static checklist.
-3. **Configurable mandates.** Expose risk budget, stretch threshold and
-   execution limits in Setup instead of hard-coding them in `agents.ts`.
-4. **Chart structure overlays.** The reference chart shows CHoCH, BOS, liquidity
+1. **Chart structure overlays.** The reference chart shows CHoCH, BOS, liquidity
    sweeps and order blocks. Kestrel's ICT strategy reads wicks, but the chart
    does not yet draw those events.
-5. **Live stock data.** US stocks now use NYSE snapshots and daily bars; intraday
+2. **Live stock data.** US stocks now use NYSE snapshots and daily bars; intraday
    stock ranges still fall back to Yahoo because the public NYSE endpoint has no
    intraday series. A licensed intraday feed or a user-supplied bridge is still
    required for exchange-native intraday bars. FX and energy also use delayed
    snapshots.
-6. **Broker reconciliation.** Accepted and partial broker orders are logged but
+3. **Broker reconciliation.** Accepted and partial broker orders are logged but
    not polled or cancelled. A reconciliation pass would close that operational
    gap.
-7. **Cloud accounts.** Kestrel is deliberately local-first. Nexus uses Supabase
-   auth and storage; adding optional sync needs a backend, conflict handling and
-   a clear privacy story before it belongs in this build.
-8. **Nexus sidebar layout.** Implemented as a grouped desktop rail (Trading,
-   Desk, Tools, Account); the bottom dock is now the phone shortcut. The full
-   watchlist lives in **Markets** so the Desk chart keeps the full width; the
-   compact instrument selector stays on the chart. Keep both paths when adding a
-   view.
+4. **Cloud accounts and local isolation.** Kestrel is deliberately local-first.
+   The sign-in page has a local auth flow: email/password accounts with a PBKDF2
+   hash, recovery-code password reset, remembered email, guest entry and an admin
+   console with local roles. Google/Apple/GitHub OAuth is wired through public
+   client IDs and an exchange endpoint, but stays on the local-profile fallback
+   until that server exists. Local accounts currently share one paper desk,
+   settings and billing state in the origin; sign-in controls access, not data
+   isolation. Cross-device sync still needs a backend, conflict handling and a
+   clear privacy story before it belongs in this build.
+5. **Nexus section navigation.** Implemented as horizontal section tabs under
+   the topbar; the bottom dock is the phone shortcut. The full watchlist lives
+   in **Markets** so the Desk chart keeps the full width; the compact instrument
+   selector stays on the chart. Keep both paths when adding a view.

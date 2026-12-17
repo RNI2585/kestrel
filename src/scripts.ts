@@ -62,6 +62,9 @@ const STRATEGY_WORDS: { pattern: RegExp; id: StrategyId }[] = [
   { pattern: /\brsi\b/, id: 'rsi' },
   { pattern: /\bbreak[\s-]*out\b/, id: 'breakout' },
   { pattern: /\bdip(?:[\s-]*buy(?:er|ing)?)?\b/, id: 'dip' },
+  { pattern: /\bsupport\b|\bresistance\b/, id: 'support' },
+  { pattern: /\bict\b|\bliquidity\b|\bsweep\b/, id: 'ict' },
+  { pattern: /\bpips?\b/, id: 'pips' },
   {
     pattern: /\bmomentum\b|\btrend(?:[\s-]*(?:following|follower))?\b/,
     id: 'momentum',
@@ -252,12 +255,13 @@ export function parseScript(description: string, symbols: string[]): ParsedScrip
         const qtyMatch = head.match(/(\d+(?:\.\d+)?)/)
         const limitMatch = tail.match(/(\d+(?:\.\d+)?)/)
         if (qtyMatch) {
+          const limit = limitMatch ? Number(limitMatch[1]) : undefined
           const step: ScriptStep = {
             kind: 'order',
             symbol,
             side,
             qty: Number(qtyMatch[1]),
-            limit: limitMatch ? Number(limitMatch[1]) : undefined,
+            limit: limit !== undefined && Number.isFinite(limit) && limit > 0 ? limit : undefined,
           }
           if (step.qty > 0) steps.push(step)
         } else {

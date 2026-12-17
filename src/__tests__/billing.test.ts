@@ -4,6 +4,8 @@ import {
   activateMockPlan,
   cancelSubscription,
   checkoutReady,
+  clearBillingReturn,
+  readBillingReturn,
   defaultSubscription,
   loadSubscription,
   saveSubscription,
@@ -28,11 +30,36 @@ describe('billing', () => {
     expect(billing.currentPeriodEnd).toBeLessThan(before + 32 * 24 * 60 * 60 * 1000)
   })
 
-  it('persists and reloads the selected plan', () => {
-    saveSubscription(activateMockPlan('desk', 'annual', 'mock'))
+  it('persists and reloads the selected plan and its renewal date', () => {
+    const activated = activateMockPlan('desk', 'annual', 'mock')
+    saveSubscription(activated)
     const loaded = loadSubscription()
     expect(loaded.plan).toBe('desk')
     expect(loaded.cycle).toBe('annual')
+    expect(loaded.currentPeriodEnd).toBe(activated.currentPeriodEnd)
+  })
+
+  it('reads and clears a provider return without treating it as an entitlement', () => {
+    window.history.replaceState({}, '', '/?billing=success&reference=txn_123&keep=1')
+    expect(readBillingReturn()).toEqual({ reference: 'txn_123' })
+    clearBillingReturn()
+    expect(window.location.search).toBe('?keep=1')
+  })
+
+  it('drops a paid plan once its stored renewal date has passed', () => {
+    localStorage.setItem('kestrel.billing.v1', `trader|monthly|active|${Date.now() - 1000}`)
+    const billing = loadSubscription()
+    expect(billing.plan).toBe('scout')
+    expect(billing.status).toBe('canceled')
+    expect(billing.currentPeriodEnd).toBeNull()
+  })
+
+  it('does not invent a renewal period for a canceled plan without an end date', () => {
+    localStorage.setItem('kestrel.billing.v1', 'desk|annual|canceled|')
+    const billing = loadSubscription()
+    expect(billing.plan).toBe('scout')
+    expect(billing.status).toBe('canceled')
+    expect(billing.currentPeriodEnd).toBeNull()
   })
 
   it('cancels back to the free plan', () => {

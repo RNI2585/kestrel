@@ -4,6 +4,7 @@ import {
   indicatorReadings,
   marketCondition,
   matchStrategyToMarket,
+  patchRisk,
   runBotStep,
   signalFor,
   sizeForStopRisk,
@@ -70,6 +71,15 @@ describe('market-aware bot safeguards', () => {
     expect(sizeForStopRisk(10_000, 1, 2, 250, 200, -1)).toBe(0)
   })
 
+  it('keeps a flat tape neutral instead of calling it overbought', () => {
+    const signal = signalFor(
+      'rsi',
+      Array.from({ length: 30 }, () => 100),
+    )
+    expect(signal.dir).toBe(0)
+    expect(signal.note).toMatch(/inside the bands/)
+  })
+
   it('finds a close-pivot support bounce and exposes its levels', () => {
     const history = [10.5, 11, 12, 11, 10, 11, 12, 11, 10.2, 10, 9.9, 9.92, 9.93, 9.94]
     const signal = signalFor('support', history)
@@ -125,6 +135,21 @@ describe('market-aware bot safeguards', () => {
     ).toBe('OHLC wicks')
   })
 
+  it('clamps risk settings written by a script or API call', () => {
+    const next = patchRisk(DEFAULT_BOT, {
+      riskPct: 500,
+      stopLossPct: 0,
+      takeProfitPct: 1_000,
+      trailPct: 100,
+    })
+    expect(next.riskPrefs[DEFAULT_BOT.strategy]).toEqual({
+      riskPct: 3,
+      stopLossPct: 1,
+      takeProfitPct: 25,
+      trailPct: 50,
+    })
+  })
+
   it('records the per-market strategy on a bot intent', () => {
     const instrument = risingInstrument()
     const result = runBotStep(
@@ -140,5 +165,23 @@ describe('market-aware bot safeguards', () => {
     expect(result.intents[0].side).toBe('buy')
     expect(result.intents[0].strategy).toBeTruthy()
     expect(result.intents[0].indicators?.some((item) => item.label === 'History source')).toBe(true)
+  })
+
+  it('spreads an auto desk across its position slots', () => {
+    const instrument = risingInstrument()
+    const result = runBotStep(
+      [instrument],
+      startingPortfolio(),
+      { ...DEFAULT_BOT, classes: ['Stocks'] },
+      {},
+      100,
+      true,
+      undefined,
+      undefined,
+      2,
+    )
+
+    expect(result.intents).toHaveLength(1)
+    expect(result.intents[0].qty * result.intents[0].price).toBeLessThanOrEqual(2_000 + 1e-6)
   })
 })

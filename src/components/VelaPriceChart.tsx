@@ -21,16 +21,16 @@ import ChartTradeBadge from './ChartTradeBadge'
 const TONE: Record<PlanLevel['tone'], string> = {
   entry: '#4da3ff',
   stop: '#ff4d5e',
-  target: '#00c46a',
+  target: '#39d6a0',
 }
 
 const VELA_THEME: VelaTheme = {
-  background: '#070b14',
-  textColor: '#94a3b8',
-  gridColor: 'rgba(34, 211, 238, 0.055)',
-  borderColor: '#1a2332',
-  upColor: '#34d399',
-  downColor: '#fb7185',
+  background: '#090b10',
+  textColor: '#8ea09a',
+  gridColor: 'rgba(57, 214, 160, 0.06)',
+  borderColor: '#1a2420',
+  upColor: '#39d6a0',
+  downColor: '#ff5c6c',
   fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
 }
 
@@ -69,7 +69,7 @@ function applyStyle(chart: Vela, mode: 'line' | 'candles', color: string): void 
   chart.renderer.applyConfig({
     line: { color, width: 2 },
     area: { lineColor: color, topColor: color, bottomColor: 'transparent' },
-    candles: { upColor: '#00c46a', downColor: '#ff4d5e' },
+    candles: { upColor: '#39d6a0', downColor: '#ff5c6c' },
   })
 }
 

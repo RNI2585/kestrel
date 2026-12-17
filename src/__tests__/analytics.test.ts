@@ -52,6 +52,14 @@ describe('round trips', () => {
     ])
     expect(trips[0].strategy).toBe('rsi')
   })
+
+  it('credits the opener even when a different model fires the exit', () => {
+    const trips = roundTrips([
+      fill({ ts: 1, side: 'buy', strategy: 'rsi' }),
+      fill({ ts: 2, side: 'sell', price: 101, strategy: 'momentum' }),
+    ])
+    expect(trips[0].strategy).toBe('rsi')
+  })
 })
 
 describe('trade stats', () => {

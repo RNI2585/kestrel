@@ -8,7 +8,7 @@ import {
   parsePaystackTransaction,
   paystackPlanMap,
   paystackStatus,
-} from '../../supabase/functions/_shared/billing'
+} from '../../billing/shared'
 
 const NOW = 1_800_000_000_000
 
@@ -41,9 +41,10 @@ describe('billing backend payload parsing', () => {
         customer_id: 'ctm_123',
         status: 'trialing',
         custom_data: { email: ' Buyer@Example.com ', plan: 'desk', cycle: 'annual' },
+        items: [{ price: { id: 'pri_desk_a' } }],
         current_billing_period: { ends_at: '2027-01-01T00:00:00.000Z' },
       },
-      {},
+      { pri_desk_a: { plan: 'desk', cycle: 'annual' } },
       NOW,
     )
     expect(parsed).toMatchObject({
@@ -75,6 +76,94 @@ describe('billing backend payload parsing', () => {
     expect(parsed?.cycle).toBe('monthly')
   })
 
+  it('prefers the purchased price over client-supplied plan metadata', () => {
+    const parsed = parsePaddleSubscription(
+      {
+        id: 'sub_789',
+        customer_id: 'ctm_789',
+        status: 'active',
+        custom_data: { email: 'buyer@example.com', plan: 'desk', cycle: 'annual' },
+        items: [{ price: { id: 'pri_trader_m' } }],
+      },
+      { pri_trader_m: { plan: 'trader', cycle: 'monthly' } },
+      NOW,
+    )
+    expect(parsed?.plan).toBe('trader')
+    expect(parsed?.cycle).toBe('monthly')
+  })
+
+  it('rejects an unrecognized purchased price instead of trusting plan metadata', () => {
+    expect(
+      parsePaddleSubscription(
+        {
+          id: 'sub_unknown',
+          status: 'active',
+          custom_data: { email: 'buyer@example.com', plan: 'desk', cycle: 'annual' },
+          items: [{ price: { id: 'pri_not_configured' } }],
+        },
+        { pri_trader_m: { plan: 'trader', cycle: 'monthly' } },
+        NOW,
+      ),
+    ).toBeNull()
+  })
+
+  it('rejects a Paddle payload without a recognized purchased price', () => {
+    expect(
+      parsePaddleSubscription(
+        {
+          id: 'sub_no_price',
+          status: 'active',
+          custom_data: { email: 'buyer@example.com', plan: 'desk', cycle: 'annual' },
+        },
+        {},
+        NOW,
+      ),
+    ).toBeNull()
+    expect(
+      parsePaddleTransaction(
+        {
+          id: 'txn_no_price',
+          status: 'completed',
+          subscription_id: 'sub_no_price',
+          custom_data: { email: 'buyer@example.com', plan: 'desk', cycle: 'annual' },
+        },
+        {},
+        NOW,
+      ),
+    ).toBeNull()
+  })
+
+  it('rejects a Paddle transaction without a subscription id', () => {
+    expect(
+      parsePaddleTransaction(
+        {
+          id: 'txn_one_off',
+          status: 'completed',
+          custom_data: { email: 'buyer@example.com' },
+          items: [{ price: { id: 'pri_trader_m' } }],
+        },
+        { pri_trader_m: { plan: 'trader', cycle: 'monthly' } },
+        NOW,
+      ),
+    ).toBeNull()
+  })
+
+  it('rejects an unrecognized Paddle transaction price', () => {
+    expect(
+      parsePaddleTransaction(
+        {
+          id: 'txn_unknown',
+          status: 'completed',
+          subscription_id: 'sub_unknown',
+          custom_data: { email: 'buyer@example.com', plan: 'desk', cycle: 'annual' },
+          items: [{ price: { id: 'pri_not_configured' } }],
+        },
+        { pri_trader_m: { plan: 'trader', cycle: 'monthly' } },
+        NOW,
+      ),
+    ).toBeNull()
+  })
+
   it('only claims a completed Paddle transaction', () => {
     const completed = parsePaddleTransaction(
       {
@@ -83,9 +172,10 @@ describe('billing backend payload parsing', () => {
         customer_id: 'ctm_123',
         subscription_id: 'sub_123',
         custom_data: { email: 'buyer@example.com', plan: 'trader', cycle: 'monthly' },
+        items: [{ price: { id: 'pri_trader_m' } }],
         billing_period: { ends_at: '2027-01-01T00:00:00.000Z' },
       },
-      {},
+      { pri_trader_m: { plan: 'trader', cycle: 'monthly' } },
       NOW,
     )
     expect(completed).toMatchObject({
@@ -107,9 +197,10 @@ describe('billing backend payload parsing', () => {
     expect(paystackStatus('non-renewing')).toBe('active')
     expect(paystackStatus('attention')).toBe('past_due')
     expect(paystackStatus('completed')).toBe('canceled')
+    expect(paystackStatus('some_future_state')).toBe('canceled')
   })
 
-  it('parses a Paystack subscription using plan-code metadata', () => {
+  it('parses a Paystack subscription using its plan code', () => {
     const parsed = parsePaystackSubscription(
       {
         subscription_code: 'SUB_123',
@@ -129,6 +220,68 @@ describe('billing backend payload parsing', () => {
       cycle: 'annual',
       status: 'active',
     })
+  })
+
+  it('rejects a Paystack payload without a recognized plan code', () => {
+    expect(
+      parsePaystackSubscription(
+        {
+          subscription_code: 'SUB_no_plan',
+          status: 'active',
+          customer: { email: 'buyer@example.com' },
+          metadata: { plan: 'desk', cycle: 'annual' },
+        },
+        {},
+        NOW,
+      ),
+    ).toBeNull()
+  })
+
+  it('rejects an unrecognized Paystack plan code', () => {
+    expect(
+      parsePaystackSubscription(
+        {
+          subscription_code: 'SUB_unknown',
+          status: 'active',
+          customer: { email: 'buyer@example.com' },
+          plan: { plan_code: 'PLN_not_configured' },
+        },
+        { PLN_desk_a: { plan: 'desk', cycle: 'annual' } },
+        NOW,
+      ),
+    ).toBeNull()
+  })
+
+  it('rejects a Paystack transaction that only carries plan metadata', () => {
+    expect(
+      parsePaystackTransaction(
+        {
+          reference: 'ref_metadata_only',
+          status: 'success',
+          customer: { email: 'buyer@example.com' },
+          metadata: { plan: 'desk', cycle: 'annual' },
+          subscription: { subscription_code: 'SUB_metadata_only' },
+        },
+        { PLN_trader_m: { plan: 'trader', cycle: 'monthly' } },
+        NOW,
+      ),
+    ).toBeNull()
+  })
+
+  it('rejects an unrecognized Paystack transaction plan code', () => {
+    expect(
+      parsePaystackTransaction(
+        {
+          reference: 'ref_unknown',
+          status: 'success',
+          customer: { email: 'buyer@example.com' },
+          plan: { plan_code: 'PLN_not_configured' },
+          subscription: { subscription_code: 'SUB_unknown' },
+        },
+        { PLN_trader_m: { plan: 'trader', cycle: 'monthly' } },
+        NOW,
+      ),
+    ).toBeNull()
   })
 
   it('only claims a successful Paystack transaction', () => {

@@ -55,7 +55,20 @@ describe('BillingPanel', () => {
     expect(onActivateMock).toHaveBeenCalledWith('desk', 'annual')
   })
 
-  it('lets an active plan be canceled', () => {
+  it('does not pretend a live provider plan was canceled locally', () => {
+    render(
+      <BillingPanel
+        billing={activateMockPlan('trader', 'monthly', 'paddle')}
+        onCheckout={vi.fn()}
+        onActivateMock={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Cancel/ })).toBeNull()
+    expect(screen.getByText(/Cancel or change payment details/)).toBeTruthy()
+  })
+
+  it('lets an active test plan be canceled', () => {
     const onCancel = vi.fn()
     render(
       <BillingPanel
@@ -65,7 +78,7 @@ describe('BillingPanel', () => {
         onCancel={onCancel}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel plan' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel test plan' }))
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
 })

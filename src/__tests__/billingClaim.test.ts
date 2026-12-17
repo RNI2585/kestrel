@@ -1,10 +1,16 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { billingClaimUrl, claimBilling } from '../billingClaim'
+import {
+  billingClaimUrl,
+  claimBilling,
+  clearPendingBillingClaim,
+  loadPendingBillingClaim,
+  savePendingBillingClaim,
+} from '../billingClaim'
 
 beforeEach(() => {
   vi.stubEnv('VITE_BILLING_CLAIM_URL', '')
-  vi.stubEnv('VITE_SUPABASE_URL', '')
+  vi.stubEnv('VITE_BILLING_PROVIDER', 'mock')
 })
 
 afterEach(() => {
@@ -17,11 +23,18 @@ describe('billing claim client', () => {
     expect(billingClaimUrl()).toBe('')
     expect(await claimBilling('paddle', 'txn_123', 'buyer@example.com')).toBeNull()
     expect(await claimBilling('mock', 'txn_123', 'buyer@example.com')).toBeNull()
+    expect(await claimBilling('paddle', 'txn_123', '')).toBeNull()
   })
 
-  it('derives the function URL from the Supabase project URL', () => {
-    vi.stubEnv('VITE_SUPABASE_URL', 'https://example.supabase.co/')
-    expect(billingClaimUrl()).toBe('https://example.supabase.co/functions/v1/billing-claim')
+  it('uses the same-origin Cloudflare claim route for a live provider', () => {
+    vi.stubEnv('VITE_BILLING_PROVIDER', 'paddle')
+    expect(billingClaimUrl()).toBe('/api/billing/claim')
+  })
+
+  it('prefers an explicit claim URL', () => {
+    vi.stubEnv('VITE_BILLING_PROVIDER', 'paddle')
+    vi.stubEnv('VITE_BILLING_CLAIM_URL', 'https://billing.example.test/claim')
+    expect(billingClaimUrl()).toBe('https://billing.example.test/claim')
   })
 
   it('posts the provider reference and returns a validated entitlement', async () => {
@@ -60,6 +73,21 @@ describe('billing claim client', () => {
       currentPeriodEnd: 1_800_000_000_000,
       updatedAt: 1_700_000_000_000,
     })
+  })
+
+  it('persists a claim reference until it is verified', () => {
+    savePendingBillingClaim({
+      provider: 'paddle',
+      reference: 'txn_123',
+      email: 'Buyer@Example.com',
+    })
+    expect(loadPendingBillingClaim()).toEqual({
+      provider: 'paddle',
+      reference: 'txn_123',
+      email: 'buyer@example.com',
+    })
+    clearPendingBillingClaim()
+    expect(loadPendingBillingClaim()).toBeNull()
   })
 
   it('surfaces a provider or ownership error', async () => {

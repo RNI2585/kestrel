@@ -11,10 +11,15 @@
     "typecheck": "tsc --noEmit",
     "android:sync": "npm run build && cap sync android",
     "android:open": "cap open android",
-    "lint": "eslint src",
+    "lint": "eslint src billing",
     "format": "prettier --write .",
-    "format:check": "prettier --check src",
-    "test:e2e": "node scripts/browser-smoke.mjs"
+    "format:check": "prettier --check src billing",
+    "test:e2e": "node scripts/browser-smoke.mjs",
+    "cf:d1:create": "wrangler d1 create kestrel",
+    "cf:d1:schema": "wrangler d1 execute kestrel --remote --file billing/schema.sql --config billing/wrangler.toml",
+    "cf:deploy:app": "wrangler deploy --config deploy/deploy.json",
+    "cf:deploy:bridge": "wrangler deploy --config bridge/deploy.json",
+    "cf:deploy:billing": "wrangler deploy --config billing/wrangler.toml"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",
@@ -41,7 +46,8 @@
     "typescript": "^5.6.3",
     "typescript-eslint": "^8.75.0",
     "vite": "^6.4.6",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.1",
+    "wrangler": "^4.173.1"
   },
   "overrides": {
     "tar": "^8.1.8"

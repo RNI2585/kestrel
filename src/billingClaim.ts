@@ -1,5 +1,6 @@
 import type { BillingCycle, BillingProviderId, BillingState, BillingStatus } from './billing'
 import type { PlanId } from './plans'
+import { readScopedItem, removeScopedItem, writeScopedItem } from './localScope'
 
 function envValue(key: string): string {
   return (import.meta.env[key] as string | undefined)?.trim() ?? ''
@@ -10,11 +11,30 @@ function envValue(key: string): string {
  * immediately. The signed webhook remains the durable source of truth; this
  * path only avoids making a paying customer wait for webhook delivery.
  */
+function secureClaimEndpoint(value: string): boolean {
+  if (!value) return true
+  try {
+    const url = new URL(
+      value,
+      typeof window === 'undefined' ? 'https://localhost' : window.location.origin,
+    )
+    if (url.protocol === 'https:') return true
+    return (
+      url.protocol === 'http:' &&
+      (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]')
+    )
+  } catch {
+    return false
+  }
+}
+
 export function billingClaimUrl(): string {
   const explicit = envValue('VITE_BILLING_CLAIM_URL')
-  if (explicit) return explicit
-  const supabase = envValue('VITE_SUPABASE_URL')
-  return supabase ? `${supabase.replace(/\/+$/, '')}/functions/v1/billing-claim` : ''
+  if (explicit) return secureClaimEndpoint(explicit) ? explicit : ''
+  const provider = envValue('VITE_BILLING_PROVIDER').toLowerCase()
+  if (provider !== 'paddle' && provider !== 'paystack') return ''
+  const fallback = '/api/billing/claim'
+  return secureClaimEndpoint(fallback) ? fallback : ''
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -42,7 +62,7 @@ export async function claimBilling(
   reference: string,
   email: string,
 ): Promise<BillingState | null> {
-  if (provider === 'mock' || !reference.trim()) return null
+  if (provider === 'mock' || !reference.trim() || !email.trim()) return null
   const url = billingClaimUrl()
   if (!url) return null
 
@@ -50,6 +70,7 @@ export async function claimBilling(
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ provider, reference: reference.trim(), email: email.trim() }),
+    signal: AbortSignal.timeout(15_000),
   })
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
@@ -79,4 +100,51 @@ export async function claimBilling(
     currentPeriodEnd: body.currentPeriodEnd,
     updatedAt: body.updatedAt,
   }
+}
+
+const PENDING_CLAIM_KEY = 'kestrel.billing.claim.v1'
+
+export interface PendingBillingClaim {
+  provider: BillingProviderId
+  reference: string
+  email: string
+}
+
+export function savePendingBillingClaim(claim: PendingBillingClaim): void {
+  writeScopedItem(
+    PENDING_CLAIM_KEY,
+    JSON.stringify({
+      provider: claim.provider,
+      reference: claim.reference.trim().slice(0, 300),
+      email: claim.email.trim().toLowerCase().slice(0, 120),
+    }),
+  )
+}
+
+export function loadPendingBillingClaim(): PendingBillingClaim | null {
+  const raw = readScopedItem(PENDING_CLAIM_KEY)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<PendingBillingClaim>
+    if (
+      (parsed.provider !== 'paddle' && parsed.provider !== 'paystack') ||
+      typeof parsed.reference !== 'string' ||
+      !parsed.reference.trim() ||
+      typeof parsed.email !== 'string' ||
+      !parsed.email.trim()
+    ) {
+      return null
+    }
+    return {
+      provider: parsed.provider,
+      reference: parsed.reference.trim(),
+      email: parsed.email.trim().toLowerCase(),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function clearPendingBillingClaim(): void {
+  removeScopedItem(PENDING_CLAIM_KEY)
 }

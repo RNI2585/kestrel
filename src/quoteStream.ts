@@ -47,7 +47,7 @@ export function coinbaseTicker(raw: unknown): TickerMsg | null {
   if (body.type !== 'ticker') return null
   const product = typeof body.product_id === 'string' ? body.product_id : ''
   const symbol = product.split('-')[0]
-  if (!symbol) return null
+  if (!symbol || symbol.length > 32) return null
   const price = positive(body.price)
   if (price === null) return null
   return { symbol, price, prevClose: positive(body.open_24h) ?? undefined }
@@ -59,6 +59,7 @@ export function coinbaseTicker(raw: unknown): TickerMsg | null {
  */
 export function bridgeQuotes(raw: string): Record<string, QuoteUpdate> {
   const at = Date.now()
+  if (raw.length > 2_000_000) return {}
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -68,13 +69,14 @@ export function bridgeQuotes(raw: string): Record<string, QuoteUpdate> {
 
   const out: Record<string, QuoteUpdate> = {}
   const add = (symbol: unknown, price: unknown, prevClose?: unknown, source?: unknown) => {
-    if (typeof symbol !== 'string') return
+    if (typeof symbol !== 'string' || symbol.length === 0 || symbol.length > 32) return
+    if (Object.keys(out).length >= 500) return
     const value = positive(price)
     if (value === null) return
     out[symbol] = {
       price: value,
       prevClose: positive(prevClose) ?? undefined,
-      source: typeof source === 'string' && source ? source : 'bridge stream',
+      source: typeof source === 'string' && source ? source.slice(0, 80) : 'bridge stream',
       at,
     }
   }

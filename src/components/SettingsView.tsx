@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { money } from '../format'
 import { clampLimits, type RiskLimits } from '../risk'
+import { clampMandates, DEFAULT_AGENT_MANDATES, type AgentMandates } from '../mandates'
 import type { Profile, Settings } from '../settings'
 import FeedHealthPanel from './FeedHealthPanel'
 import PlansPanel from './PlansPanel'
@@ -41,11 +42,96 @@ const RISK_FIELDS: {
   { key: 'maxQuoteAgeSec', label: 'Max quote age', unit: 's', min: 15, max: 3600, step: 15 },
 ]
 
+const MANDATE_FIELDS: {
+  key: keyof AgentMandates
+  label: string
+  unit: string
+  min: number
+  max: number
+  step: number
+}[] = [
+  { key: 'atlasRangePct', label: 'ATLAS range warning', unit: '%', min: 1, max: 100, step: 1 },
+  {
+    key: 'atlasTrendRangePct',
+    label: 'ATLAS trend range allowance',
+    unit: '%',
+    min: 1,
+    max: 150,
+    step: 1,
+  },
+  { key: 'voltMinRr', label: 'VOLT minimum R:R', unit: ':1', min: 0.5, max: 10, step: 0.1 },
+  {
+    key: 'voltMinStopPct',
+    label: 'VOLT minimum stop distance',
+    unit: '%',
+    min: 0.01,
+    max: 10,
+    step: 0.01,
+  },
+  {
+    key: 'deltaMaxRiskPct',
+    label: 'DELTA max model risk',
+    unit: '%',
+    min: 0.1,
+    max: 20,
+    step: 0.1,
+  },
+  {
+    key: 'deltaMaxTradeLossPct',
+    label: 'DELTA max loss per trade',
+    unit: '%',
+    min: 0.1,
+    max: 20,
+    step: 0.1,
+  },
+  {
+    key: 'deltaMaxPositionPct',
+    label: 'DELTA max one-position exposure',
+    unit: '%',
+    min: 1,
+    max: 100,
+    step: 1,
+  },
+  {
+    key: 'taurusMaxDayMovePct',
+    label: 'TAURUS late-entry move',
+    unit: '%',
+    min: 0.5,
+    max: 50,
+    step: 0.5,
+  },
+  {
+    key: 'taurusTrendMinRangePct',
+    label: 'TAURUS trend continuation range',
+    unit: '%',
+    min: 50,
+    max: 100,
+    step: 1,
+  },
+  {
+    key: 'taurusRangeEdgePct',
+    label: 'TAURUS range-edge warning',
+    unit: '%',
+    min: 50,
+    max: 100,
+    step: 1,
+  },
+  {
+    key: 'sentimentThreshold',
+    label: 'TAURUS news threshold',
+    unit: 'score',
+    min: 0,
+    max: 1,
+    step: 0.05,
+  },
+]
+
 interface Props {
   profile: Profile
   settings: Settings
   onChangeSettings: (patch: Partial<Settings>) => void
   onSaveProfile: (profile: Profile) => void
+  onChangePassword?: (currentPassword: string, newPassword: string) => Promise<void>
   onSignOut: () => void
   onExport: () => void
   onImport: (file: File) => void
@@ -59,6 +145,8 @@ interface Props {
   onCheckout: (plan: PaidPlanId, cycle: BillingCycle) => Promise<string | void>
   onActivateMock: (plan: PaidPlanId, cycle: BillingCycle) => void
   onCancelBilling: () => void
+  /** Optional server-sync controls, rendered beside the local backup tools. */
+  syncPanel?: ReactNode
 }
 
 export default function SettingsView({
@@ -66,6 +154,7 @@ export default function SettingsView({
   settings,
   onChangeSettings,
   onSaveProfile,
+  onChangePassword,
   onSignOut,
   onExport,
   onImport,
@@ -79,16 +168,36 @@ export default function SettingsView({
   onCheckout,
   onActivateMock,
   onCancelBilling,
+  syncPanel,
 }: Props) {
   const [name, setName] = useState(profile.name)
   const [email, setEmail] = useState(profile.email)
   const [saved, setSaved] = useState(false)
+  const [saveProblem, setSaveProblem] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordBusy, setPasswordBusy] = useState(false)
+  const [passwordProblem, setPasswordProblem] = useState('')
+  const [passwordSaved, setPasswordSaved] = useState(false)
+  const localPassword = profile.provider === 'password'
   const dirty = name.trim() !== profile.name || email.trim() !== profile.email
   const since = new Date(profile.since).toLocaleDateString('en-GB', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
   })
+  const provider =
+    profile.provider === 'password'
+      ? 'Local password'
+      : profile.provider === 'google'
+        ? 'Google profile'
+        : profile.provider === 'apple'
+          ? 'Apple profile'
+          : profile.provider === 'github'
+            ? 'GitHub profile'
+            : 'Local profile'
+  const access = profile.role === 'admin' ? 'Admin' : 'Trader'
 
   return (
     <div className="view">
@@ -116,7 +225,9 @@ export default function SettingsView({
         <section className="panel">
           <header className="panel__head">
             <h2>Profile</h2>
-            <span className="panel__meta">Since {since}</span>
+            <span className="panel__meta">
+              {access} · {provider} · Since {since}
+            </span>
           </header>
 
           <label className="field">
@@ -126,6 +237,7 @@ export default function SettingsView({
               onChange={(e) => {
                 setName(e.target.value)
                 setSaved(false)
+                setSaveProblem('')
               }}
               maxLength={40}
             />
@@ -138,9 +250,11 @@ export default function SettingsView({
               onChange={(e) => {
                 setEmail(e.target.value)
                 setSaved(false)
+                setSaveProblem('')
               }}
               placeholder="Optional"
-              maxLength={80}
+              maxLength={120}
+              disabled={localPassword}
             />
           </label>
           <div className="settings__actions">
@@ -148,18 +262,131 @@ export default function SettingsView({
               className="mini-btn"
               disabled={!dirty || !name.trim()}
               onClick={() => {
-                onSaveProfile({ ...profile, name: name.trim(), email: email.trim() })
-                setSaved(true)
+                try {
+                  const nextName = name.trim()
+                  const nextEmail = email.trim().toLowerCase()
+                  onSaveProfile({ ...profile, name: nextName, email: nextEmail })
+                  setName(nextName)
+                  setEmail(nextEmail)
+                  setSaved(true)
+                  setSaveProblem('')
+                } catch (error) {
+                  setSaveProblem(
+                    error instanceof Error ? error.message : 'Could not save this profile.',
+                  )
+                }
               }}
             >
               Save profile
             </button>
             {saved && !dirty && <span className="settings__saved">Saved</span>}
           </div>
+          {saveProblem && (
+            <p className="login__problem" role="alert">
+              {saveProblem}
+            </p>
+          )}
           <p className="hint">
-            The profile is a name tag stored in this browser. There is no server account and no
-            password to lose — signing out only clears the name, not the paper account.
+            {localPassword
+              ? 'This name is saved to your local account. The sign-in email and password stay in this browser.'
+              : 'The profile is a name tag stored in this browser. Signing out clears the profile, not the paper account.'}
           </p>
+          {localPassword && onChangePassword && (
+            <div className="settings__password">
+              <h3>Change password</h3>
+              <label className="field field--tight">
+                <span>Current password</span>
+                <input
+                  type="password"
+                  value={currentPassword}
+                  autoComplete="current-password"
+                  maxLength={200}
+                  onChange={(event) => {
+                    setCurrentPassword(event.target.value)
+                    setPasswordProblem('')
+                    setPasswordSaved(false)
+                  }}
+                />
+              </label>
+              <label className="field field--tight">
+                <span>New password</span>
+                <input
+                  type="password"
+                  value={newPassword}
+                  autoComplete="new-password"
+                  maxLength={200}
+                  onChange={(event) => {
+                    setNewPassword(event.target.value)
+                    setPasswordProblem('')
+                    setPasswordSaved(false)
+                  }}
+                />
+              </label>
+              <label className="field field--tight">
+                <span>Confirm new password</span>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  autoComplete="new-password"
+                  maxLength={200}
+                  onChange={(event) => {
+                    setConfirmPassword(event.target.value)
+                    setPasswordProblem('')
+                    setPasswordSaved(false)
+                  }}
+                />
+              </label>
+              <div className="settings__actions">
+                <button
+                  className="mini-btn"
+                  disabled={
+                    passwordBusy ||
+                    !currentPassword ||
+                    newPassword.length < 8 ||
+                    newPassword !== confirmPassword
+                  }
+                  onClick={async () => {
+                    setPasswordProblem('')
+                    setPasswordSaved(false)
+                    if (newPassword.length < 8) {
+                      setPasswordProblem('Use at least 8 characters for the new password.')
+                      return
+                    }
+                    if (newPassword !== confirmPassword) {
+                      setPasswordProblem('The new passwords do not match.')
+                      return
+                    }
+                    setPasswordBusy(true)
+                    try {
+                      await onChangePassword(currentPassword, newPassword)
+                      setCurrentPassword('')
+                      setNewPassword('')
+                      setConfirmPassword('')
+                      setPasswordSaved(true)
+                    } catch (error) {
+                      setPasswordProblem(
+                        error instanceof Error ? error.message : 'Could not change the password.',
+                      )
+                    } finally {
+                      setPasswordBusy(false)
+                    }
+                  }}
+                >
+                  {passwordBusy ? 'Updating…' : 'Update password'}
+                </button>
+                {passwordSaved && <span className="settings__saved">Password updated</span>}
+              </div>
+              {passwordProblem && (
+                <p className="login__problem" role="alert">
+                  {passwordProblem}
+                </p>
+              )}
+              <p className="hint">
+                Your recovery code still works after a password change. Use it if you forget the new
+                password.
+              </p>
+            </div>
+          )}
           <button className="mini-btn mini-btn--quiet settings__signout" onClick={onSignOut}>
             Sign out
           </button>
@@ -207,6 +434,51 @@ export default function SettingsView({
             Approving a proposal whose price has drifted further than this is refused, so a stale
             signal is never filled at a worse price.
           </p>
+        </section>
+
+        <section className="panel">
+          <header className="panel__head">
+            <h2>Agent mandates</h2>
+            <span className="panel__meta">Five-agent review</span>
+          </header>
+          <p className="hint">
+            These thresholds drive the desk’s written opinions. They do not replace the risk
+            governor; they change when an agent approves, revises or rejects a setup.
+          </p>
+          <div className="settings__risk">
+            {MANDATE_FIELDS.map((field) => (
+              <label className="field field--tight" key={field.key}>
+                <span>
+                  {field.label}
+                  {field.unit && <em className="field__unit">{field.unit}</em>}
+                </span>
+                <input
+                  type="number"
+                  min={field.min}
+                  max={field.max}
+                  step={field.step}
+                  value={settings.mandates[field.key]}
+                  onChange={(e) =>
+                    onChangeSettings({
+                      mandates: clampMandates({
+                        ...settings.mandates,
+                        [field.key]: Number(e.target.value),
+                      }),
+                    })
+                  }
+                />
+              </label>
+            ))}
+          </div>
+          <div className="settings__actions">
+            <button
+              className="mini-btn mini-btn--quiet"
+              type="button"
+              onClick={() => onChangeSettings({ mandates: DEFAULT_AGENT_MANDATES })}
+            >
+              Reset desk mandates
+            </button>
+          </div>
         </section>
 
         <section className="panel">
@@ -333,6 +605,7 @@ export default function SettingsView({
           <button className="mini-btn mini-btn--danger settings__reset" onClick={onReset}>
             Reset to {money(startingCash, 0)}
           </button>
+          {syncPanel}
         </section>
 
         <section className="panel">

@@ -333,11 +333,23 @@ export class MarketEngine {
       ) {
         continue
       }
+      const firstLive = !ins.live
       const ratio = quote.price / ins.price
       if (!Number.isFinite(ratio) || ratio <= 0) continue
-      ins.history = ins.history.map((p) => p * ratio)
-      ins.prevClose =
-        quote.prevClose && quote.prevClose > 0 ? quote.prevClose : ins.prevClose * ratio
+      if (firstLive) {
+        ins.history = ins.history.map((p) => p * ratio)
+        ins.prevClose =
+          quote.prevClose && quote.prevClose > 0 ? quote.prevClose : ins.prevClose * ratio
+      } else {
+        // Keep appending real quotes after the initial anchor. Rescaling the
+        // whole series on every update would preserve its returns and leave the
+        // bot reading the same shape forever.
+        if (ins.history[ins.history.length - 1] !== quote.price) {
+          ins.history.push(quote.price)
+          if (ins.history.length > HISTORY) ins.history.shift()
+        }
+        if (quote.prevClose && quote.prevClose > 0) ins.prevClose = quote.prevClose
+      }
       ins.price = quote.price
       ins.base = quote.price
       ins.live = true

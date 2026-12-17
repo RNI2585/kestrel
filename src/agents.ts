@@ -1,17 +1,24 @@
 import { pipSize, type Instrument } from './market'
+import { DEFAULT_AGENT_MANDATES, type AgentMandates } from './mandates'
+import type { SentimentSnapshot } from './sentiment'
 import type { Proposal } from './settings'
 import type { Portfolio } from './trade'
 import {
   STRATEGIES,
   defaultParams,
+  indicatorReadings,
   marketCondition,
+  riskFor,
   signalFor,
+  sizeForStopRisk,
   tradesClass,
   type BotConfig,
+  type MarketRegime,
   type RiskSettings,
   type StrategyId,
 } from './bot'
 import { runBacktest } from './backtest'
+import { scanMarkets, type ScanRow } from './scan'
 
 export type ReviewVerdict = 'approve' | 'revise' | 'reject'
 
@@ -72,10 +79,13 @@ export interface StrategyCandidate {
   strategy: StrategyId
   name: string
   dir: -1 | 0 | 1
+  regime: MarketRegime
   signal: string
   backtestPct: number
   trades: number
   score: number
+  /** Set when the candidate came from a universe scan rather than one market. */
+  symbol?: string
 }
 
 const TREND_STRATEGIES: StrategyId[] = ['ict', 'momentum', 'breakout', 'macd', 'dip']
@@ -125,6 +135,7 @@ export function rankStrategyCandidates(
         strategy: strategy.id,
         name: strategy.name,
         dir: signal.dir,
+        regime: condition.regime,
         signal: signal.note,
         backtestPct: result.returnPct,
         trades: result.trades,
@@ -132,6 +143,221 @@ export function rankStrategyCandidates(
       }
     })
     .sort((a, b) => b.score - a.score || b.backtestPct - a.backtestPct)
+}
+
+export interface UniverseSetup {
+  instrument: Instrument
+  candidate: StrategyCandidate
+  /** The broad scan's agreement score, used as a tie-breaker. */
+  scanScore: number
+}
+
+export interface UniverseScanOptions {
+  /** Restrict the scan to one market. Empty scans the whole enabled universe. */
+  symbol?: string
+  /** Number of setups to return. */
+  limit?: number
+  /** Only include markets with validated history. */
+  requireVerified?: boolean
+  /** Sort validated histories ahead of simulated ones before applying the limit. */
+  preferVerified?: boolean
+  /** Reuse a broad scan when the caller already ran one. */
+  rows?: ScanRow[]
+}
+
+/**
+ * Finds the best long setup across the enabled universe. The broad scan is
+ * signal-only and cheap; the backtest is reserved for the strongest rows, so
+ * "any market" does not turn a click into thousands of replays.
+ */
+export function rankUniverseSetups(
+  instruments: Instrument[],
+  cfg: BotConfig,
+  options: UniverseScanOptions = {},
+): UniverseSetup[] {
+  const symbol = options.symbol?.trim().toUpperCase() ?? ''
+  const limit = Math.max(1, Math.min(300, Math.round(options.limit ?? 10)))
+  const pool = instruments.filter(
+    (instrument) =>
+      cfg.classes.includes(instrument.cls) &&
+      instrument.price > 0 &&
+      (!options.requireVerified || instrument.historyVerified) &&
+      (!symbol || instrument.symbol === symbol),
+  )
+  if (pool.length === 0) return []
+
+  const allowed = new Set(pool)
+  const rows = (options.rows ?? scanMarkets(pool, cfg, 'All')).filter(
+    (row) =>
+      allowed.has(row.instrument) &&
+      row.regime !== 'Warming up' &&
+      row.regime !== 'High volatility' &&
+      row.votes.some((vote) => vote.dir === 1),
+  )
+  // Keep every asset class represented before the global score cut. A single
+  // hot sector must not crowd out crypto or FX when the stock session is shut.
+  const shortlistSize = Math.min(240, Math.max(limit * 4, 60))
+  const perClass = Math.max(8, Math.ceil(shortlistSize / Math.max(1, cfg.classes.length)))
+  const byClass = new Map<string, typeof rows>()
+  for (const row of rows) {
+    const bucket = byClass.get(row.instrument.cls) ?? []
+    if (bucket.length < perClass) bucket.push(row)
+    byClass.set(row.instrument.cls, bucket)
+  }
+  const shortlist = [...byClass.values()]
+    .flat()
+    .sort((a, b) => b.score - a.score)
+    .slice(0, shortlistSize)
+
+  const setups: UniverseSetup[] = []
+  for (const row of shortlist) {
+    const ranked = rankStrategyCandidates(row.instrument, cfg)
+    const best = ranked.find((candidate) => candidate.dir === 1)
+    if (!best) continue
+    setups.push({
+      instrument: row.instrument,
+      candidate: { ...best, symbol: row.instrument.symbol },
+      scanScore: row.score,
+    })
+  }
+
+  const ordered = options.preferVerified
+    ? setups.sort(
+        (a, b) =>
+          Number(b.instrument.historyVerified) - Number(a.instrument.historyVerified) ||
+          b.candidate.score - a.candidate.score ||
+          b.scanScore - a.scanScore,
+      )
+    : setups.sort((a, b) => b.candidate.score - a.candidate.score || b.scanScore - a.scanScore)
+  return ordered.slice(0, limit)
+}
+
+export interface DeskProposalInput {
+  instrument: Instrument
+  candidate: StrategyCandidate
+  cfg: BotConfig
+  portfolio: Portfolio
+  equity: number
+  instruments: Instrument[]
+  /** Cash room for this leg; batch launches divide the desk budget by the target. */
+  allocationRoom?: number
+  /** Hard cap for one leg as a share of equity. */
+  maxPositionPct?: number
+  id?: string
+  /** Paper execution can fill the simulated tape; broker routing cannot. */
+  paperExecution?: boolean
+  /** Tunable five-agent thresholds. */
+  mandates?: AgentMandates
+  /** Recent news sentiment, when a provider has returned it. */
+  sentiment?: SentimentSnapshot | null
+}
+
+/**
+ * Builds one reviewed auto-desk entry. The first pass uses structure-aware
+ * exits; when the agents only ask for a revision, the builder retries with the
+ * armed model's exact risk geometry before giving up.
+ */
+export function buildDeskProposal(input: DeskProposalInput): Proposal | null {
+  const { instrument, candidate, cfg, portfolio, equity, instruments } = input
+  if (candidate.dir !== 1 || !(instrument.price > 0)) return null
+  if ((portfolio.holdings[instrument.symbol]?.qty ?? 0) > 1e-8) return null
+
+  const risk = riskFor(cfg, candidate.strategy)
+  const positionCap = equity * (Math.min(12, input.maxPositionPct ?? 12) / 100)
+  const allocationRoom = Math.min(
+    input.allocationRoom ?? equity * (cfg.maxAllocPct / 100),
+    positionCap,
+  )
+  if (!(allocationRoom > 0) || !(instrument.price > 0)) return null
+
+  const tuning = {
+    ...defaultParams(candidate.strategy),
+    ...(cfg.params[candidate.strategy] ?? {}),
+  }
+  const indicators = indicatorReadings(
+    candidate.strategy,
+    instrument.history,
+    tuning,
+    pipSize(instrument.price, instrument.cls),
+    instrument.historyBars,
+  )
+
+  const make = (levels: {
+    stopLoss: number
+    takeProfit: number
+    stopLossPct: number
+    takeProfitPct: number
+    rr: number
+  }): Proposal | null => {
+    if (
+      !(levels.stopLoss > 0) ||
+      !(levels.stopLoss < instrument.price) ||
+      !(levels.takeProfit > instrument.price)
+    ) {
+      return null
+    }
+    const notional = sizeForStopRisk(
+      equity,
+      risk.riskPct,
+      levels.stopLossPct,
+      allocationRoom,
+      portfolio.cash,
+      marketCondition(instrument.history).volatilityPct,
+    )
+    const qty = instrument.price > 0 ? notional / instrument.price : 0
+    if (!Number.isFinite(qty) || qty <= 0) return null
+    const proposal: Proposal = {
+      id:
+        input.id ??
+        `auto-${Date.now()}-${candidate.strategy}-${instrument.symbol}-${Math.random().toString(36).slice(2, 6)}`,
+      ts: Date.now(),
+      symbol: instrument.symbol,
+      side: 'buy',
+      qty,
+      price: instrument.price,
+      reason: `Auto desk picked ${candidate.name} on ${instrument.symbol} (${candidate.backtestPct >= 0 ? '+' : ''}${candidate.backtestPct.toFixed(2)}% backtest): ${candidate.signal}`,
+      status: 'pending',
+      strategy: candidate.strategy,
+      regime: candidate.regime,
+      indicators,
+      stopLoss: levels.stopLoss,
+      takeProfit: levels.takeProfit,
+      rr: levels.rr,
+      historySource: instrument.historyVerified ? 'verified' : 'simulated',
+    }
+    proposal.reviews = buildProposalReviews(proposal, {
+      instruments,
+      portfolio,
+      equity,
+      risk,
+      paperExecution: input.paperExecution ?? true,
+      mandates: input.mandates,
+      sentiment: input.sentiment,
+    })
+    return proposal
+  }
+
+  const proposed = proposeExitLevels({
+    side: 'buy',
+    entry: instrument.price,
+    instrument,
+    risk,
+    strategyName: candidate.name,
+  })
+  const first = make(proposed)
+  if (!first) return null
+  if (deskIsGreen(first.reviews) || reviewSummary(first.reviews).blocked) return first
+
+  const exactDp = instrument.price < 1 ? Math.max(instrument.dp, 4) : instrument.dp
+  const exact = make({
+    stopLoss: roundTo(instrument.price * (1 - risk.stopLossPct / 100), exactDp),
+    takeProfit: roundTo(instrument.price * (1 + risk.takeProfitPct / 100), exactDp),
+    stopLossPct: risk.stopLossPct,
+    takeProfitPct: risk.takeProfitPct,
+    rr: risk.stopLossPct > 0 ? risk.takeProfitPct / risk.stopLossPct : 0,
+  })
+  if (!exact) return first
+  return reviewSummary(exact.reviews).approve > reviewSummary(first.reviews).approve ? exact : first
 }
 
 export interface ProposalReview {
@@ -150,6 +376,12 @@ export interface ReviewContext {
   equity: number
   /** The armed strategy's risk profile, when the caller has one. */
   risk?: RiskSettings
+  /** Paper fills may use the simulated tape; external routing may not. */
+  paperExecution?: boolean
+  /** Tunable five-agent thresholds. */
+  mandates?: AgentMandates
+  /** Recent news sentiment, when a provider has returned it. */
+  sentiment?: SentimentSnapshot | null
 }
 
 const pct = (value: number, total: number) => (total > 0 ? (value / total) * 100 : 0)
@@ -215,6 +447,8 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
   const strategy = proposal.strategy
     ? STRATEGIES.find((item) => item.id === proposal.strategy)
     : undefined
+  const trendStrategy = Boolean(proposal.strategy && TREND_STRATEGIES.includes(proposal.strategy))
+  const mandates = ctx.mandates ?? DEFAULT_AGENT_MANDATES
 
   const opinions: ProposalReview[] = []
 
@@ -259,7 +493,7 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
               instrument.price) *
             100
           : 0
-      if (rangePct > 8) {
+      if (rangePct > (trendStrategy ? mandates.atlasTrendRangePct : mandates.atlasRangePct)) {
         opinions.push(
           review(
             agent,
@@ -296,17 +530,17 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
           now,
         ),
       )
-    } else if (rr < 1.2) {
+    } else if (rr < mandates.voltMinRr) {
       opinions.push(
         review(
           agent,
           'revise',
           76,
-          `Reward-to-risk is 1:${rr.toFixed(2)}. The target is too close to the stop for a coherent ${direction}; widen the target or tighten the entry.`,
+          `Reward-to-risk is 1:${rr.toFixed(2)}, below the desk minimum 1:${mandates.voltMinRr.toFixed(2)}. The target is too close to the stop for a coherent ${direction}; widen the target or tighten the entry.`,
           now,
         ),
       )
-    } else if (stopDistance < 0.004) {
+    } else if (stopDistance * 100 < mandates.voltMinStopPct) {
       opinions.push(
         review(
           agent,
@@ -316,7 +550,10 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
           now,
         ),
       )
-    } else if (ctx.risk && Math.abs(rr - ctx.risk.takeProfitPct / ctx.risk.stopLossPct) > 0.05) {
+    } else if (
+      ctx.risk &&
+      Math.abs(rr - ctx.risk.takeProfitPct / ctx.risk.stopLossPct) > mandates.voltRrTolerance
+    ) {
       opinions.push(
         review(
           agent,
@@ -326,7 +563,10 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
           now,
         ),
       )
-    } else if (ctx.risk && Math.abs(stopDistance * 100 - ctx.risk.stopLossPct) > 0.25) {
+    } else if (
+      ctx.risk &&
+      Math.abs(stopDistance * 100 - ctx.risk.stopLossPct) > mandates.voltStopTolerancePct
+    ) {
       opinions.push(
         review(
           agent,
@@ -362,33 +602,33 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
           now,
         ),
       )
-    } else if (ctx.risk && ctx.risk.riskPct > 3) {
+    } else if (ctx.risk && ctx.risk.riskPct > mandates.deltaMaxRiskPct) {
       opinions.push(
         review(
           agent,
           'reject',
           92,
-          `${strategy?.name ?? 'This strategy'} asks for ${ctx.risk.riskPct}% risk per trade, above the 3% desk ceiling. Lower the model's risk budget before sending the order.`,
+          `${strategy?.name ?? 'This strategy'} asks for ${ctx.risk.riskPct}% risk per trade, above the ${mandates.deltaMaxRiskPct}% desk ceiling. Lower the model's risk budget before sending the order.`,
           now,
         ),
       )
-    } else if (worstPct > 3) {
+    } else if (worstPct > mandates.deltaMaxTradeLossPct) {
       opinions.push(
         review(
           agent,
           'revise',
           88,
-          `Max loss at stop is ${usd(worstLoss)} (${worstPct.toFixed(1)}% of equity), above the 3% single-trade ceiling. Cut size.`,
+          `Max loss at stop is ${usd(worstLoss)} (${worstPct.toFixed(1)}% of equity), above the ${mandates.deltaMaxTradeLossPct}% single-trade ceiling. Cut size.`,
           now,
         ),
       )
-    } else if (exposurePct > 12) {
+    } else if (exposurePct > mandates.deltaMaxPositionPct) {
       opinions.push(
         review(
           agent,
           'revise',
           80,
-          `This leg is ${exposurePct.toFixed(1)}% of equity. Concentration above 12% in one idea is outside the desk risk budget.`,
+          `This leg is ${exposurePct.toFixed(1)}% of equity. Concentration above ${mandates.deltaMaxPositionPct}% in one idea is outside the desk risk budget.`,
           now,
         ),
       )
@@ -421,7 +661,18 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
     const change = dayChangePct(instrument)
     const rangePos = dayRangePosition(instrument)
     const crowding = direction === 'long' ? change : -change
-    if (Math.abs(change) > 4) {
+    const trendContinuation =
+      trendStrategy &&
+      rangePos > mandates.taurusTrendMinRangePct &&
+      change > -1 &&
+      change <= mandates.taurusTrendMaxDayMovePct
+    const newsScore = ctx.sentiment
+      ? direction === 'long'
+        ? ctx.sentiment.score
+        : -ctx.sentiment.score
+      : 0
+    const newsHeadline = ctx.sentiment?.headlines[0]?.title
+    if (Math.abs(change) > mandates.taurusMaxDayMovePct) {
       opinions.push(
         review(
           agent,
@@ -431,7 +682,45 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
           now,
         ),
       )
-    } else if (rangePos > 92 || rangePos < 8) {
+    } else if (ctx.sentiment && Math.abs(ctx.sentiment.score) >= mandates.sentimentThreshold) {
+      const source = ctx.sentiment.source
+      const label = ctx.sentiment.label
+      const score = ctx.sentiment.score.toFixed(2)
+      if (newsScore < 0) {
+        opinions.push(
+          review(
+            agent,
+            'revise',
+            70,
+            `${source} headlines are ${label} (${score}) and lean against this ${direction}: ${newsHeadline ? `“${newsHeadline}”` : 'the news tone is negative'}. Wait for the tape or the headlines to turn.`,
+            now,
+          ),
+        )
+      } else {
+        opinions.push(
+          review(
+            agent,
+            'approve',
+            66,
+            `${source} headlines are ${label} (${score}) and support this ${direction}: ${newsHeadline ? `“${newsHeadline}”` : 'the news tone is positive'}.`,
+            now,
+          ),
+        )
+      }
+    } else if (trendContinuation) {
+      opinions.push(
+        review(
+          agent,
+          'approve',
+          60,
+          `Price is at the top of the recent range (${rangePos.toFixed(0)}%), but this is a trend-following entry and the day move is only ${change >= 0 ? '+' : ''}${change.toFixed(1)}%. Treat it as continuation, not a mean-reversion chase.`,
+          now,
+        ),
+      )
+    } else if (
+      rangePos > mandates.taurusRangeEdgePct ||
+      rangePos < 100 - mandates.taurusRangeEdgePct
+    ) {
       opinions.push(
         review(
           agent,
@@ -468,15 +757,27 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
         ),
       )
     } else if (!instrument?.live) {
-      opinions.push(
-        review(
-          agent,
-          'revise',
-          60,
-          `This market is snapshot or simulated. Paper execution is available, but broker routing will require a streaming live quote.`,
-          now,
-        ),
-      )
+      if (ctx.paperExecution) {
+        opinions.push(
+          review(
+            agent,
+            'approve',
+            58,
+            `Paper execution can fill this simulated or snapshot market. Broker routing would require a streaming live quote.`,
+            now,
+          ),
+        )
+      } else {
+        opinions.push(
+          review(
+            agent,
+            'revise',
+            60,
+            `This market is snapshot or simulated. Paper execution is available, but broker routing will require a streaming live quote.`,
+            now,
+          ),
+        )
+      }
     } else {
       opinions.push(
         review(
@@ -548,6 +849,8 @@ export interface AgentQuestionContext {
   risk: RiskSettings
   maxQuoteAgeSec: number
   brokerLabel?: string
+  mandates?: AgentMandates
+  sentiment?: SentimentSnapshot | null
 }
 
 export interface AgentAnswer {
@@ -600,6 +903,7 @@ export function answerAgentQuestion(
   ctx: AgentQuestionContext,
 ): AgentAnswer {
   const agent = AGENTS.find((item) => item.id === agentId) ?? AGENTS[0]
+  const mandates = ctx.mandates ?? DEFAULT_AGENT_MANDATES
   const instrument = pickQuestionInstrument(question, ctx)
   const strategy = STRATEGIES.find((item) => item.id === ctx.strategy) ?? STRATEGIES[0]
   const entry = instrument.price
@@ -697,7 +1001,7 @@ export function answerAgentQuestion(
       )
     }
     const stretch =
-      change > 4
+      change > mandates.taurusMaxDayMovePct
         ? `The +${change.toFixed(1)}% move is extended; a limit near ${fmt(entry - (entry - stop) * 0.35)} or a pullback is cleaner than chasing.`
         : `A market entry is coherent if you accept the ${ctx.risk.stopLossPct}% stop.`
     return build(
@@ -714,10 +1018,10 @@ export function answerAgentQuestion(
   }
 
   if (agent.id === 'delta') {
-    if (ctx.risk.riskPct > 3) {
+    if (ctx.risk.riskPct > mandates.deltaMaxRiskPct) {
       return build(
         92,
-        `${strategy.name} asks for ${ctx.risk.riskPct}% risk per trade, above the 3% desk ceiling. Lower the model budget before sizing a ${instrument.symbol} order.`,
+        `${strategy.name} asks for ${ctx.risk.riskPct}% risk per trade, above the ${mandates.deltaMaxRiskPct}% desk ceiling. Lower the model budget before sizing a ${instrument.symbol} order.`,
         [...baseFacts, { label: 'Risk budget', value: `${ctx.risk.riskPct}%` }],
       )
     }
@@ -732,8 +1036,8 @@ export function answerAgentQuestion(
     const plannedExposure = size * entry
     const exposurePct = ctx.equity > 0 ? (plannedExposure / ctx.equity) * 100 : 0
     const concentration =
-      exposurePct > 12
-        ? ` That is ${exposurePct.toFixed(0)}% of equity, above the 12% concentration guide; cut the size.`
+      exposurePct > mandates.deltaMaxPositionPct
+        ? ` That is ${exposurePct.toFixed(0)}% of equity, above the ${mandates.deltaMaxPositionPct}% concentration guide; cut the size.`
         : ''
     const heldText = held
       ? `You already hold ${held.qty.toFixed(4)} ${instrument.symbol} (${usd(exposure)} at the last price), so treat this as an add.`
@@ -752,12 +1056,28 @@ export function answerAgentQuestion(
   }
 
   if (agent.id === 'taurus') {
-    const stretched = Math.abs(change) > 4 || rangePos > 92 || rangePos < 8
+    const stretched =
+      Math.abs(change) > mandates.taurusMaxDayMovePct ||
+      rangePos > mandates.taurusRangeEdgePct ||
+      rangePos < 100 - mandates.taurusRangeEdgePct
+    if (ctx.sentiment && Math.abs(ctx.sentiment.score) >= mandates.sentimentThreshold) {
+      const headline = ctx.sentiment.headlines[0]?.title
+      return build(
+        Math.abs(ctx.sentiment.score) >= 0.6 ? 72 : 64,
+        `${ctx.sentiment.source} reads ${ctx.sentiment.label} (${ctx.sentiment.score.toFixed(2)})${headline ? `: “${headline}”` : ''}. Price is at ${rangePos.toFixed(0)}% of its range with a ${change >= 0 ? '+' : ''}${change.toFixed(1)}% day, so the headline tone and the tape ${stretched ? 'are in tension' : 'broadly agree'}.`,
+        [
+          ...baseFacts,
+          { label: 'Day', value: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` },
+          { label: 'Range position', value: `${rangePos.toFixed(0)}%` },
+          { label: 'News tone', value: `${ctx.sentiment.label} ${ctx.sentiment.score.toFixed(2)}` },
+        ],
+      )
+    }
     if (stretched) {
       const crowd = change > 0 ? 'long' : 'short'
       return build(
         68,
-        `${instrument.symbol} has moved ${change >= 0 ? '+' : ''}${change.toFixed(1)}% today and sits at ${rangePos.toFixed(0)}% of its recent range. The crowd is one-sided ${crowd}; a fresh long is late. I read price stretch, not headlines.`,
+        `${instrument.symbol} has moved ${change >= 0 ? '+' : ''}${change.toFixed(1)}% today and sits at ${rangePos.toFixed(0)}% of its recent range. The crowd is one-sided ${crowd}; a fresh long is late. No current headline feed is available, so this is a price-only read.`,
         [
           ...baseFacts,
           { label: 'Day', value: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` },
@@ -768,7 +1088,7 @@ export function answerAgentQuestion(
     }
     return build(
       62,
-      `${instrument.symbol} is at ${rangePos.toFixed(0)}% of its recent range with a ${change >= 0 ? '+' : ''}${change.toFixed(1)}% day. Crowd positioning is balanced; nothing contradicts a long. I read price stretch, not headlines.`,
+      `${instrument.symbol} is at ${rangePos.toFixed(0)}% of its recent range with a ${change >= 0 ? '+' : ''}${change.toFixed(1)}% day. Crowd positioning is balanced; nothing contradicts a long. No current headline feed is available, so this is a price-only read.`,
       [
         ...baseFacts,
         { label: 'Day', value: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` },
@@ -884,13 +1204,14 @@ export function proposeExitLevels(input: {
   )
   const stopLossPct = roundTo(stopPct, 2)
   const takeProfitPct = roundTo(targetPct, 2)
+  const dp = instrument.price < 1 ? Math.max(instrument.dp, 4) : instrument.dp
   const stopLoss = roundTo(
     side === 'buy' ? entry * (1 - stopLossPct / 100) : entry * (1 + stopLossPct / 100),
-    instrument.dp,
+    dp,
   )
   const takeProfit = roundTo(
     side === 'buy' ? entry * (1 + takeProfitPct / 100) : entry * (1 - takeProfitPct / 100),
-    instrument.dp,
+    dp,
   )
   const rr = stopLossPct > 0 ? takeProfitPct / stopLossPct : 0
 

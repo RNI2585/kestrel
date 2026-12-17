@@ -44,7 +44,7 @@ export default function Proposals({ proposals, onApprove, onSkip }: Props) {
         <ul className="proposals__list">
           {pending.map((proposal) => {
             const review = reviewSummary(proposal.reviews)
-            const blocked = review.blocked || !review.complete
+            const blocked = proposal.side !== 'sell' && (review.blocked || !review.complete)
             return (
               <li key={proposal.id} className="proposal">
                 <div className="proposal__top">
@@ -89,11 +89,13 @@ export default function Proposals({ proposals, onApprove, onSkip }: Props) {
                     onClick={() => onApprove(proposal.id)}
                     disabled={blocked}
                     title={
-                      review.blocked
-                        ? 'A desk agent rejected this proposal'
-                        : !review.complete
-                          ? 'Waiting for all five desk opinions'
-                          : 'Approve this reviewed proposal'
+                      proposal.side === 'sell'
+                        ? 'Approve this risk-reducing exit'
+                        : review.blocked
+                          ? 'A desk agent rejected this proposal'
+                          : !review.complete
+                            ? 'Waiting for all five desk opinions'
+                            : 'Approve this reviewed proposal'
                     }
                   >
                     Approve

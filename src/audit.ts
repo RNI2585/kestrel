@@ -45,8 +45,8 @@ export function pushAudit(
     id: nextId(),
     ts: event.ts ?? Date.now(),
     kind: event.kind,
-    subject: event.subject,
-    detail: event.detail,
+    subject: event.subject?.slice(0, 100),
+    detail: event.detail.slice(0, 2000),
   }
   return [next, ...prev].slice(0, AUDIT_LIMIT)
 }

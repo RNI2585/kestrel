@@ -61,7 +61,13 @@ try {
   browser = await chromium.launch({ executablePath, headless: true })
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
   page.setDefaultTimeout(12_000)
-  if (process.env.E2E_LIVE !== '1') await installMockFeeds(page)
+  if (process.env.E2E_LIVE !== '1') await installMockFeeds(page, BASE)
+  // The optional PyneCore sidecar is intentionally absent in CI. Return a
+  // deterministic offline response instead of letting a refused socket pollute
+  // the console-error gate.
+  await page.route(/http:\/\/(127\.0\.0\.1|localhost):8765\/.*/, (route) =>
+    route.fulfill({ status: 503, contentType: 'application/json', body: '{"detail":"offline"}' }),
+  )
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('console', (message) => {
@@ -112,6 +118,11 @@ try {
       source,
       { timeout: 20_000 },
     )
+    await page.waitForFunction(
+      () => /Live|Snapshot/i.test(document.querySelector('.market__feed')?.textContent ?? ''),
+      undefined,
+      { timeout: 20_000 },
+    )
     const label = await page.locator('.market__feed').innerText()
     assert(/Live|Snapshot/i.test(label), `${symbol} feed label was ${label}`)
   }
@@ -135,27 +146,35 @@ try {
   await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.5)
   await page.locator('.chart__tools button', { hasText: 'Alert' }).click()
   await delay(300)
-  const alerts = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem('kestrel.alerts.v1') ?? '[]'),
-  )
+  const alerts = await page.evaluate(() => {
+    const id = localStorage.getItem('kestrel.active-account.v1')
+    const key = id ? `kestrel.alerts.v1::${encodeURIComponent(id)}` : 'kestrel.alerts.v1'
+    return JSON.parse(localStorage.getItem(key) ?? '[]')
+  })
   assert(Array.isArray(alerts) && alerts.length > 0, 'chart alert was not stored')
   console.log('6/11 alert stored')
 
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5)
   await page.mouse.wheel(0, -240)
   await delay(500)
-  const viewport = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem('kestrel.chart.viewport.v1') ?? 'null'),
-  )
+  const viewport = await page.evaluate(() => {
+    const id = localStorage.getItem('kestrel.active-account.v1')
+    const key = id
+      ? `kestrel.chart.viewport.v1::${encodeURIComponent(id)}`
+      : 'kestrel.chart.viewport.v1'
+    return JSON.parse(localStorage.getItem(key) ?? 'null')
+  })
   assert(viewport?.views, 'viewport was not persisted')
   console.log('7/11 viewport persisted')
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Desk', exact: true }).click()
   await page.locator('.chart__vela canvas').first().waitFor({ timeout: 15_000 })
-  const alertsAfter = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem('kestrel.alerts.v1') ?? '[]'),
-  )
+  const alertsAfter = await page.evaluate(() => {
+    const id = localStorage.getItem('kestrel.active-account.v1')
+    const key = id ? `kestrel.alerts.v1::${encodeURIComponent(id)}` : 'kestrel.alerts.v1'
+    return JSON.parse(localStorage.getItem(key) ?? '[]')
+  })
   assert(alertsAfter.length > 0, 'alert did not survive reload')
 
   console.log('8/11 starting the bot for verified-history hydration')
@@ -202,6 +221,79 @@ try {
   await page.getByText(/first 70% of the real bars/).waitFor({ timeout: 20_000 })
   console.log('10/11 real-bar backtest and walk-forward ran')
 
+  await page.getByRole('button', { name: 'Agents', exact: true }).click()
+  await page
+    .getByRole('heading', { name: 'Opinions are kept with their outcomes' })
+    .waitFor({ timeout: 10_000 })
+  await page.getByRole('spinbutton', { name: 'Trades' }).fill('5')
+  await page.getByRole('button', { name: 'Prepare desk' }).click()
+  const executeDesk = page.getByRole('button', { name: /Execute \d+ on auto desk/ })
+  await executeDesk.waitFor({ timeout: 90_000 })
+  const executeLabel = await executeDesk.innerText()
+  const greenCount = Number(executeLabel.match(/Execute (\d+)/)?.[1] ?? 0)
+  assert(greenCount > 0, `auto desk prepared no unanimous setups: ${executeLabel}`)
+  assert(
+    (await page.locator('.agents__live:not(.agents__live--bot) .agents__live-agent').count()) === 5,
+    'live desk wire did not show all five agents',
+  )
+  await executeDesk.click()
+  await page.getByText(/Filled \d+/).waitFor({ timeout: 30_000 })
+  await page.locator('.agents__history-row').first().waitFor({ timeout: 10_000 })
+  assert(
+    (await page.locator('.agents__history-row').count()) === 5,
+    'agent accountability ledger did not record all five agents',
+  )
+  console.log(`10b/11 auto desk prepared and filled ${greenCount} unanimous setup(s)`)
+
+  await page.getByRole('button', { name: 'Scripts', exact: true }).click()
+  await page.getByRole('tab', { name: 'Describe it' }).click()
+  await page.getByLabel('Describe what should happen').fill('Buy 1 JPM at market.')
+  await page.getByRole('button', { name: 'Generate script' }).click()
+  await page.getByRole('button', { name: 'Run script' }).click()
+  await page.getByText(/Bought 1 JPM at market/).waitFor({ timeout: 15_000 })
+  const scriptHistory = await page.evaluate(() => {
+    const id = localStorage.getItem('kestrel.active-account.v1')
+    const key = id
+      ? `kestrel.agent-history.v1::${encodeURIComponent(id)}`
+      : 'kestrel.agent-history.v1'
+    return JSON.parse(localStorage.getItem(key) ?? '[]')
+  })
+  assert(
+    scriptHistory.some((record) => record.id.startsWith('manual-') && record.outcome === 'filled'),
+    'script order did not settle its agent review',
+  )
+  console.log('10c/11 script order filled and settled its agent review')
+
+  await page.getByRole('tab', { name: 'Plan from chart' }).click()
+  await page.getByRole('button', { name: 'Analyse chart & write script' }).click()
+  await page.getByRole('button', { name: /Sweep \d+ combos/ }).click()
+  await page.getByRole('region', { name: 'Sweep setups' }).waitFor({ timeout: 45_000 })
+  let placedSweep = false
+  for (let attempt = 0; attempt < 6 && !placedSweep; attempt += 1) {
+    const use = page.getByRole('button', { name: 'Use setup' }).nth(attempt)
+    if ((await use.count()) === 0) break
+    await use.click()
+    await page.getByText(/Prepared setup/).waitFor({ timeout: 20_000 })
+    const place = page.getByRole('button', { name: 'Place trade' })
+    if (await place.isEnabled().catch(() => false)) {
+      await place.click()
+      await page.getByText(/Resting (buy|sell)|Bought|Sold/).waitFor({ timeout: 20_000 })
+      placedSweep = true
+    }
+  }
+  assert(placedSweep, 'chart sweep never produced a placeable trade')
+  await page.getByRole('button', { name: 'Open Trades' }).click()
+  await page.getByRole('heading', { name: 'Current trades' }).waitFor({ timeout: 10_000 })
+  console.log('10d/11 chart sweep placed a trade and opened the receipt')
+
+  await page.getByRole('button', { name: 'Setup', exact: true }).click()
+  await page
+    .getByRole('heading', { name: 'Keep this desk on another device' })
+    .waitFor({ timeout: 10_000 })
+  assert((await page.getByLabel('Sync endpoint').count()) === 1, 'sync endpoint field missing')
+  assert((await page.getByRole('button', { name: 'Push now' }).count()) === 1, 'sync push missing')
+  console.log('10e/11 optional server sync settings rendered')
+
   if (process.env.E2E_PYNECORE === '1') {
     await page.getByRole('button', { name: /Scripts/ }).click()
     await page.getByRole('heading', { name: 'PyneCore strategy lab' }).waitFor()
@@ -225,7 +317,7 @@ try {
   assert(errors.length === 0, `browser errors: ${errors.join(' | ')}`)
   console.log('Browser smoke: reload, bot hydration and mobile layout verified')
   console.log(
-    'Browser smoke passed: real history, drawings, alerts, viewport, bot hydration, backtest, mobile layout.',
+    'Browser smoke passed: real history, drawings, alerts, viewport, bot hydration, backtest, auto desk, script fill, chart sweep, server sync, mobile layout.',
   )
 } finally {
   await browser?.close()

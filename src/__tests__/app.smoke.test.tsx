@@ -83,6 +83,17 @@ describe('the terminal shell', () => {
     expect(screen.getByText('Bot scanning')).toBeTruthy()
   }, 30_000)
 
+  it('offers explicit choices when another tab changes the desk', () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue as guest' }))
+
+    fireEvent(window, new StorageEvent('storage', { key: null }))
+
+    expect(screen.getByText(/Another tab changed this desk/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reload latest' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Keep this tab' })).toBeTruthy()
+  }, 30_000)
+
   it('opens the desk from a restored profile without a sign-in screen', () => {
     localStorage.setItem(
       'kestrel.profile.v1',

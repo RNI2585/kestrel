@@ -61,7 +61,7 @@ export default function OverviewPanel({
             Net P&amp;L <span>↗</span>
           </div>
           <strong className={tone(netPnl)}>{money(netPnl)}</strong>
-          <small>From recorded trades</small>
+          <small>From recorded exits</small>
         </article>
         <article className="nexus-metric">
           <div className="nexus-metric__label">
@@ -77,14 +77,14 @@ export default function OverviewPanel({
             Total trades <span>▤</span>
           </div>
           <strong>{totalTrades}</strong>
-          <small>Closed round trips</small>
+          <small>Recorded exits</small>
         </article>
         <article className="nexus-metric">
           <div className="nexus-metric__label">
             Avg. P&amp;L <span>⌁</span>
           </div>
           <strong className={tone(average)}>{money(average)}</strong>
-          <small>Per recorded trade</small>
+          <small>Per recorded exit</small>
         </article>
       </div>
 

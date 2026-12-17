@@ -2,10 +2,16 @@
 // frame-src permits HTTPS while scripts stay allowlisted to the two providers.
 const SECURITY_HEADERS = {
   'content-security-policy':
-    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://*.paddle.com https://*.paystack.co; script-src 'self' https://cdn.paddle.com https://*.paddle.com https://js.paystack.co https://*.paystack.co; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* http://[::1]:*; frame-src 'self' https:; worker-src 'self' blob:; manifest-src 'self'",
+    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://*.paddle.com https://*.paystack.co; script-src 'self' https://cdn.paddle.com https://*.paddle.com https://js.paystack.co https://*.paystack.co; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:*; frame-src 'self' https:; worker-src 'self' blob:; manifest-src 'self'",
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+  'cross-origin-opener-policy': 'same-origin-allow-popups',
+  'cross-origin-resource-policy': 'same-origin',
   'referrer-policy': 'strict-origin-when-cross-origin',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
+  'x-permitted-cross-domain-policies': 'none',
+  'x-dns-prefetch-control': 'off',
+  'origin-agent-cluster': '?1',
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
 }
 
@@ -30,10 +36,15 @@ async function historyProxy(request) {
   ) {
     return Response.json({ error: 'Unsupported history URL' }, { status: 400 })
   }
-  const upstream = await fetch(upstreamUrl, {
-    headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0' },
-    cf: { cacheTtl: 30, cacheEverything: true },
-  })
+  let upstream
+  try {
+    upstream = await fetch(upstreamUrl, {
+      headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0' },
+      cf: { cacheTtl: 30, cacheEverything: true },
+    })
+  } catch {
+    return Response.json({ error: 'History provider unavailable' }, { status: 502 })
+  }
   return new Response(upstream.body, {
     status: upstream.status,
     headers: {
@@ -88,6 +99,36 @@ async function nyseProxy(request) {
   return new Response(upstream.body, { status: upstream.status, headers })
 }
 
+async function newsProxy(request) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return Response.json({ error: 'Method not allowed' }, { status: 405 })
+  }
+  const requestUrl = new URL(request.url)
+  const symbol = (requestUrl.searchParams.get('symbol') || '').trim().toUpperCase()
+  if (!/^[A-Z0-9.=-]{1,20}$/.test(symbol)) {
+    return Response.json({ error: 'Unsupported news symbol' }, { status: 400 })
+  }
+  const query = symbol.endsWith('-USD') ? symbol.slice(0, -4) : symbol
+  const upstreamUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&newsCount=8&quotesCount=0&enableFuzzyQuery=false`
+  let upstream
+  try {
+    upstream = await fetch(upstreamUrl, {
+      headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0' },
+      cf: { cacheTtl: 300, cacheEverything: true },
+    })
+  } catch {
+    return Response.json({ error: 'News provider unavailable' }, { status: 502 })
+  }
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: {
+      'content-type': upstream.headers.get('content-type') ?? 'application/json',
+      'cache-control': 'public, max-age=300',
+      'access-control-allow-origin': '*',
+    },
+  })
+}
+
 async function feedProxy(request) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return Response.json({ error: 'Method not allowed' }, { status: 405 })
@@ -138,13 +179,16 @@ export default {
     if (url.pathname === '/api/feed') {
       return feedProxy(request)
     }
+    if (url.pathname === '/api/news') {
+      return newsProxy(request)
+    }
     if (url.pathname === '/api/history') {
       return historyProxy(request)
     }
     if (url.pathname === '/api/nyse') {
       return nyseProxy(request)
     }
-    if (url.pathname === '/api/health') {
+    if (url.pathname === '/api/health' || url.pathname === '/health') {
       return new Response(JSON.stringify({ status: 'ok', service: 'kestrel' }), {
         status: 200,
         headers: {
@@ -153,6 +197,24 @@ export default {
           'cache-control': 'no-store',
         },
       })
+    }
+    if (url.pathname.startsWith('/api/billing/')) {
+      if (!env.BILLING) {
+        return Response.json(
+          { error: 'Billing backend is not routed on this hostname' },
+          {
+            status: 503,
+            headers: {
+              'cache-control': 'no-store',
+              'x-content-type-options': 'nosniff',
+              'referrer-policy': 'no-referrer',
+            },
+          },
+        )
+      }
+      const target = new URL(request.url)
+      target.pathname = url.pathname.replace(/^\/api\/billing/, '') || '/'
+      return env.BILLING.fetch(new Request(target, request))
     }
     const response = await env.ASSETS.fetch(request)
     const secured = new Response(response.body, response)

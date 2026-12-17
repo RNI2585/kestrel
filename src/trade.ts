@@ -39,6 +39,8 @@ export interface Fill {
   /** Agent-proposed exits locked in when the position was opened. */
   stopLoss?: number
   takeProfit?: number
+  /** The reviewed proposal that opened this fill, when there was one. */
+  proposalId?: string
   /** The model that best explains this fill, stamped when it was booked. */
   match?: FillMatch
 }
@@ -65,6 +67,11 @@ export interface WorkingOrder {
   /** Agent-proposed exits carried until the limit fills. */
   stopLoss?: number
   takeProfit?: number
+  /** The model that proposed the order, so the eventual fill keeps attribution. */
+  strategy?: StrategyId
+  indicators?: IndicatorReading[]
+  /** The reviewed proposal behind this resting order, settled when it fills or cancels. */
+  proposalId?: string
 }
 
 export type OrderResult =
@@ -167,4 +174,31 @@ export function applyOrder(
 /** A buy limit fills at or below its price, a sell limit at or above it. */
 export function limitReached(order: WorkingOrder, marketPrice: number): boolean {
   return order.side === 'buy' ? marketPrice <= order.limit : marketPrice >= order.limit
+}
+
+/** A long stop must sit below entry and its target above; a short is reversed. */
+export function validExitLevels(
+  side: Side,
+  entry: number,
+  stopLoss?: number,
+  takeProfit?: number,
+): boolean {
+  if (!Number.isFinite(entry) || entry <= 0) return false
+  if (
+    stopLoss !== undefined &&
+    (!Number.isFinite(stopLoss) ||
+      stopLoss <= 0 ||
+      (side === 'buy' ? stopLoss >= entry : stopLoss <= entry))
+  ) {
+    return false
+  }
+  if (
+    takeProfit !== undefined &&
+    (!Number.isFinite(takeProfit) ||
+      takeProfit <= 0 ||
+      (side === 'buy' ? takeProfit <= entry : takeProfit >= entry))
+  ) {
+    return false
+  }
+  return true
 }

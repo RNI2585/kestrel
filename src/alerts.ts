@@ -1,3 +1,4 @@
+import { readScopedItem, writeScopedItem } from './localScope'
 /**
  * Price alerts: a level the trader wants to know about, independent of any
  * position or strategy. They live in their own storage key so a desk backup
@@ -105,21 +106,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-/** Reads a saved watch list, dropping anything that cannot be trusted. */
-export function loadAlerts(): PriceAlert[] {
-  let raw: string | null
-  try {
-    raw = localStorage.getItem(ALERTS_KEY)
-  } catch {
-    return []
-  }
-  if (!raw) return []
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return []
-  }
+/** Validates alert entries from storage or a backup. */
+export function parseAlerts(parsed: unknown): PriceAlert[] {
   if (!Array.isArray(parsed)) return []
   const alerts: PriceAlert[] = []
   for (const entry of parsed) {
@@ -155,9 +143,20 @@ export function loadAlerts(): PriceAlert[] {
   return alerts
 }
 
+/** Reads a saved watch list, dropping anything that cannot be trusted. */
+export function loadAlerts(): PriceAlert[] {
+  const raw = readScopedItem(ALERTS_KEY)
+  if (!raw) return []
+  try {
+    return parseAlerts(JSON.parse(raw))
+  } catch {
+    return []
+  }
+}
+
 export function saveAlerts(alerts: PriceAlert[]): void {
   try {
-    localStorage.setItem(ALERTS_KEY, JSON.stringify(alerts.slice(0, MAX_ALERTS)))
+    writeScopedItem(ALERTS_KEY, JSON.stringify(alerts.slice(0, MAX_ALERTS)))
   } catch {
     // alerts are a convenience; they stay in memory without storage
   }

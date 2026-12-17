@@ -8,6 +8,7 @@ import {
   type ReconcileStatus,
 } from '../reconcile'
 import type { Fill } from '../trade'
+import type { BrokerReconciliationState } from '../brokerReconciliation'
 
 const LABEL: Record<ReconcileStatus, string> = {
   matched: 'Agreed',
@@ -23,7 +24,21 @@ const LABEL: Record<ReconcileStatus, string> = {
  * this lines them up, so a book that quietly disagrees with the broker is
  * visible instead of assumed.
  */
-export default function Reconciliation({ fills }: { fills: Fill[] }) {
+interface Props {
+  fills: Fill[]
+  pending?: BrokerReconciliationState
+  onClearExit?: (symbol: string) => void
+  onClearReservation?: (id: string) => void
+  onClearAll?: () => void
+}
+
+export default function Reconciliation({
+  fills,
+  pending,
+  onClearExit,
+  onClearReservation,
+  onClearAll,
+}: Props) {
   const [text, setText] = useState('')
   const [rows, setRows] = useState<ReconcileRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -72,6 +87,51 @@ export default function Reconciliation({ fills }: { fills: Fill[] }) {
         statement carries its own prices and fees; paste it below to see where the book and the
         broker disagree.
       </p>
+
+      {pending && (pending.exits.length > 0 || pending.reservations.length > 0) && (
+        <div className="recon__pending">
+          <h4>Awaiting venue confirmation</h4>
+          <p className="hint">
+            These checks survived the last reload. Clear one only after checking the venue; clearing
+            removes the local guard, it does not book or cancel a venue order.
+          </p>
+          <ul>
+            {pending.exits.map((exit) => (
+              <li key={`exit-${exit.symbol}`}>
+                <span className="recon__pending-symbol">Exit {exit.symbol}</span>
+                <span className="recon__pending-note">Venue sell not confirmed</span>
+                <button
+                  className="mini-btn mini-btn--quiet"
+                  onClick={() => onClearExit?.(exit.symbol)}
+                >
+                  Clear {exit.symbol} exit
+                </button>
+              </li>
+            ))}
+            {pending.reservations.map((reservation) => {
+              const expired = reservation.expiresAt <= Date.now()
+              return (
+                <li key={`reservation-${reservation.id}`}>
+                  <span className="recon__pending-symbol">Buy {reservation.symbol}</span>
+                  <span className="recon__pending-note">
+                    {money(reservation.notional)} reserved ·{' '}
+                    {expired ? 'reservation expired' : 'fill not confirmed'}
+                  </span>
+                  <button
+                    className="mini-btn mini-btn--quiet"
+                    onClick={() => onClearReservation?.(reservation.id)}
+                  >
+                    Clear {reservation.symbol} buy check
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          <button className="mini-btn" onClick={onClearAll}>
+            Clear all pending venue checks
+          </button>
+        </div>
+      )}
 
       <label className="field">
         <span>Venue statement</span>

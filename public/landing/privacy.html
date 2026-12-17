@@ -48,7 +48,11 @@
         <ul>
           <li>
             <strong>Local profile:</strong> the display name and optional email you enter on the
-            sign-in screen. These are stored in your browser’s local storage.
+            sign-in screen. If you create a local password, a salted PBKDF2-SHA-256 password hash
+            and a hashed recovery code are also stored in your browser’s local storage. Passwords
+            and recovery codes are never sent to a Kestrel server. Social buttons use OAuth when a
+            provider is configured; the provider returns a display name and email through the
+            configured exchange endpoint. Otherwise they create a local profile.
           </li>
           <li>
             <strong>Paper account data:</strong> positions, fills, settings, alerts, backups and

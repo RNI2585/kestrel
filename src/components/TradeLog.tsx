@@ -88,7 +88,7 @@ function buildTrades(fills: Fill[], priceOf: (symbol: string) => number | undefi
           typeof fill.pnl === 'number'
             ? fill.pnl * (matched > 0 ? take / matched : 1)
             : (fill.price - lot.entry) * take,
-        strategy: fill.strategy ?? lot.strategy,
+        strategy: lot.strategy ?? fill.strategy,
         indicators: lot.indicators.length > 0 ? lot.indicators : (fill.indicators ?? []),
         entryNote: lot.note,
         exitNote: fill.reason,

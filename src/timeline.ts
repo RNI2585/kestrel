@@ -86,6 +86,8 @@ export function parseEquity(raw: unknown): EquityPoint[] {
       const source = entry as Partial<EquityPoint>
       if (
         typeof source.t === 'number' &&
+        Number.isFinite(source.t) &&
+        source.t > 0 &&
         typeof source.v === 'number' &&
         Number.isFinite(source.v)
       ) {

@@ -1,4 +1,5 @@
 import type { PlanId } from './plans'
+import { readScopedItem, writeScopedItem } from './localScope'
 
 export type BillingProviderId = 'mock' | 'paddle' | 'paystack'
 export type BillingCycle = 'monthly' | 'annual'
@@ -40,11 +41,19 @@ function isStatus(value: unknown): value is BillingStatus {
 
 function read(): Partial<BillingState> | null {
   try {
-    const raw = localStorage.getItem(SUBSCRIPTION_KEY)
+    const raw = readScopedItem(SUBSCRIPTION_KEY)
     if (!raw) return null
     if (raw.startsWith('{')) return JSON.parse(raw) as Partial<BillingState>
-    const [plan, cycle, status] = raw.split('|')
-    return { plan: plan as PlanId, cycle: cycle as BillingCycle, status: status as BillingStatus }
+    const [plan, cycle, status, periodEnd] = raw.split('|')
+    const parsedPeriodEnd = Number(periodEnd)
+    return {
+      plan: plan as PlanId,
+      cycle: cycle as BillingCycle,
+      status: status as BillingStatus,
+      ...(Number.isFinite(parsedPeriodEnd) && parsedPeriodEnd > 0
+        ? { currentPeriodEnd: parsedPeriodEnd }
+        : {}),
+    }
   } catch {
     return null
   }
@@ -63,15 +72,26 @@ export function defaultSubscription(provider = providerFromEnv()): BillingState 
 
 export function loadSubscription(): BillingState {
   const source = read() ?? {}
-  const plan = isPlanId(source.plan) ? source.plan : 'scout'
+  const storedPlan = isPlanId(source.plan) ? source.plan : 'scout'
   const cycle = isCycle(source.cycle) ? source.cycle : 'monthly'
+  const canceledWithoutEnd =
+    storedPlan !== 'scout' &&
+    source.status === 'canceled' &&
+    typeof source.currentPeriodEnd !== 'number'
+  const expired =
+    storedPlan !== 'scout' &&
+    (canceledWithoutEnd ||
+      (typeof source.currentPeriodEnd === 'number' && source.currentPeriodEnd <= Date.now()))
+  const plan = expired ? 'scout' : storedPlan
   return {
     provider: providerFromEnv(),
     plan,
     cycle,
-    status: isStatus(source.status) ? source.status : 'active',
+    status: expired ? 'canceled' : isStatus(source.status) ? source.status : 'active',
     currentPeriodEnd:
-      typeof source.currentPeriodEnd === 'number' && Number.isFinite(source.currentPeriodEnd)
+      !expired &&
+      typeof source.currentPeriodEnd === 'number' &&
+      Number.isFinite(source.currentPeriodEnd)
         ? source.currentPeriodEnd
         : plan === 'scout'
           ? null
@@ -101,14 +121,14 @@ function encodeStatus(value: BillingStatus): BillingStatus {
 }
 
 export function saveSubscription(state: BillingState): void {
-  // Persist only the public plan, cycle and status labels. Card data, email,
-  // provider identifiers and exact renewal timestamps stay out of storage.
-  const snapshot = `${encodePlan(state.plan)}|${encodeCycle(state.cycle)}|${encodeStatus(state.status)}`
-  try {
-    localStorage.setItem(SUBSCRIPTION_KEY, snapshot)
-  } catch {
-    // billing state remains in memory if storage is unavailable
-  }
+  // Persist only public plan labels and the renewal date. Card data, email and
+  // provider identifiers stay out of storage.
+  const periodEnd =
+    state.currentPeriodEnd !== null && Number.isFinite(state.currentPeriodEnd)
+      ? Math.round(state.currentPeriodEnd)
+      : ''
+  const snapshot = `${encodePlan(state.plan)}|${encodeCycle(state.cycle)}|${encodeStatus(state.status)}|${periodEnd}`
+  writeScopedItem(SUBSCRIPTION_KEY, snapshot)
 }
 
 export function activateMockPlan(
@@ -267,6 +287,10 @@ function loadScript(src: string, id: string): Promise<void> {
     })
     document.head.appendChild(script)
   })
+  promise.catch(() => {
+    if (scripts.get(id) === promise) scripts.delete(id)
+    document.getElementById(id)?.remove()
+  })
   scripts.set(id, promise)
   return promise
 }
@@ -313,6 +337,7 @@ export async function openPaddleCheckout(
 ): Promise<void> {
   const config = paddleConfig()
   if (!config) throw new Error('Paddle is not configured. Add VITE_PADDLE_CLIENT_TOKEN.')
+  if (!email.trim()) throw new Error('Add an email to your profile before using Paddle.')
   const priceId = config.prices[plan][cycle]
   if (!priceId) throw new Error(`No Paddle price ID configured for ${plan} ${cycle}.`)
   await loadScript('https://cdn.paddle.com/paddle/v2/paddle.js', 'paddle-js')
@@ -326,7 +351,7 @@ export async function openPaddleCheckout(
     customData: { plan, cycle, email },
     settings: {
       displayMode: 'overlay',
-      successUrl: `${window.location.origin}/?billing=success`,
+      successUrl: `${window.location.origin}${import.meta.env.BASE_URL}?billing=success`,
     },
     eventCallback: (event) => {
       if (event.name !== 'checkout.completed') return
@@ -368,4 +393,25 @@ export async function openPaystackCheckout(
     onClose: () => undefined,
   })
   handler.openIframe()
+}
+
+export interface BillingReturn {
+  reference: string
+}
+
+/** Reads the provider's return query without trusting it as an entitlement. */
+export function readBillingReturn(): BillingReturn | null {
+  if (typeof window === 'undefined') return null
+  const params = new URLSearchParams(window.location.search)
+  if (params.get('billing') !== 'success') return null
+  return {
+    reference: (params.get('reference') ?? params.get('transaction_id') ?? '').trim(),
+  }
+}
+
+export function clearBillingReturn(): void {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  for (const key of ['billing', 'reference', 'transaction_id']) url.searchParams.delete(key)
+  window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
 }

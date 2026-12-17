@@ -9,12 +9,14 @@ import {
   type BacktestAverages,
   type SweepRow,
 } from '../backtest'
-import { DEFAULT_BOT, withRisk, type RiskSettings } from '../bot'
+import { DEFAULT_BOT, marketCondition, withRisk, type RiskSettings } from '../bot'
 import { buildProposalReviews, reviewBlockReason, reviewSummary } from '../agents'
 import { signedPct } from '../format'
 import InstrumentPicker from './InstrumentPicker'
 import type { Instrument } from '../market'
 import type { Proposal } from '../settings'
+import type { AgentMandates } from '../mandates'
+import type { SentimentSnapshot } from '../sentiment'
 import type { Portfolio } from '../trade'
 
 interface Props {
@@ -25,10 +27,13 @@ interface Props {
   cash: number
   holdingQty: number
   portfolio: Portfolio
-  onRun: (steps: ScriptStep[]) => Promise<string[]>
+  onRun: (steps: ScriptStep[], prepared?: Proposal) => Promise<string[]>
+  onOpenTrades?: () => void
   onShowLevels: (plan: ChartPlan) => void
   /** Updates the chart overlay without leaving the plan panel. */
   onLevelsChange: (plan: ChartPlan) => void
+  mandates?: AgentMandates
+  sentiment?: SentimentSnapshot | null
 }
 
 function ScriptResult({
@@ -37,13 +42,15 @@ function ScriptResult({
   problems,
   onRun,
   onShowLevels,
+  hideRun,
   children,
 }: {
   steps: ScriptStep[]
   code: string
   problems: string[]
-  onRun: (steps: ScriptStep[]) => Promise<string[]>
+  onRun: (steps: ScriptStep[], prepared?: Proposal) => Promise<string[]>
   onShowLevels?: () => void
+  hideRun?: boolean
   children?: React.ReactNode
 }) {
   const [log, setLog] = useState<string[]>([])
@@ -105,9 +112,11 @@ function ScriptResult({
           <pre className="scripts__code">{code}</pre>
 
           <div className="scripts__actions">
-            <button className="submit scripts__btn" onClick={() => void run()} disabled={running}>
-              {running ? 'Running…' : 'Run script'}
-            </button>
+            {!hideRun && (
+              <button className="submit scripts__btn" onClick={() => void run()} disabled={running}>
+                {running ? 'Running…' : 'Run script'}
+              </button>
+            )}
             {onShowLevels && (
               <button className="mini-btn" onClick={onShowLevels}>
                 Show levels on chart
@@ -279,6 +288,10 @@ function PlanSweep({
   portfolio,
   onApply,
   onRun,
+  onSetupReady,
+  onOpenTrades,
+  mandates,
+  sentiment,
 }: {
   plan: ChartPlan
   instrument: Instrument
@@ -287,13 +300,18 @@ function PlanSweep({
   cash: number
   portfolio: Portfolio
   onApply: (row: SweepRow) => void
-  onRun: (steps: ScriptStep[]) => Promise<string[]>
+  onRun: (steps: ScriptStep[], prepared?: Proposal) => Promise<string[]>
+  onSetupReady?: (ready: boolean) => void
+  onOpenTrades?: () => void
+  mandates?: AgentMandates
+  sentiment?: SentimentSnapshot | null
 }) {
   const [rows, setRows] = useState<SweepRow[] | null>(null)
   const [running, setRunning] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [placing, setPlacing] = useState(false)
   const [placeLog, setPlaceLog] = useState<string[]>([])
+  const usesRealBars = instrument.historyVerified && instrument.history.length >= MIN_REAL_BARS
 
   // The whole grid is ~a few hundred milliseconds of replay, so it runs in one
   // pass behind a paint rather than across timers that hidden tabs clamp.
@@ -301,6 +319,7 @@ function PlanSweep({
     setRunning(true)
     setRows(null)
     setSelectedKey(null)
+    onSetupReady?.(false)
     setPlaceLog([])
     window.setTimeout(() => {
       const collected: SweepRow[] = []
@@ -337,6 +356,9 @@ function PlanSweep({
   const positive = rows ? rows.filter((row) => (row.perRoundTrip ?? 0) > 0).length : 0
   const rowKey = (row: SweepRow) => `${row.stopPct}-${row.takeProfitPct}-${row.riskPct}`
   const selectedRow = rows?.find((row) => rowKey(row) === selectedKey) ?? null
+  const chooseRow = (key: string) => {
+    setSelectedKey(key)
+  }
   const prepared = (() => {
     if (!selectedRow || plan.entry === null) return null
     const next = applyPlanExits(
@@ -363,6 +385,7 @@ function PlanSweep({
       reason: `Sweep setup ${selectedRow.stopPct}% stop / ${selectedRow.takeProfitPct}% target`,
       status: 'pending',
       strategy: plan.strategy,
+      regime: marketCondition(instrument.history).regime,
       stopLoss: next.stop ?? 0,
       takeProfit: next.target ?? 0,
       rr: selectedRow.takeProfitPct / selectedRow.stopPct,
@@ -372,16 +395,23 @@ function PlanSweep({
       portfolio,
       equity,
       risk,
+      mandates,
+      sentiment,
     })
     return { next, risk, proposal, blocked: reviewBlockReason(proposal.reviews) }
   })()
+  const placeable = Boolean(prepared && !prepared.blocked && prepared.proposal.qty > 0)
+
+  useEffect(() => {
+    onSetupReady?.(placeable)
+  }, [placeable, onSetupReady])
 
   const place = async () => {
     if (!selectedRow || !prepared || prepared.blocked || prepared.proposal.qty <= 0) return
     setPlacing(true)
     try {
       onApply(selectedRow)
-      setPlaceLog(await onRun(prepared.next.steps))
+      setPlaceLog(await onRun(prepared.next.steps, prepared.proposal))
     } catch (error) {
       setPlaceLog([error instanceof Error ? error.message : 'Placement failed.'])
     } finally {
@@ -453,7 +483,7 @@ function PlanSweep({
                     <tr
                       key={key}
                       className={active ? 'is-selected' : ''}
-                      onClick={() => setSelectedKey(key)}
+                      onClick={() => chooseRow(key)}
                     >
                       <td>{row.stopPct}%</td>
                       <td>{row.takeProfitPct}%</td>
@@ -477,7 +507,7 @@ function PlanSweep({
                           className="link-btn"
                           onClick={(event) => {
                             event.stopPropagation()
-                            setSelectedKey(key)
+                            chooseRow(key)
                           }}
                         >
                           {active ? 'Selected' : 'Use setup'}
@@ -491,8 +521,10 @@ function PlanSweep({
           </div>
           <p className="scripts__note">
             All {rows.length} combos are selectable. Pick any row to prepare that stop, target and
-            risk with the five-agent desk before placing the trade. These are synthetic tapes, not
-            market history, so treat the ranking as a robustness check rather than a proven edge.
+            risk with the five-agent desk before placing the trade.{' '}
+            {usesRealBars
+              ? `Replayed over ${instrument.history.length} verified bars.`
+              : 'These are synthetic tapes, not market history, so treat the ranking as a robustness check rather than a proven edge.'}
           </p>
           {selectedRow && !prepared && (
             <p className="scripts__note">
@@ -582,6 +614,11 @@ function PlanSweep({
                       <li key={`${index}-${line}`}>{line}</li>
                     ))}
                   </ul>
+                  {onOpenTrades && (
+                    <button type="button" className="mini-btn" onClick={onOpenTrades}>
+                      Open Trades
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -601,13 +638,17 @@ export default function ScriptsPanel({
   holdingQty,
   portfolio,
   onRun,
+  onOpenTrades,
   onShowLevels,
   onLevelsChange,
+  mandates,
+  sentiment,
 }: Props) {
   const [mode, setMode] = useState<'chart' | 'describe'>('chart')
   const [description, setDescription] = useState('')
   const [submitted, setSubmitted] = useState('')
   const [plan, setPlan] = useState<ChartPlan | null>(null)
+  const [sweepReady, setSweepReady] = useState(false)
 
   /** Swaps the plan's stop, target and risk for the sweep winner and redraws its levels. */
   const applySweep = (row: SweepRow) => {
@@ -628,6 +669,7 @@ export default function ScriptsPanel({
 
   const analyse = () => {
     const instrument = instruments.find((ins) => ins.symbol === selected) ?? instruments[0]
+    setSweepReady(false)
     if (instrument) setPlan(planFromChart(instrument, { equity, cash, holdingQty }))
   }
 
@@ -664,6 +706,7 @@ export default function ScriptsPanel({
                   onSelect={(value) => {
                     onSelect(value)
                     setPlan(null)
+                    setSweepReady(false)
                   }}
                 />
               </div>
@@ -685,6 +728,7 @@ export default function ScriptsPanel({
               problems={[]}
               onRun={onRun}
               onShowLevels={plan.levels.length > 0 ? () => onShowLevels(plan) : undefined}
+              hideRun={sweepReady}
             >
               <div className="chartplan__head">
                 <div>
@@ -772,6 +816,10 @@ export default function ScriptsPanel({
                       portfolio={portfolio}
                       onApply={applySweep}
                       onRun={onRun}
+                      onSetupReady={setSweepReady}
+                      onOpenTrades={onOpenTrades}
+                      mandates={mandates}
+                      sentiment={sentiment}
                     />
                   </>
                 )

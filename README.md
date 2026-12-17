@@ -3,7 +3,7 @@
 A browser-based terminal for paper trading stocks, metals, FX, energy and crypto. The account is
 a simulated ledger stored locally; crypto, metals and FX can use public quote feeds, and optional
 broker or quote bridges receive requests only when you configure them. The paper account has no
-server backend; an optional Supabase billing stack handles paid subscriptions. It also installs as
+server backend; an optional Cloudflare billing Worker with D1 handles paid subscriptions. It also installs as
 an app on a phone or desktop and works offline.
 
 ## Run it locally
@@ -15,8 +15,8 @@ npm run dev
 
 Vite prints a local address (usually `http://localhost:5173`). `npm run build` type-checks and
 writes a static `dist/` folder you can serve from any static host; `npm run preview` serves that
-build. The terminal itself needs no backend or database. Paid plans optionally use the Supabase
-billing functions in `supabase/`; build-time `VITE_*` values are public and never contain provider
+build. The terminal itself needs no backend or database. Paid plans optionally use the Cloudflare
+billing Worker in `billing/`; build-time `VITE_*` values are public and never contain provider
 secrets.
 
 Useful checks:
@@ -54,39 +54,53 @@ The repo is already wired for [Capacitor](https://capacitorjs.com) 8, which wrap
 build in a native Android shell. The native project lives in `android/` and is committed, so you
 do not need to run `cap add android` again.
 
-You need, on your own machine:
+You need:
 
 | Requirement             | Version                                  |
 | ----------------------- | ---------------------------------------- |
 | Node.js                 | 22 or newer                              |
-| Android Studio          | Otter 2025.2.1 or newer (bundles JDK 21) |
+| JDK                     | 21                                       |
 | Android SDK platform    | API 36, plus SDK Build Tools 36          |
+| Android Studio          | Optional; the Gradle CLI build works too |
 | Minimum Android version | 7.0 (API 24)                             |
 
-The JDK comes with Android Studio; do not install one separately. This machine has no Android
-SDK, so the APK itself has to be built where Android Studio is installed.
+Install the Android SDK command-line tools, then set `ANDROID_HOME` (or put
+`sdk.dir=/path/to/android-sdk` in `android/local.properties`). A command-line build needs no
+Android Studio:
 
 ```bash
 npm install
 npm run android:sync   # builds the web app and copies it into android/
-npm run android:open   # opens the project in Android Studio
+cd android
+ANDROID_HOME="$ANDROID_HOME" ./gradlew assembleDebug
 ```
 
-In Android Studio: **Build → Build Bundle(s) / APK(s) → Build APK(s)**. The debug APK lands in
-`android/app/build/outputs/apk/debug/app-debug.apk`. Copy it to your phone (cable, Drive, or
-`adb install -r app-debug.apk` with USB debugging on and "install unknown apps" allowed for the
-file manager).
+The debug APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`. Copy it to your phone
+(cable, Drive, or `adb install -r app-debug.apk` with USB debugging on and "install unknown apps"
+allowed for the file manager). Android Studio users can run `npm run android:open` and use
+**Build → Build Bundle(s) / APK(s) → Build APK(s)** instead.
 
 A debug APK is signed with Android's debug key, which is fine for your own phone. For a Play Store
-upload or a release file you would need a keystore:
+upload or a release APK, create a keystore and point Gradle at it with an ignored
+`android/keystore.properties`:
 
 ```bash
-keytool -genkey -v -keystore kestrel.jks -keyalg RSA -keysize 2048 -validity 10000 -alias kestrel
+keytool -genkeypair -v -keystore /secure/kestrel-release.keystore \
+  -keyalg RSA -keysize 4096 -validity 10000 -alias kestrel
+cat > android/keystore.properties <<'EOF'
+storeFile=/secure/kestrel-release.keystore
+storePassword=…
+keyAlias=kestrel
+keyPassword=…
+EOF
+cd android
+./gradlew assembleRelease
 ```
 
-Add it under **Build → Generate Signed Bundle / APK**; keep the `.jks` file and its passwords out
-of the repo (`.gitignore` already excludes `*.jks` and `*.keystore`, but a committed key is still a
-leaked key).
+The release APK lands in `android/app/build/outputs/apk/release/app-release.apk`. The Gradle build
+also works without `keystore.properties`; it simply builds an unsigned release. Keep the keystore
+and the properties file out of the repo (`.gitignore` already excludes `*.jks`, `*.keystore` and
+`android/keystore.properties`, but a committed key is still a leaked key).
 
 The launcher icon, round icon, adaptive icon layers and splash screens are Kestrel's own branding
 (`android/app/src/main/res/mipmap-*` and `drawable-port-*` / `drawable-land-*`), drawn from the
@@ -94,18 +108,60 @@ same three-bar mark as the web icons, so the installed app does not look like a 
 
 After changing web code, rerun `npm run android:sync` before building, otherwise the APK ships the
 previous bundle. The web app and the APK are separate installs with separate `localStorage`:
-move an account between them with **Export / Import** in the Account panel.
+move an account between them with **Export / Import** in the Setup tab.
 
 ## Your data
 
-- State lives in `this browser's localStorage` under `kestrel.terminal.v1`, per origin. (An account saved under the pre-rename key is read once and carried over.) A copy
-  served from a different host or port is a separate account.
-- **Export / Import** in the Account panel writes the whole terminal — portfolio, fills, bot
-  settings, working orders, equity history, broker list and per-class routing — to a JSON file and
-  reads it back. Use it to move between devices or to keep a backup; clearing site data otherwise
-  resets the account.
+- State lives in `this browser's localStorage`, per origin. Each profile gets its own namespaced
+  keys (for example `kestrel.terminal.v1::<profile-id>`), so signing into another desk cannot read
+  the previous trader's paper account, alerts, chart, watchlist or billing state. The first profile
+  that signs in adopts any pre-isolation `kestrel.terminal.v1` data exactly once; later profiles
+  start clean. A copy served from a different host or port is still a separate origin.
+- Two tabs can open the same desk. If one writes after the other, the second tab refuses to
+  overwrite it and shows **Reload latest** and **Keep this tab**. Reload is the safe choice;
+  keeping this tab explicitly discards the other tab's newer save.
+- The sign-in page can create a local email/password desk or enter with a guest or
+  social profile. Local passwords are stored as a salted PBKDF2-SHA-256 hash under
+  `kestrel.accounts.v1`; the recovery code shown at signup is also hashed and is
+  replaced with a new code after every password reset. Neither the password nor the recovery code
+  is sent to a server. Local accounts need a secure browser context (HTTPS or localhost) because
+  Web Crypto does the hashing. Social buttons use OAuth when a provider is configured; otherwise
+  they create a local profile in this browser. Signed-in local accounts can change their password
+  from **Setup → Profile** by entering the current password; the recovery code keeps working.
+- **Export / Import** in the Setup tab writes the whole terminal — portfolio, fills, bot
+  settings, working orders, equity history, broker list, per-class routing, risk settings, alerts,
+  watchlist, favourites and chart setup — to a JSON file and reads it back. Use it to move between
+  devices or to keep a backup; clearing site data otherwise resets the account. A backup never
+  contains broker keys or the local account password/recovery hash.
 - Exported files deliberately **do not contain broker keys or secrets**. After a restore, affected
   venues ask for credentials again.
+
+## OAuth and admin access
+
+OAuth wiring is present before you have provider clients. Set the client IDs in `.env` and point
+`VITE_OAUTH_EXCHANGE_URL` at a server that exchanges the authorization code. Until both a client ID
+and an exchange URL exist for a provider, its button keeps the local-profile fallback.
+
+The exchange endpoint receives:
+
+```json
+{ "provider": "google", "code": "...", "redirectUri": "https://your-app.example/" }
+```
+
+It must verify the provider callback and return:
+
+```json
+{ "name": "Alex Mercer", "email": "alex@example.com", "role": "trader" }
+```
+
+Keep client secrets on that server. The endpoint must allow the app origin with CORS and return JSON. `VITE_*` values are public and must never contain a secret.
+The exchange and redirect URLs must use HTTPS (plain HTTP is accepted only for localhost).
+Register the redirect URI shown in **Admin → OAuth wiring** with each provider.
+
+Admin access is local to the browser. The first email/password desk becomes admin; later accounts
+start as traders. An admin can promote or demote desks and remove local password accounts in the
+**Admin** tab. Add a comma-separated `VITE_ADMIN_EMAILS` allowlist to force admin access for specific local or OAuth
+emails. This is not a multi-user server role: every browser has its own account store.
 
 ## Broker connections
 
@@ -122,10 +178,16 @@ endpoint you configure. If you connect a real venue:
 - accepted/unknown order acknowledgements are written to the desk log, but this client does not
   poll or cancel them. For custom bridges, return `orderId`, `status`, `filledQty` and
   `averagePrice` for confirmed executions;
+- attached stops and targets are evaluated against every applied quote and again before each scan's
+  entries, so a level breaks at the quote that crosses it rather than at the next 900 ms tick. A
+  trailing stop keeps the strategy's trailing distance, and a fully closed position records its exit
+  price, realized P&L and reason on the opening agent review;
 - broker-routed stop/target exits leave the local position open until a fill is confirmed. An
-  accepted or unknown exit suppresses retries only for the current app session; reconcile the venue
-  before retrying after a reload;
-- a timeout or server error can leave the outcome unknown. Check the venue and reconcile before
+  accepted or unknown exit, and an accepted buy awaiting a fill, are saved and survive a reload;
+  **Costs & reconciliation** shows them under **Awaiting venue confirmation**. Clear one only after
+  checking the venue — clearing removes the local guard, it does not book or cancel a venue order;
+- a timeout or server error can leave the outcome unknown. Manual and scripted venue orders stop
+  auto scanning until reconciliation, just like bot orders. Check the venue and reconcile before
   retrying. The live broker path has not been validated against real accounts and is not a
   production brokerage integration.
 
@@ -214,35 +276,42 @@ equivalent response headers there.
 
 ## Layout
 
-| Area               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Markets / chart    | Markets view holds the full watchlist, including any 1–6 letter ticker you add; the Desk chart uses a compact instrument selector, 5m–1M ranges with a stable 72-candle window, Vela candles/line, OHLC strip, thirteen studies, drawing rail, zoom, PNG and click-to-price. The chart also carries the live position entry line, stop/target lines and a P&L badge for the selected market                                                                                                                                                                                                                                                                                    |
-| Nexus rail         | Grouped left navigation (Trading, Desk, Tools, Account) on desktop; compact bottom dock on phones                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Trade setup        | Market and limit orders, venue selector, open position                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Current trades     | Account, positions, grouped open-trade charts by asset class, equity curve, working orders, activity                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Bot & backtest     | Ten strategies with per-strategy risk, stop and target; verified-bar hydration, real-bar backtests, walk-forward fitting, sweep and apply, plus one-click execution of the tested or fitted model on the paper ledger                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Agent desk         | Five independent mandates (research, design, risk, sentiment, execution) review every bot proposal and manual entry; a reject blocks approval. The desk also proposes the stop and target for every trade, and those levels are locked onto the position when it opens. Auto desk launch scores every strategy for a chosen market, picks the highest-ranked long setup, runs the five-agent review and can execute it on the paper ledger or queue it for approval. Auto execution only fires when all five agents approve; a split desk queues instead. Click any agent or ask the whole desk a market question and get a live read from price, model risk and quote context |
-| Broker connections | Local venue list, keys, connection test, routing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Scripts            | Chart-derived plans, plain-English instructions and the optional PyneCore strategy lab                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Area               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Markets / chart    | Markets view holds the full watchlist, including any 1–6 letter ticker you add; the Desk chart uses a compact instrument selector, 5m–1M ranges with a stable 72-candle window, Vela candles/line, OHLC strip, thirteen studies, drawing rail, zoom, PNG and click-to-price. The chart also carries the live position entry line, stop/target lines and a P&L badge for the selected market                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Nexus rail         | Grouped left navigation (Trading, Desk, Tools, Account) on desktop; compact bottom dock on phones                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Trade setup        | Market and limit orders, venue selector, open position                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Current trades     | Account, positions, grouped open-trade charts by asset class, equity curve, working orders, activity                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Bot & backtest     | Ten strategies with per-strategy risk, stop and target; verified-bar hydration, real-bar backtests, walk-forward fitting, sweep and apply, plus one-click execution of the tested or fitted model on the paper ledger                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Agent desk         | Five independent mandates (research, design, risk, sentiment, execution) review every bot proposal and manual entry; a reject blocks buy approval, while a risk-reducing exit can still proceed. The desk also proposes the stop and target for every trade, and those levels are locked onto the position when it opens. Auto desk launch scans every enabled market or one named market, ranks the strongest long setups, labels verified versus simulated bars, divides the allocation budget across the configured position slots, and prepares a batch up to the risk governor's trade cap. Execute the unanimous batch on the paper ledger or routed venue, queue it for approval, or execute the green legs while queueing the reviewed remainder in one click; after a clean fill the bot keeps scanning market-fit for the remaining slots. A venue order that is accepted without a confirmed fill, or whose outcome is unknown, stops auto scanning until you reconcile the venue. Auto execution only fires when all five agents approve, and an active graduation gate links straight to Setup. Agent mandates are editable in Setup; TAURUS reads a real Yahoo headline feed through the Worker's `/api/news` proxy; and the Agents view keeps a per-agent accountability ledger of approvals, fills, wins and exits, filterable by market and regime. Click any agent or ask the whole desk a market question and get a live read from price, model risk and quote context |
+| Broker connections | Local venue list, keys, connection test, routing; Setup also offers optional opt-in server snapshots keyed by a local sync secret (broker keys are never uploaded)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Scripts            | Chart-derived plans, plain-English instructions and the optional PyneCore strategy lab                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 ## Billing backend and launch
 
 Billing starts in `mock` mode and never charges a card. To take live payments, set
-`VITE_BILLING_PROVIDER` and the matching Paddle or Paystack public IDs, then deploy the Supabase
-functions:
+`VITE_BILLING_PROVIDER` and the matching Paddle or Paystack public IDs, then create the
+Cloudflare D1 database and deploy the billing Worker:
 
 ```bash
-supabase link --project-ref <project-ref>
-supabase db push --remote
-supabase functions deploy billing-webhook --no-verify-jwt
-supabase functions deploy billing-claim --no-verify-jwt
+npx wrangler d1 create kestrel
+npx wrangler d1 execute kestrel --remote --file billing/schema.sql --config billing/wrangler.toml
+npx wrangler deploy --config billing/wrangler.toml
+npm run build
+npx wrangler deploy --config deploy/deploy.json
 ```
+
+`deploy/deploy.json` binds the app Worker to `kestrel-billing` as `BILLING`, so
+`/api/billing/*` stays same-origin without a custom route or CORS setup.
 
 The signed webhook is the durable entitlement source. The claim endpoint verifies a completed
 transaction directly with the provider so a paying customer does not wait for webhook delivery.
-Both functions use the service role; the billing tables have RLS enabled and no anonymous read
-policy. See [docs/launch.md](docs/launch.md) for the full env list, provider webhook URLs, smoke
-tests, and rollback steps.
+The browser only claims when the provider returns a checkout reference; a bare
+`?billing=success` return never grants a plan by itself. The Worker is the only writer to D1; the
+browser never reads the billing tables. A live plan is canceled through the provider portal or
+support, not by a local button; the local cancel control is only for test-mode plans. See
+[docs/launch.md](docs/launch.md) for the full env list, provider webhook URLs, smoke tests,
+Cloudflare WAF/TLS/token settings, and rollback steps.
 
 ## Notes
 

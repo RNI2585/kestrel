@@ -154,21 +154,36 @@ function krakenBody(requestUrl, now) {
   }
 }
 
+function newsBody(symbol, now) {
+  return {
+    news: [
+      {
+        title: `${symbol} holds steady as buyers return`,
+        publisher: 'Fixture Wire',
+        link: `https://example.test/${symbol}`,
+        providerPublishTime: Math.floor(now / 1000),
+      },
+    ],
+  }
+}
+
 async function fulfillJson(route, payload, status = 200) {
   await route.fulfill({
     status,
     contentType: 'application/json',
+    headers: { 'access-control-allow-origin': '*' },
     body: JSON.stringify(payload),
   })
 }
 
-export async function installMockFeeds(page) {
+export async function installMockFeeds(page, base = 'http://127.0.0.1') {
   const now = Date.now()
+  const baseOrigin = new URL(base).origin
 
   await page.route('**/*', async (route) => {
     const requestUrl = route.request().url()
     const url = new URL(requestUrl)
-    if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') {
+    if (url.origin === baseOrigin) {
       if (url.pathname === '/api/history') {
         const target = url.searchParams.get('url') || ''
         await fulfillJson(route, yahooBody(target, now))
@@ -177,6 +192,11 @@ export async function installMockFeeds(page) {
       if (url.pathname === '/api/nyse') {
         const symbol = (url.searchParams.get('symbol') || 'JPM').toUpperCase()
         await fulfillJson(route, nyseBody(symbol, now))
+        return
+      }
+      if (url.pathname === '/api/news') {
+        const symbol = (url.searchParams.get('symbol') || 'TEST').toUpperCase()
+        await fulfillJson(route, newsBody(symbol, now))
         return
       }
       await route.continue()
@@ -197,7 +217,11 @@ export async function installMockFeeds(page) {
           '',
         )
         const price = makeBars(symbol, '1d', 2, now)[1].close
-        await fulfillJson(route, { last: String(price), open: String(price * 0.99) })
+        await fulfillJson(route, {
+          [`${symbol}-USD`]: {
+            stats_24hour: { open: String(price * 0.99), last: String(price) },
+          },
+        })
         return
       }
       await fulfillJson(route, coinbaseBody(requestUrl, now))

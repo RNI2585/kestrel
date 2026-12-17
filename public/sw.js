@@ -4,8 +4,17 @@
  * as soon as the phone is online and the cached copy is only the fallback);
  * hashed build assets are served from the cache and never change.
  */
-const CACHE = 'kestrel-shell-v1'
-const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png']
+const CACHE = 'kestrel-shell-v4'
+const SCOPE_ROOT = new URL('./', self.registration.scope).pathname
+const shellPath = (path) => new URL(path, self.registration.scope).pathname
+const SHELL = [
+  SCOPE_ROOT,
+  shellPath('manifest.webmanifest'),
+  shellPath('icons/icon-192.png'),
+  shellPath('icons/icon-512.png'),
+  shellPath('icons/icon-maskable-512.png'),
+  shellPath('icons/apple-touch-icon.png'),
+]
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -38,20 +47,24 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
-  if (url.pathname === '/sw.js') return
+  if (url.pathname === self.location.pathname) return
+  // Market-data proxies must stay live; never serve them from the shell cache.
+  if (url.pathname.startsWith('/api/')) return
 
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone()
-          caches.open(CACHE).then((cache) => cache.put('/', copy))
+          if (response.ok) {
+            const copy = response.clone()
+            caches.open(CACHE).then((cache) => cache.put(request, copy))
+          }
           return response
         })
         .catch(() =>
           caches
-            .match('/')
-            .then((cached) => cached || caches.match(request))
+            .match(request)
+            .then((cached) => cached || caches.match(SCOPE_ROOT))
             .then((cached) => cached || Response.error()),
         ),
     )

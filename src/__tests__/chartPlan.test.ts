@@ -51,6 +51,16 @@ describe('chart plans', () => {
     expect(plan.steps.map((step) => step.kind)).not.toContain('order')
   })
 
+  it('flags a live price that is far from the last chart close', () => {
+    const ins = instrument(rising)
+    ins.price = ins.history[ins.history.length - 1] * 1.2
+    const plan = planFromChart(ins, { equity: 100_000, cash: 100_000 })
+    expect(plan.read.historyGapPct).toBeGreaterThan(19)
+    expect(plan.read.notes.some((note) => /stale|away from the last chart close/i.test(note))).toBe(
+      true,
+    )
+  })
+
   it('rebuilds exits and sizing from a sweep result without moving the entry', () => {
     const plan = planFromChart(instrument(rising), { equity: 100_000, cash: 100_000 })
     const next = applyPlanExits(

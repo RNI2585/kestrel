@@ -32,7 +32,7 @@ function read(): Store {
     if (parsed?.version !== 1 || !parsed.entries || typeof parsed.entries !== 'object') {
       return empty()
     }
-    const entries: Record<string, StoredEntry> = {}
+    const entries: Record<string, StoredEntry> = Object.create(null)
     for (const [symbol, value] of Object.entries(parsed.entries)) {
       if (!value || typeof value !== 'object') continue
       const source = typeof value.source === 'string' ? value.source : ''

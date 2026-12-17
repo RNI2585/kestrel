@@ -3,7 +3,7 @@
 ## Supported version
 
 The latest commit on `main` is the supported version. Kestrel is a static web
-app plus optional Supabase billing functions and Cloudflare Workers; security
+app plus optional Cloudflare billing and hosting Workers; security
 fixes ship by redeploying the current `main` build.
 
 ## Reporting a vulnerability
@@ -25,23 +25,26 @@ provider secrets, or customer payment data in a report.
 In scope:
 
 - The web terminal and its static build.
-- The Supabase billing webhook and claim functions.
+- The Cloudflare billing webhook, claim Worker, and optional desk-snapshot endpoint.
 - The Cloudflare signing bridge and market-data proxies.
 - Credential handling, browser storage, and the paper-trading ledger.
 
 Out of scope:
 
-- Third-party market-data providers, Paddle, Paystack, Supabase, Cloudflare, or
-  broker outages.
+- Third-party market-data providers, Paddle, Paystack, Cloudflare, or broker
+  outages.
 - Social engineering, spam, or denial-of-service testing.
 - Reports that require a compromised device or browser extension.
 
 ## Handling secrets
 
 Broker keys stay in memory for the session. Provider secrets belong only in
-Supabase secrets or Cloudflare secrets. Never commit `.env` files, signing
-keystores, service-role keys, or webhook secrets. If a secret is exposed, rotate
-it at the provider and redeploy the affected function.
+Cloudflare secrets. A desk-sync key is a bearer secret: the Worker stores only
+its SHA-256 hash, and snapshots are built with `withoutSecrets`, so broker keys
+are never uploaded. Treat the sync key like a password and rotate it by
+pushing under a new key. Never commit `.env` files, signing keystores, D1 database
+ids, API tokens, or webhook secrets. If a secret is exposed, rotate
+it at the provider and redeploy the affected Worker.
 
 ## Response
 

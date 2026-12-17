@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { START_CASH } from '../trade'
 import { paperConnection } from '../brokers'
-import { loadSettings } from '../settings'
+import { clearProfile, loadProfile, loadSettings, saveProfile } from '../settings'
 import {
   DESK_STORAGE_KEY,
   SCHEMA_VERSION,
+  acknowledgeStorageConflict,
   loadBot,
   loadState,
   parseState,
@@ -34,6 +35,15 @@ describe('saved portfolio validation', () => {
     ).toBeNull()
   })
 
+  it('keeps an account whose deposited baseline has been fully withdrawn', () => {
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: { cash: 0, holdings: {}, realized: 0, deposited: 0 },
+      }),
+    )
+    expect(parsed?.portfolio).toMatchObject({ cash: 0, realized: 0, deposited: 0 })
+  })
+
   it('fills missing legacy account totals from the original defaults', () => {
     const parsed = parseState(
       JSON.stringify({ portfolio: { cash: 500, holdings: { BTC: { qty: 1, avgCost: 10 } } } }),
@@ -52,16 +62,91 @@ describe('saved portfolio validation', () => {
       JSON.stringify({
         portfolio: { cash: 100, holdings: { XAU: { qty: 1, avgCost: 100 } } },
         exits: {
-          XAU: { stopLoss: 98, takeProfit: 106, entry: 100, trailPct: 2 },
+          XAU: {
+            stopLoss: 98,
+            takeProfit: 106,
+            entry: 100,
+            trailPct: 2,
+            proposalId: 'manual-1-XAU',
+          },
           BTC: { stopLoss: 90, takeProfit: 120, entry: 100, trailPct: 99 },
           ETH: { stopLoss: 110, takeProfit: 106, entry: 100, trailPct: 2 },
         },
       }),
     )
-    expect(parsed?.exits.XAU).toEqual({ stopLoss: 98, takeProfit: 106, entry: 100, trailPct: 2 })
+    expect(parsed?.exits.XAU).toEqual({
+      stopLoss: 98,
+      takeProfit: 106,
+      entry: 100,
+      trailPct: 2,
+      proposalId: 'manual-1-XAU',
+    })
     expect(parsed?.exits.BTC).toEqual({ stopLoss: 90, takeProfit: 120 })
     // A ratcheted trail can sit above the original target; keep the stop.
     expect(parsed?.exits.ETH).toEqual({ stopLoss: 110, takeProfit: 106, entry: 100, trailPct: 2 })
+  })
+
+  it('keeps attached exits on restored fills and working orders', () => {
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: { cash: 100, holdings: {} },
+        fills: [
+          {
+            id: 'f1',
+            ts: 1,
+            symbol: 'BTC',
+            side: 'buy',
+            qty: 1,
+            price: 100,
+            source: 'manual',
+            reason: 'Entry',
+            stopLoss: 95,
+            takeProfit: 110,
+            proposalId: 'manual-1-BTC',
+          },
+        ],
+        orders: [
+          {
+            id: 'o1',
+            ts: 1,
+            symbol: 'BTC',
+            side: 'buy',
+            qty: 1,
+            limit: 90,
+            status: 'working',
+            broker: 'paper',
+            note: '',
+            stopLoss: 85,
+            takeProfit: 120,
+            proposalId: 'sweep-1-BTC',
+          },
+          {
+            id: 'o2',
+            ts: 1,
+            symbol: 'BTC',
+            side: 'buy',
+            qty: 1,
+            limit: 90,
+            status: 'working',
+            broker: 'paper',
+            note: '',
+            stopLoss: 'bad',
+          },
+        ],
+      }),
+    )
+
+    expect(parsed?.fills[0]).toMatchObject({
+      stopLoss: 95,
+      takeProfit: 110,
+      proposalId: 'manual-1-BTC',
+    })
+    expect(parsed?.orders[0]).toMatchObject({
+      stopLoss: 85,
+      takeProfit: 120,
+      proposalId: 'sweep-1-BTC',
+    })
+    expect(parsed?.orders[1]?.stopLoss).toBeUndefined()
   })
 
   it('filters malformed fills and orders and bounds imported bot settings', () => {
@@ -104,6 +189,19 @@ describe('saved portfolio validation', () => {
     })
   })
 
+  it('keeps a valid trailing stop and drops an out-of-range one', () => {
+    const bot = loadBot({
+      riskSizingVersion: 1,
+      riskPrefs: {
+        momentum: { riskPct: 2, stopLossPct: 2, takeProfitPct: 6, trailPct: 1.5 },
+        meanrev: { riskPct: 2, stopLossPct: 2, takeProfitPct: 6, trailPct: 99 },
+      },
+    })
+
+    expect(bot.riskPrefs.momentum?.trailPct).toBe(1.5)
+    expect(bot.riskPrefs.meanrev).not.toHaveProperty('trailPct')
+  })
+
   it('migrates legacy allocation risk without overstating or inventing a saved risk value', () => {
     expect(
       loadBot({
@@ -124,6 +222,53 @@ describe('saved portfolio validation', () => {
     })
 
     expect(loadSettings().maxDriftPct).toBe(2)
+  })
+
+  it('keeps a known sign-in provider on a saved profile', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, String(value)),
+      removeItem: (key: string) => values.delete(key),
+    })
+
+    saveProfile({
+      name: 'Alex',
+      email: 'alex@example.com',
+      since: 1_000,
+      provider: 'google',
+      role: 'admin',
+    })
+    expect(loadProfile()).toMatchObject({ name: 'Alex', provider: 'google', role: 'admin' })
+  })
+
+  it('keeps a local account email longer than the old 80 character cap', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, String(value)),
+      removeItem: (key: string) => values.delete(key),
+    })
+    const email = `${'a'.repeat(100)}@example.com`
+
+    saveProfile({ name: 'Long email', email, since: 1_000, provider: 'password' })
+    expect(loadProfile()?.email).toBe(email)
+  })
+
+  it('clears both the current and legacy profile keys on sign out', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, String(value)),
+      removeItem: (key: string) => values.delete(key),
+    })
+    saveProfile({ name: 'Alex', email: 'alex@example.com', since: 1_000 })
+    values.set('meridian.profile.v1', JSON.stringify({ name: 'Legacy', email: '', since: 1_000 }))
+
+    clearProfile()
+    expect(loadProfile()).toBeNull()
+    expect(values.has('kestrel.profile.v1')).toBe(false)
+    expect(values.has('meridian.profile.v1')).toBe(false)
   })
 
   it('starts in memory when browser storage is unavailable', () => {
@@ -147,6 +292,9 @@ describe('saved portfolio validation', () => {
     expect(saveDesk(state)).toBe(true)
     values.set(DESK_STORAGE_KEY, 'updated elsewhere')
     expect(saveDesk(state)).toBe(false)
+
+    acknowledgeStorageConflict()
+    expect(saveDesk(state)).toBe(true)
   })
 
   it('reads cash flows and drops malformed ones', () => {

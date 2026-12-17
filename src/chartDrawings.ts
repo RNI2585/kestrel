@@ -1,5 +1,7 @@
 import type { DrawingsDocument } from '@luxalgo/vela'
 
+import { readScopedItem, writeScopedItem } from './localScope'
+
 const KEY = 'kestrel.chart.drawings.v1'
 const MAX_BYTES = 500_000
 
@@ -15,7 +17,7 @@ function emptyStore(): StoredDrawings {
 function readStore(): StoredDrawings {
   let raw: string | null
   try {
-    raw = localStorage.getItem(KEY)
+    raw = readScopedItem(KEY)
   } catch {
     return emptyStore()
   }
@@ -43,8 +45,7 @@ export function saveChartDrawings(symbol: string, doc: DrawingsDocument): boolea
     store.symbols[symbol] = doc
     const next = JSON.stringify(store)
     if (next.length > MAX_BYTES) return false
-    localStorage.setItem(KEY, next)
-    return true
+    return writeScopedItem(KEY, next)
   } catch {
     return false
   }
@@ -54,7 +55,7 @@ export function clearChartDrawings(symbol: string): void {
   try {
     const store = readStore()
     delete store.symbols[symbol]
-    localStorage.setItem(KEY, JSON.stringify(store))
+    writeScopedItem(KEY, JSON.stringify(store))
   } catch {
     // drawings are a convenience; a full or blocked store must not break the chart
   }

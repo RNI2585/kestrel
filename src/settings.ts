@@ -1,13 +1,22 @@
-import type { StrategyId } from './bot'
+import type { MarketRegime, StrategyId } from './bot'
 import type { IndicatorReading } from './trade'
 import type { ProposalReview } from './agents'
 import { clampLimits, DEFAULT_RISK_LIMITS, type RiskLimits } from './risk'
+import { clampMandates, DEFAULT_AGENT_MANDATES, type AgentMandates } from './mandates'
+import { clearActiveScope, readScopedItem, setActiveScope, writeScopedItem } from './localScope'
+
+export type ProfileProvider = 'password' | 'google' | 'apple' | 'github' | 'guest'
+export type ProfileRole = 'admin' | 'trader'
 
 /** The local profile the login screen creates. Nothing leaves the browser. */
 export interface Profile {
   name: string
   email: string
   since: number
+  /** How this local profile was created. */
+  provider?: ProfileProvider
+  /** Admin access is local to this browser and its account store. */
+  role?: ProfileRole
 }
 
 export interface Settings {
@@ -20,6 +29,8 @@ export interface Settings {
   maxDriftPct: number
   /** The limits that guard an unattended bot. */
   limits: RiskLimits
+  /** Tunable thresholds for the five-agent review. */
+  mandates: AgentMandates
   /**
    * An SSE bridge that streams quotes for markets with no key-less feed —
    * stocks and energy. Empty means the poller and the simulated tape.
@@ -31,6 +42,7 @@ export const DEFAULT_SETTINGS: Settings = {
   requireApproval: true,
   maxDriftPct: 0.4,
   limits: DEFAULT_RISK_LIMITS,
+  mandates: DEFAULT_AGENT_MANDATES,
   streamUrl: '',
 }
 
@@ -49,8 +61,16 @@ function read(key: string): unknown {
   }
 }
 
-export function loadSettings(): Settings {
-  const stored = read(SETTINGS_KEY) ?? read(LEGACY_SETTINGS_KEY)
+function readScoped(key: string): unknown {
+  try {
+    const raw = readScopedItem(key)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export function parseSettings(stored: unknown): Settings {
   const source = stored && typeof stored === 'object' ? (stored as Partial<Settings>) : {}
   return {
     requireApproval:
@@ -62,16 +82,17 @@ export function loadSettings(): Settings {
         ? Math.min(2, Math.max(0.1, source.maxDriftPct))
         : DEFAULT_SETTINGS.maxDriftPct,
     limits: clampLimits(source.limits),
+    mandates: clampMandates(source.mandates),
     streamUrl: typeof source.streamUrl === 'string' ? source.streamUrl.trim().slice(0, 400) : '',
   }
 }
 
+export function loadSettings(): Settings {
+  return parseSettings(readScoped(SETTINGS_KEY) ?? readScoped(LEGACY_SETTINGS_KEY))
+}
+
 export function saveSettings(settings: Settings): void {
-  try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
-  } catch {
-    // storage is a convenience; settings stay in memory without it
-  }
+  writeScopedItem(SETTINGS_KEY, JSON.stringify(settings))
 }
 
 export function loadProfile(): Profile | null {
@@ -80,17 +101,26 @@ export function loadProfile(): Profile | null {
   const source = stored as Partial<Profile>
   const name = typeof source.name === 'string' ? source.name.trim() : ''
   if (!name) return null
+  const providers: ProfileProvider[] = ['password', 'google', 'apple', 'github', 'guest']
+  const provider = providers.includes(source.provider as ProfileProvider)
+    ? (source.provider as ProfileProvider)
+    : undefined
+  const role =
+    source.role === 'admin' || source.role === 'trader' ? (source.role as ProfileRole) : undefined
   return {
     name: name.slice(0, 40),
-    email: typeof source.email === 'string' ? source.email.slice(0, 80) : '',
+    email: typeof source.email === 'string' ? source.email.trim().toLowerCase().slice(0, 120) : '',
     since:
       typeof source.since === 'number' && Number.isFinite(source.since) ? source.since : Date.now(),
+    ...(provider ? { provider } : {}),
+    ...(role ? { role } : {}),
   }
 }
 
 export function saveProfile(profile: Profile): void {
   try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(profile))
+    setActiveScope(profile)
   } catch {
     // the session works without persistence
   }
@@ -99,6 +129,8 @@ export function saveProfile(profile: Profile): void {
 export function clearProfile(): void {
   try {
     localStorage.removeItem(PROFILE_KEY)
+    localStorage.removeItem(LEGACY_PROFILE_KEY)
+    clearActiveScope()
   } catch {
     // nothing to clear
   }
@@ -118,12 +150,16 @@ export interface Proposal {
   note?: string
   /** The strategy and its indicator readings when the signal fired. */
   strategy?: StrategyId
+  /** The market regime the setup was reviewed in. */
+  regime?: MarketRegime
   indicators?: IndicatorReading[]
   /** Agent-derived stop and target, stored with the proposal for review. */
   stopLoss?: number
   takeProfit?: number
   /** Reward-to-risk ratio implied by the stop and target. */
   rr?: number
+  /** Which tape the auto desk used to build this setup. */
+  historySource?: 'verified' | 'simulated'
   /** The five independent desk opinions collected before approval. */
   reviews?: ProposalReview[]
 }

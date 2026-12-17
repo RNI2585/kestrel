@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   billingProviderLabel,
   billingStatusLabel,
@@ -38,7 +38,12 @@ export default function BillingPanel({
 
   const current = PLANS.find((plan) => plan.id === billing.plan) ?? PLANS[0]
   const ready = providerReady(billing.provider)
-  const message = notice ?? localNotice
+  useEffect(() => {
+    setLocalNotice((currentNotice) =>
+      currentNotice && currentNotice !== notice ? '' : currentNotice,
+    )
+  }, [notice])
+  const message = localNotice || notice || ''
   const renews = billing.currentPeriodEnd
     ? new Date(billing.currentPeriodEnd).toLocaleDateString('en-GB', {
         day: 'numeric',
@@ -157,10 +162,16 @@ export default function BillingPanel({
       )}
       {problem && <p className="billing__problem">{problem}</p>}
 
-      {isPaidPlan(billing.plan) && (
+      {isPaidPlan(billing.plan) && billing.provider === 'mock' && (
         <button type="button" className="mini-btn mini-btn--quiet" onClick={onCancel}>
-          Cancel plan
+          Cancel test plan
         </button>
+      )}
+      {isPaidPlan(billing.plan) && billing.provider !== 'mock' && (
+        <p className="hint">
+          Cancel or change payment details in your {billingProviderLabel(billing.provider)} account.
+          This panel follows the entitlement reported by the signed webhook.
+        </p>
       )}
 
       {pending && (

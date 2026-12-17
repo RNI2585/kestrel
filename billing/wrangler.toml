@@ -1,0 +1,28 @@
+name = "kestrel-billing"
+main = "worker.ts"
+compatibility_date = "2026-11-19"
+# Served through the app Worker's service binding / custom route. Keep this off
+# so the *.workers.dev hostname cannot bypass the zone WAF and rate limits.
+workers_dev = false
+preview_urls = false
+
+# Create the database once, then replace the placeholder with its id:
+#   npx wrangler d1 create kestrel
+#   npx wrangler d1 execute kestrel --remote --file billing/schema.sql --config billing/wrangler.toml
+[[d1_databases]]
+binding = "BILLING_DB"
+database_name = "kestrel"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Secrets are set with `npx wrangler secret put NAME --config billing/wrangler.toml`:
+#   PADDLE_WEBHOOK_SECRET, PADDLE_API_KEY, PADDLE_ENVIRONMENT
+#   PADDLE_PRICE_TRADER_MONTHLY, PADDLE_PRICE_TRADER_ANNUAL
+#   PADDLE_PRICE_DESK_MONTHLY, PADDLE_PRICE_DESK_ANNUAL
+#   PAYSTACK_SECRET_KEY
+#   PAYSTACK_PLAN_TRADER_MONTHLY, PAYSTACK_PLAN_TRADER_ANNUAL
+#   PAYSTACK_PLAN_DESK_MONTHLY, PAYSTACK_PLAN_DESK_ANNUAL
+#   ALLOWED_ORIGIN (exact app origin for cross-origin claim; omit for same-origin)
+#
+# To serve the claim endpoint from the app's own origin, add a route such as:
+# routes = [{ pattern = "kestrel.example.com/api/billing/*", zone_name = "example.com" }]
+# The static Worker continues to serve everything else on the same hostname.

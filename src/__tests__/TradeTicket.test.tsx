@@ -165,6 +165,13 @@ describe('order ticket summary', () => {
     expect(screen.getByText('Agent stop 190.00')).toBeTruthy()
   })
 
+  it('confirms a placed order instead of silently clearing the quantity', async () => {
+    renderTicket(instrument(Date.now()))
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buy 1 AAPL/ }))
+    expect((await screen.findByRole('status')).textContent).toContain('Order placed for 1 AAPL')
+  })
+
   it('opens a limit order at a price picked on the chart', () => {
     renderTicket(instrument(Date.now()), { price: 187.25, at: 1 })
 

@@ -8,13 +8,15 @@ artifacts/
 .env
 .env.local
 .env.*.local
+.dev.vars
 
-# Supabase CLI local state
-supabase/.temp/
-supabase/.branches/
+# Cloudflare Wrangler local state
+.wrangler/
+billing/wrangler.ci.toml
 
 # Android build output and signing material
 android/local.properties
+android/keystore.properties
 android/.gradle/
 android/app/build/
 *.jks

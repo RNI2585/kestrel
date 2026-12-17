@@ -4,6 +4,7 @@ import {
   parseBrokerOrderAck,
   probeBridge,
   readVenuePositions,
+  submitBrokerOrder,
   venueFillPrice,
   type BrokerConnection,
 } from '../brokers'
@@ -30,6 +31,32 @@ describe('insecure bridge endpoints', () => {
         await closeVenuePosition(conn, { id: 'p1', symbol: 'XAU', side: 'long', qty: 1 }),
       ).toMatchObject({ ok: false })
       expect(await venueFillPrice(conn, 'XAU')).toBeNull()
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('broker order configuration failures', () => {
+  it('rejects a missing credential without calling the venue', async () => {
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('must not be called')))
+    vi.stubGlobal('fetch', fetchSpy)
+    try {
+      const result = await submitBrokerOrder(
+        {
+          id: 'alpaca-1',
+          kind: 'alpaca',
+          label: 'Alpaca',
+          endpoint: 'https://paper-api.alpaca.markets',
+          key: '',
+          secret: '',
+          status: 'linked',
+          message: '',
+        },
+        { symbol: 'AAPL', side: 'buy', qty: 1, price: 100 },
+      )
+      expect(result).toMatchObject({ ok: false, status: 'rejected' })
       expect(fetchSpy).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()

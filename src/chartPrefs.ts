@@ -1,3 +1,4 @@
+import { readScopedItem, writeScopedItem } from './localScope'
 /**
  * Chart preferences and the study catalog.
  *
@@ -124,22 +125,8 @@ function parseStudies(raw: unknown): ChartStudies {
   return found ? studies : { ...DEFAULT_CHART_PREFS.studies }
 }
 
-/** Reads the last chart setup, dropping anything that cannot be trusted. */
-export function loadChartPrefs(): ChartPrefs {
-  let raw: string | null
-  try {
-    raw = localStorage.getItem(PREFS_KEY)
-  } catch {
-    return { ...DEFAULT_CHART_PREFS, studies: { ...DEFAULT_CHART_PREFS.studies } }
-  }
-  if (!raw) return { ...DEFAULT_CHART_PREFS, studies: { ...DEFAULT_CHART_PREFS.studies } }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return { ...DEFAULT_CHART_PREFS, studies: { ...DEFAULT_CHART_PREFS.studies } }
-  }
+/** Validates a chart setup from storage or a backup. */
+export function parseChartPrefs(parsed: unknown): ChartPrefs {
   if (!isRecord(parsed)) {
     return { ...DEFAULT_CHART_PREFS, studies: { ...DEFAULT_CHART_PREFS.studies } }
   }
@@ -160,14 +147,24 @@ export function loadChartPrefs(): ChartPrefs {
   }
 }
 
+/** Reads the last chart setup, dropping anything that cannot be trusted. */
+export function loadChartPrefs(): ChartPrefs {
+  const raw = readScopedItem(PREFS_KEY)
+  if (!raw) return parseChartPrefs(null)
+  try {
+    return parseChartPrefs(JSON.parse(raw))
+  } catch {
+    return parseChartPrefs(null)
+  }
+}
+
 /** Saves the chart setup; a full storage quota must not break the desk. */
 export function saveChartPrefs(prefs: ChartPrefs): boolean {
   try {
-    localStorage.setItem(
+    return writeScopedItem(
       PREFS_KEY,
       JSON.stringify({ ...prefs, symbol: prefs.symbol.trim().toUpperCase() }),
     )
-    return true
   } catch {
     return false
   }

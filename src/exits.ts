@@ -1,4 +1,5 @@
 import type { RiskSettings } from './bot'
+import { validExitLevels, type Side } from './trade'
 
 /**
  * The stop and target a position was opened with, held as absolute prices so
@@ -12,6 +13,8 @@ export interface PositionExit {
   entry?: number
   /** How far behind the best price the stop follows, in percent. 0 is off. */
   trailPct?: number
+  /** The reviewed entry that opened this position, for exit attribution. */
+  proposalId?: string
 }
 
 export type ExitBook = Record<string, PositionExit>
@@ -44,6 +47,34 @@ export function trailExit(exit: PositionExit, price: number, dp: number): Positi
   const nextStop = roundTo(price * (1 - exit.trailPct / 100), dp)
   if (nextStop <= exit.stopLoss) return null
   return { ...exit, stopLoss: nextStop }
+}
+
+/** The exit levels to attach after a fill, preserving the strategy's trailing stop. */
+export function exitForFill(
+  fill: {
+    side: Side
+    price: number
+    stopLoss?: number
+    takeProfit?: number
+    proposalId?: string
+  },
+  avgCost: number,
+  risk: RiskSettings,
+  dp: number,
+): PositionExit {
+  const trail =
+    risk.trailPct && risk.trailPct > 0 ? { trailPct: risk.trailPct, entry: fill.price } : {}
+  const levels =
+    fill.stopLoss &&
+    fill.takeProfit &&
+    validExitLevels(fill.side, fill.price, fill.stopLoss, fill.takeProfit)
+      ? { stopLoss: fill.stopLoss, takeProfit: fill.takeProfit }
+      : exitsFrom(avgCost, risk, dp)
+  return {
+    ...levels,
+    ...trail,
+    ...(fill.proposalId ? { proposalId: fill.proposalId } : {}),
+  }
 }
 
 /** Which attached exit the tape has traded through, if any. */

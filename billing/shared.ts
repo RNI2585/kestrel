@@ -1,5 +1,5 @@
 /**
- * Pure billing parsing shared by the Supabase webhook and claim functions.
+ * Pure billing parsing shared by the Cloudflare webhook and claim handlers.
  *
  * Provider payloads are deliberately treated as `unknown`: a webhook is an
  * untrusted boundary, and an older/newer provider event must not be able to
@@ -50,14 +50,6 @@ export function normalizeEmail(value: unknown): string {
   return text(value).toLowerCase().slice(0, 320)
 }
 
-export function asPlan(value: unknown): PlanId {
-  return value === 'trader' || value === 'desk' ? value : 'scout'
-}
-
-export function asCycle(value: unknown): BillingCycle {
-  return value === 'annual' ? 'annual' : 'monthly'
-}
-
 export function paddleStatus(value: unknown): BillingStatus {
   if (value === 'active' || value === 'trialing' || value === 'past_due') return value
   return 'canceled'
@@ -66,8 +58,7 @@ export function paddleStatus(value: unknown): BillingStatus {
 export function paystackStatus(value: unknown): BillingStatus {
   if (value === 'active' || value === 'non-renewing') return 'active'
   if (value === 'attention' || value === 'past_due') return 'past_due'
-  if (value === 'completed' || value === 'cancelled' || value === 'canceled') return 'canceled'
-  return 'past_due'
+  return 'canceled'
 }
 
 function envValue(env: Record<string, string | undefined>, key: string): string {
@@ -115,16 +106,6 @@ function planFromItems(items: unknown, prices: Record<string, PriceMapping>): Pr
   return null
 }
 
-function planFromMetadata(
-  metadata: Record<string, unknown> | null,
-  fallback: PriceMapping | null,
-): { plan: PlanId; cycle: BillingCycle } {
-  return {
-    plan: asPlan(metadata?.plan ?? fallback?.plan),
-    cycle: asCycle(metadata?.cycle ?? fallback?.cycle),
-  }
-}
-
 /** Parses the `data` object from a Paddle subscription webhook. */
 export function parsePaddleSubscription(
   data: unknown,
@@ -135,10 +116,11 @@ export function parsePaddleSubscription(
   if (!source) return null
   const subscriptionId = text(source.id)
   const metadata = record(source.custom_data)
-  const fallback = planFromItems(source.items, prices)
+  const purchased = planFromItems(source.items, prices)
+  if (!purchased) return null
   const email = normalizeEmail(metadata?.email)
   if (!subscriptionId || !email) return null
-  const { plan, cycle } = planFromMetadata(metadata, fallback)
+  const { plan, cycle } = purchased
   return {
     provider: 'paddle',
     email,
@@ -163,11 +145,12 @@ export function parsePaddleTransaction(
   const status = text(source.status)
   if (status !== 'completed' && status !== 'paid') return null
   const metadata = record(source.custom_data)
-  const fallback = planFromItems(source.items, prices)
+  const purchased = planFromItems(source.items, prices)
+  if (!purchased) return null
   const email = normalizeEmail(metadata?.email)
-  const subscriptionId = text(source.subscription_id) || text(source.id)
+  const subscriptionId = text(source.subscription_id)
   if (!email || !subscriptionId) return null
-  const { plan, cycle } = planFromMetadata(metadata, fallback)
+  const { plan, cycle } = purchased
   return {
     provider: 'paddle',
     email,
@@ -192,11 +175,12 @@ export function parsePaystackSubscription(
   const customer = record(source.customer)
   const metadata = record(source.metadata)
   const planCode = text(record(source.plan)?.plan_code)
-  const fallback = plans[planCode] ?? null
+  if (!planCode || !plans[planCode]) return null
+  const fallback = plans[planCode]
   const subscriptionId = text(source.subscription_code) || text(source.id)
   const email = normalizeEmail(customer?.email ?? metadata?.email)
   if (!subscriptionId || !email) return null
-  const { plan, cycle } = planFromMetadata(metadata, fallback)
+  const { plan, cycle } = fallback
   return {
     provider: 'paystack',
     email,
@@ -222,12 +206,13 @@ export function parsePaystackTransaction(
   const metadata = record(source.metadata)
   const subscription = record(source.subscription)
   const planCode = text(record(source.plan)?.plan_code)
-  const fallback = plans[planCode] ?? null
+  if (!planCode || !plans[planCode]) return null
+  const fallback = plans[planCode]
   const subscriptionId =
     text(subscription?.subscription_code) || text(source.reference) || text(source.id)
   const email = normalizeEmail(customer?.email ?? metadata?.email)
   if (!subscriptionId || !email) return null
-  const { plan, cycle } = planFromMetadata(metadata, fallback)
+  const { plan, cycle } = fallback
   return {
     provider: 'paystack',
     email,

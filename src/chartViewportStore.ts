@@ -1,3 +1,5 @@
+import { readScopedItem, writeScopedItem } from './localScope'
+
 const KEY = 'kestrel.chart.viewport.v1'
 const MAX_BYTES = 200_000
 
@@ -13,7 +15,7 @@ interface Store {
 
 function read(): Store {
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = readScopedItem(KEY)
     if (!raw || raw.length > MAX_BYTES) return { version: 1, views: {} }
     const parsed = JSON.parse(raw) as Partial<Store>
     return parsed?.version === 1 && parsed.views && typeof parsed.views === 'object'
@@ -42,8 +44,7 @@ export function saveViewport(symbol: string, range: string, view: StoredViewport
     store.views[key(symbol, range)] = { from: view.from, to: view.to }
     const next = JSON.stringify(store)
     if (next.length > MAX_BYTES) return false
-    localStorage.setItem(KEY, next)
-    return true
+    return writeScopedItem(KEY, next)
   } catch {
     return false
   }

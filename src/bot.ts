@@ -209,9 +209,21 @@ export function activeRisk(cfg: BotConfig): RiskSettings {
 
 /** Stores new exit settings against the chosen strategy. */
 export function patchRisk(cfg: BotConfig, patch: Partial<RiskSettings>): BotConfig {
+  const current = activeRisk(cfg)
+  const next = { ...current, ...patch }
+  const clamp = (value: number, fallback: number, min: number, max: number) =>
+    Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
+  const risk: RiskSettings = {
+    riskPct: clamp(next.riskPct, current.riskPct, 0.01, 3),
+    stopLossPct: clamp(next.stopLossPct, current.stopLossPct, 1, 10),
+    takeProfitPct: clamp(next.takeProfitPct, current.takeProfitPct, 2, 25),
+  }
+  if (next.trailPct !== undefined) {
+    risk.trailPct = clamp(next.trailPct, current.trailPct ?? 0, 0, 50)
+  }
   return {
     ...cfg,
-    riskPrefs: { ...cfg.riskPrefs, [cfg.strategy]: { ...activeRisk(cfg), ...patch } },
+    riskPrefs: { ...cfg.riskPrefs, [cfg.strategy]: risk },
   }
 }
 
@@ -512,7 +524,7 @@ function rsi(history: number[], n: number): number | null {
     if (diff >= 0) gains += diff
     else losses -= diff
   }
-  if (losses === 0) return 100
+  if (losses === 0) return gains === 0 ? 50 : 100
   const rs = gains / losses
   return 100 - 100 / (1 + rs)
 }
@@ -538,6 +550,7 @@ function macd(
   slow: number,
   signal: number,
 ): { hist: number; prevHist: number } | null {
+  if (!(fast > 0) || !(slow > fast) || !(signal > 0)) return null
   const fastEma = emaSeries(history, fast)
   const slowEma = emaSeries(history, slow)
   if (slowEma.length < signal + 1) return null
@@ -663,7 +676,7 @@ export function signalFor(
 
   if (strategy === 'pips') {
     const look = Math.max(8, Math.round(p.window))
-    const step = pip ?? pipSize(last)
+    const step = pip && pip > 0 ? pip : pipSize(last)
     if (history.length < look + 1) return { dir: 0, note: 'Warming up' }
     const window = history.slice(-look - 1, -1)
     const high = Math.max(...window)
@@ -1066,10 +1079,14 @@ export interface BotIntent {
   reason: string
   /** Strategy and indicator snapshot that produced the signal. */
   strategy?: StrategyId
+  /** Market regime the signal was read in. */
+  regime?: MarketRegime
   indicators?: IndicatorReading[]
   /** Agent-proposed exits attached before execution. */
   stopLoss?: number
   takeProfit?: number
+  /** The proposal whose five-agent review released this intent. */
+  proposalId?: string
 }
 
 export interface BotStepResult {
@@ -1101,6 +1118,12 @@ export function runBotStep(
    * can never trap an open position.
    */
   entryBlock?: (ins: Instrument, proposedNotional: number) => string | null,
+  /**
+   * Per-position share of equity. Auto desks use this to spread one account
+   * across the configured position slots instead of filling the first leg with
+   * the whole allocation budget.
+   */
+  maxPositionPct?: number,
 ): BotStepResult {
   let portfolio = start
   const fills: Fill[] = []
@@ -1156,11 +1179,15 @@ export function runBotStep(
     ) {
       const equity = portfolio.cash + holdingsValue()
       const room = equity * (cfg.maxAllocPct / 100) - holdingsValue()
+      const perPositionPct = Number.isFinite(maxPositionPct)
+        ? Math.max(0, Math.min(100, maxPositionPct ?? 0))
+        : cfg.maxAllocPct
+      const perPositionRoom = equity * (perPositionPct / 100)
       const budget = sizeForStopRisk(
         equity,
         risk.riskPct,
         risk.stopLossPct,
-        room,
+        Math.min(room, perPositionRoom),
         portfolio.cash,
         marketCondition(ins.history).volatilityPct,
       )
@@ -1197,6 +1224,7 @@ export function runBotStep(
         price: ins.price,
         reason,
         strategy,
+        regime: match?.regime,
         indicators: readings,
       })
       continue

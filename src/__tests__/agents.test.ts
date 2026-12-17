@@ -1,21 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import {
   AGENTS,
+  buildDeskProposal,
   buildProposalReviews,
   deskIsGreen,
   rankStrategyCandidates,
+  rankUniverseSetups,
   reviewBlockReason,
   reviewSummary,
 } from '../agents'
 import type { Instrument } from '../market'
 import { DEFAULT_BOT, DEFAULT_RISK, STRATEGIES } from '../bot'
+import { DEFAULT_AGENT_MANDATES } from '../mandates'
 import type { Proposal } from '../settings'
 import { startingPortfolio } from '../trade'
 
-function instrument(cls: Instrument['cls'] = 'Stocks'): Instrument {
+function instrument(cls: Instrument['cls'] = 'Stocks', symbol = 'TEST'): Instrument {
   const history = Array.from({ length: 80 }, (_, i) => 100 + Math.sin(i / 6) * 1.5 + i * 0.05)
   return {
-    symbol: 'TEST',
+    symbol,
     name: 'Test instrument',
     cls,
     dp: 2,
@@ -219,5 +222,155 @@ describe('auto desk strategy ranking', () => {
       [...ranked.map((candidate) => candidate.score)].sort((a, b) => b - a),
     )
     expect(ranked.some((candidate) => candidate.dir === 1)).toBe(true)
+  })
+
+  it('finds one ranked setup per market across the enabled universe', () => {
+    const btc = instrument('Crypto', 'BTC')
+    const eth = instrument('Crypto', 'ETH')
+    const ranked = rankUniverseSetups([btc, eth], DEFAULT_BOT, {
+      limit: 2,
+      requireVerified: true,
+    })
+
+    expect(ranked.length).toBeGreaterThan(0)
+    expect(ranked.every((setup) => setup.candidate.dir === 1)).toBe(true)
+    expect(new Set(ranked.map((setup) => setup.instrument.symbol)).size).toBe(ranked.length)
+    expect(ranked.map((setup) => setup.candidate.score)).toEqual(
+      [...ranked.map((setup) => setup.candidate.score)].sort((a, b) => b - a),
+    )
+  })
+
+  it('limits a universe scan to a named market', () => {
+    const btc = instrument('Crypto', 'BTC')
+    const eth = instrument('Crypto', 'ETH')
+    const ranked = rankUniverseSetups([btc, eth], DEFAULT_BOT, {
+      symbol: 'eth',
+      limit: 5,
+      requireVerified: true,
+    })
+
+    expect(ranked).toHaveLength(1)
+    expect(ranked[0].instrument.symbol).toBe('ETH')
+  })
+
+  it('ignores instruments without a usable price', () => {
+    const btc = instrument('Crypto', 'BTC')
+    const broken = { ...btc, symbol: 'ZERO', price: 0 }
+    expect(
+      rankUniverseSetups([broken], DEFAULT_BOT, { limit: 1, requireVerified: false }),
+    ).toHaveLength(0)
+
+    const candidate = rankStrategyCandidates(btc, DEFAULT_BOT).find((item) => item.dir === 1)
+    expect(candidate).toBeTruthy()
+    expect(
+      buildDeskProposal({
+        instrument: broken,
+        candidate: candidate!,
+        cfg: DEFAULT_BOT,
+        portfolio: startingPortfolio(),
+        equity: 100_000,
+        instruments: [broken],
+      }),
+    ).toBeNull()
+  })
+
+  it('keeps low-priced stops and targets outside the entry after rounding', () => {
+    const base = instrument('Stocks', 'OPEN')
+    const low = {
+      ...base,
+      price: 0.07,
+      prevClose: 0.07,
+      history: base.history.map((value) => value * 0.0007),
+    }
+    const candidate = rankStrategyCandidates(low, DEFAULT_BOT).find((item) => item.dir === 1)
+    expect(candidate).toBeTruthy()
+    const proposal = buildDeskProposal({
+      instrument: low,
+      candidate: candidate!,
+      cfg: DEFAULT_BOT,
+      portfolio: startingPortfolio(),
+      equity: 100_000,
+      instruments: [low],
+    })
+
+    expect(proposal?.stopLoss).toBeGreaterThan(0)
+    expect(proposal?.stopLoss).toBeLessThan(0.07)
+    expect(proposal?.takeProfit).toBeGreaterThan(0.07)
+  })
+
+  it('sizes a reviewed setup inside the per-trade allocation', () => {
+    const btc = instrument('Crypto', 'BTC')
+    const ranked = rankUniverseSetups([btc], DEFAULT_BOT, { limit: 1, requireVerified: true })[0]
+    const proposal = buildDeskProposal({
+      instrument: btc,
+      candidate: ranked.candidate,
+      cfg: DEFAULT_BOT,
+      portfolio: startingPortfolio(),
+      equity: 100_000,
+      instruments: [btc],
+      allocationRoom: 10_000,
+    })
+
+    expect(proposal).not.toBeNull()
+    expect(proposal?.side).toBe('buy')
+    expect(proposal?.qty).toBeGreaterThan(0)
+    expect((proposal?.qty ?? 0) * (proposal?.price ?? 0)).toBeLessThanOrEqual(10_000 + 1e-6)
+    expect(proposal?.reviews).toHaveLength(AGENTS.length)
+  })
+})
+
+describe('sentiment and configurable mandates', () => {
+  it('lets a negative news tone turn TAURUS against a long', () => {
+    const reviews = buildProposalReviews(proposal(), {
+      instruments: [instrument()],
+      portfolio: startingPortfolio(),
+      equity: 100_000,
+      sentiment: {
+        symbol: 'TEST',
+        score: -0.8,
+        label: 'bearish',
+        headlines: [{ title: 'Weak demand and losses deepen' }],
+        source: 'Test news',
+        fetchedAt: 1_700_000_000_000,
+      },
+    })
+    const taurus = reviews.find((review) => review.agentId === 'taurus')
+
+    expect(taurus?.verdict).toBe('revise')
+    expect(taurus?.comment).toContain('Test news')
+    expect(taurus?.comment).toContain('Weak demand')
+  })
+
+  it('lets a positive news tone support the long', () => {
+    const reviews = buildProposalReviews(proposal(), {
+      instruments: [instrument()],
+      portfolio: startingPortfolio(),
+      equity: 100_000,
+      sentiment: {
+        symbol: 'TEST',
+        score: 0.8,
+        label: 'bullish',
+        headlines: [{ title: 'Buyers return as earnings beat' }],
+        source: 'Test news',
+        fetchedAt: 1_700_000_000_000,
+      },
+    })
+    const taurus = reviews.find((review) => review.agentId === 'taurus')
+
+    expect(taurus?.verdict).toBe('approve')
+    expect(taurus?.comment).toContain('support')
+  })
+
+  it('applies a custom R:R mandate to VOLT', () => {
+    const reviews = buildProposalReviews(proposal(), {
+      instruments: [instrument()],
+      portfolio: startingPortfolio(),
+      equity: 100_000,
+      mandates: { ...DEFAULT_AGENT_MANDATES, voltMinRr: 5 },
+    })
+    const volt = reviews.find((review) => review.agentId === 'volt')
+
+    expect(volt?.verdict).toBe('revise')
+    expect(volt?.comment).toContain('1:5.00')
   })
 })

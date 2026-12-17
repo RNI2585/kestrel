@@ -989,6 +989,9 @@ export async function submitBrokerOrder(
       message: `${symbol} ${order.side} ${Number(ack.filledQty.toFixed(6))} ${fillDescription} by ${def.name} at ${Number(ack.averagePrice.toFixed(8))}${orderLabel}.`,
     }
   } catch (err) {
+    if (err instanceof ConfigError) {
+      return { ok: false, status: 'rejected', message: err.message }
+    }
     return {
       ok: false,
       status: 'unknown',

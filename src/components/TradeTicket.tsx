@@ -28,6 +28,8 @@ interface Props {
     indicators: IndicatorReading[]
   }
   onRoute: (id: string) => void
+  /** Opens the Trades view so a resting order or fill is one click away. */
+  onOpenTrades?: () => void
   onPropose?: (
     side: Side,
     type: OrderType,
@@ -65,6 +67,7 @@ export default function TradeTicket({
   pickedPrice,
   recommendation,
   onRoute,
+  onOpenTrades,
   onPropose,
   onSubmit,
 }: Props) {
@@ -73,6 +76,7 @@ export default function TradeTicket({
   const [qtyText, setQtyText] = useState('')
   const [limitText, setLimitText] = useState(() => instrument.price.toFixed(instrument.dp))
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
   const [reviews, setReviews] = useState<ProposalReview[] | null>(null)
   const [levels, setLevels] = useState<{
@@ -83,6 +87,7 @@ export default function TradeTicket({
 
   useEffect(() => {
     setError('')
+    setNotice('')
     setReviews(null)
     setLevels(null)
   }, [side, type])
@@ -92,6 +97,7 @@ export default function TradeTicket({
     setType('limit')
     setLimitText(pickedPrice.price.toFixed(instrument.dp))
     setError('')
+    setNotice('')
   }, [pickedPrice, instrument.dp])
 
   const lastSymbolRef = useRef(instrument.symbol)
@@ -102,6 +108,7 @@ export default function TradeTicket({
     setType('market')
     setLimitText(instrument.price.toFixed(instrument.dp))
     setError('')
+    setNotice('')
     setReviews(null)
     setLevels(null)
   }, [instrument.symbol, instrument.price, instrument.dp])
@@ -140,11 +147,13 @@ export default function TradeTicket({
         : '',
     )
     setError('')
+    setNotice('')
     setReviews(null)
     setLevels(null)
   }
 
   const submit = async () => {
+    if (pending) return
     if (blocked) {
       setError(`${activeConn.label} does not list ${instrument.symbol}. Pick another venue.`)
       return
@@ -158,6 +167,7 @@ export default function TradeTicket({
       return
     }
     setPending(true)
+    setNotice('')
     const setup =
       side === 'buy' && recommendation.strategy
         ? {
@@ -175,6 +185,11 @@ export default function TradeTicket({
     }
     setQtyText('')
     setError('')
+    setNotice(
+      type === 'limit'
+        ? 'Limit order resting. Track it in Trades → Working orders.'
+        : `Order placed for ${qtyLabel} ${instrument.symbol}.`,
+    )
   }
 
   const qtyLabel = validQty ? validQty.toLocaleString('en-US', { maximumFractionDigits: 4 }) : ''
@@ -285,6 +300,7 @@ export default function TradeTicket({
             onChange={(e) => {
               setQtyText(e.target.value)
               setError('')
+              setNotice('')
               setReviews(null)
             }}
             onKeyDown={(e) => {
@@ -307,6 +323,7 @@ export default function TradeTicket({
               onChange={(e) => {
                 setLimitText(e.target.value)
                 setError('')
+                setNotice('')
                 setReviews(null)
               }}
               onKeyDown={(e) => {
@@ -377,7 +394,9 @@ export default function TradeTicket({
 
       <p className="ticket__route">
         {type === 'limit'
-          ? 'Limit orders rest in the terminal ledger until they fill; they are not sent to the venue.'
+          ? activeConn.kind === 'paper'
+            ? 'Limit orders rest in the terminal ledger until they fill.'
+            : 'Limit orders are paper-only. Switch to the paper ledger to place one.'
           : activeConn.kind === 'paper'
             ? 'Market fills are simulated locally by the paper ledger.'
             : quoteCurrent
@@ -434,6 +453,16 @@ export default function TradeTicket({
         </details>
       )}
 
+      {notice && (
+        <div className="ticket__notice" role="status">
+          <span>{notice}</span>
+          {onOpenTrades && (
+            <button type="button" className="ticket__notice-link" onClick={onOpenTrades}>
+              Open Trades
+            </button>
+          )}
+        </div>
+      )}
       {error && <p className="error">{error}</p>}
 
       <button

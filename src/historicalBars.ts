@@ -527,7 +527,15 @@ export async function fetchHistoricalCandles(
       }
       // A provider outage should not blank a chart that already has real bars.
       if (cached?.value && !signal?.aborted) {
-        return { ...cached.value, source: `${cached.value.source} (cached)`, stale: true }
+        const stale = {
+          ...cached.value,
+          source: cached.value.source.endsWith('(cached)')
+            ? cached.value.source
+            : `${cached.value.source} (cached)`,
+          stale: true,
+        }
+        cache.set(key, { at: Date.now(), value: stale })
+        return stale
       }
       return null
     })

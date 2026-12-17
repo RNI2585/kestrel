@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { FEE, START_CASH, adjustCash, applyOrder, limitReached, startingPortfolio } from '../trade'
-import { exitHit, exitsFrom, trailExit } from '../exits'
+import {
+  FEE,
+  START_CASH,
+  adjustCash,
+  applyOrder,
+  limitReached,
+  startingPortfolio,
+  validExitLevels,
+} from '../trade'
+import { exitForFill, exitHit, exitsFrom, trailExit } from '../exits'
 import type { WorkingOrder } from '../trade'
 
 const order = (over: Partial<WorkingOrder> = {}): WorkingOrder => ({
@@ -64,6 +72,22 @@ describe('applyOrder', () => {
   })
 })
 
+describe('validExitLevels', () => {
+  it('accepts levels on the correct side of the fill', () => {
+    expect(validExitLevels('buy', 100, 95, 110)).toBe(true)
+    expect(validExitLevels('sell', 100, 105, 90)).toBe(true)
+    expect(validExitLevels('buy', 100)).toBe(true)
+  })
+
+  it('rejects a stop or target on the wrong side of the fill', () => {
+    expect(validExitLevels('buy', 100, 105, 110)).toBe(false)
+    expect(validExitLevels('buy', 100, 95, 90)).toBe(false)
+    expect(validExitLevels('sell', 100, 95, 90)).toBe(false)
+    expect(validExitLevels('sell', 100, 105, 110)).toBe(false)
+    expect(validExitLevels('buy', 0, 1, 2)).toBe(false)
+  })
+})
+
 describe('limitReached', () => {
   it('fills a buy at or below its limit and a sell at or above it', () => {
     expect(limitReached(order({ side: 'buy', limit: 100 }), 99)).toBe(true)
@@ -88,6 +112,32 @@ describe('attached exits', () => {
     expect(exitHit(exit, 106)).toBe('target')
     expect(exitHit(exit, 101)).toBeNull()
     expect(exitHit(undefined, 50)).toBeNull()
+  })
+
+  it('keeps the strategy trailing stop and the opening review on a filled exit', () => {
+    const exit = exitForFill(
+      { side: 'buy', price: 100, stopLoss: 95, takeProfit: 110, proposalId: 'prop-1' },
+      100,
+      { ...risk, trailPct: 1.5 },
+      2,
+    )
+    expect(exit).toEqual({
+      stopLoss: 95,
+      takeProfit: 110,
+      entry: 100,
+      trailPct: 1.5,
+      proposalId: 'prop-1',
+    })
+  })
+
+  it('falls back to the strategy exits when explicit levels are on the wrong side', () => {
+    const exit = exitForFill(
+      { side: 'buy', price: 100, stopLoss: 105, takeProfit: 110 },
+      100,
+      risk,
+      2,
+    )
+    expect(exit).toEqual(exitsFrom(100, risk, 2))
   })
 
   it('attaches a trailing stop when the strategy asks for one', () => {
