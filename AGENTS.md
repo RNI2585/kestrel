@@ -15,6 +15,7 @@ npm run lint         # eslint src billing
 npm test             # vitest run
 npm run build        # production bundle in dist/
 npm run test:e2e     # Playwright smoke test against a preview build (needs Chromium)
+npm run test:e2e:deployed  # Playwright auth/admin/desk-sync/reconciliation smoke test against the deployed app
 npm run android:sync # build the web app and copy it into android/
 (cd android && ./gradlew assembleDebug)  # APK at app/build/outputs/apk/debug/
 # Release signing is optional: android/keystore.properties (ignored) points Gradle at the keystore.

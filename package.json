@@ -15,6 +15,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check src billing",
     "test:e2e": "node scripts/browser-smoke.mjs",
+    "test:e2e:deployed": "node scripts/deployed-smoke.mjs",
     "cf:d1:create": "wrangler d1 create kestrel",
     "cf:d1:schema": "wrangler d1 execute kestrel --remote --file billing/schema.sql --config billing/wrangler.toml",
     "cf:deploy:app": "wrangler deploy --config deploy/deploy.json",
