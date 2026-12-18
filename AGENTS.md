@@ -162,3 +162,13 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
   reached only through the Worker binding.
 - See `docs/launch.md` for the full deploy, webhook URL, smoke-test and rollback
   runbook.
+
+## CI deploy
+
+- `.github/workflows/cloudflare-deploy.yml` builds and deploys the bridge and app
+  Workers. It also deploys billing when `D1_DATABASE_ID` is set, and skips billing
+  cleanly when it is not.
+- The repository secret `CLOUDFLARE` may hold a raw API token or a labelled value
+  such as `CLOUDFLARE API_TOKEN: <token>`. `CLOUDFLARE_ACCOUNT_ID` is optional
+  because the workflow resolves it from the token. Use an API token with Workers
+  Scripts:Edit and Account Settings:Read; a Global API Key is rejected.
