@@ -45,18 +45,35 @@ jobs:
 
           account="$CLOUDFLARE_ACCOUNT_ID"
           if printf '%s' "$raw" | jq -e . >/dev/null 2>&1; then
-            token=$(printf '%s' "$raw" | jq -r '.apiToken // .token // .api_token // empty')
-            jsonAccount=$(printf '%s' "$raw" | jq -r '.accountId // .account_id // .account // empty')
+            jsonType=$(printf '%s' "$raw" | jq -r 'type')
+            echo "CLOUDFLARE secret is JSON ($jsonType)."
+            echo "CLOUDFLARE JSON paths: $(printf '%s' "$raw" | jq -r 'paths(scalars) | join(".")' | paste -sd ', ' -)"
+            token=$(printf '%s' "$raw" | jq -r '
+              if type == "string" then .
+              else [.. | objects | (.apiToken? // .token? // .api_token? // .CLOUDFLARE_API_TOKEN? // .value? // empty)][0] // empty
+              end
+            ')
+            jsonAccount=$(printf '%s' "$raw" | jq -r '
+              [.. | objects | (.accountId? // .account_id? // .CLOUDFLARE_ACCOUNT_ID? // empty)][0] // empty
+            ')
             if [ -n "$token" ]; then
               raw="$token"
             fi
             if [ -z "$account" ] && [ -n "$jsonAccount" ]; then
               account="$jsonAccount"
             fi
+          else
+            echo "CLOUDFLARE secret is a plain value."
           fi
 
+          # A pasted secret can carry trailing newlines; env files cannot.
+          raw=$(printf '%s' "$raw" | tr -d '\r\n')
+          if [ -z "$raw" ]; then
+            echo "The CLOUDFLARE secret did not contain a usable API token."
+            exit 1
+          fi
           echo "::add-mask::$raw"
-          echo "CLOUDFLARE_API_TOKEN=$raw" >> "$GITHUB_ENV"
+          printf 'CLOUDFLARE_API_TOKEN=%s\n' "$raw" >> "$GITHUB_ENV"
 
           if [ -z "$account" ]; then
             response=$(curl -fsS -H "Authorization: Bearer $raw" https://api.cloudflare.com/client/v4/accounts)
