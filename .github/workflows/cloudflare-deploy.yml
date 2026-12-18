@@ -44,6 +44,7 @@ jobs:
           fi
 
           echo "CLOUDFLARE secret lines: $(printf '%s' "$raw" | wc -l)"
+          echo "CLOUDFLARE secret structure: $(printf '%s' "$raw" | sed -E 's/[A-Za-z0-9]/x/g')"
           echo "CLOUDFLARE secret keys: $(printf '%s\n' "$raw" | sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[:=].*/\1/p' | paste -sd ', ' -)"
           for key in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_EMAIL CLOUDFLARE_API_KEY; do
             if printf '%s' "$raw" | grep -q "$key"; then
