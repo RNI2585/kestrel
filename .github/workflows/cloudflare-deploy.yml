@@ -56,8 +56,10 @@ jobs:
           extract_value() {
             printf '%s\n' "$raw" | sed -nE "s/^[[:space:]]*$1[[:space:]]*[:=][[:space:]]*//p" | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
           }
-          kv_token=$(extract_value CLOUDFLARE_API_TOKEN)
-          kv_account=$(extract_value CLOUDFLARE_ACCOUNT_ID)
+          kv_token=$(printf '%s\n' "$raw" | sed -nE 's/^[[:space:]]*CLOUDFLARE[[:space:]]+API[ _]TOKEN[[:space:]]*[:=][[:space:]]*//Ip' | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')
+          kv_account=$(printf '%s\n' "$raw" | sed -nE 's/^[[:space:]]*CLOUDFLARE[[:space:]]+ACCOUNT[ _]ID[[:space:]]*[:=][[:space:]]*//Ip' | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')
+          [ -n "$kv_token" ] || kv_token=$(extract_value CLOUDFLARE_API_TOKEN)
+          [ -n "$kv_account" ] || kv_account=$(extract_value CLOUDFLARE_ACCOUNT_ID)
           if [ -n "$kv_token" ]; then
             raw="$kv_token"
           fi
