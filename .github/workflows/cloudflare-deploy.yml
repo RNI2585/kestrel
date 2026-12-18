@@ -43,7 +43,26 @@ jobs:
             exit 0
           fi
 
+          echo "CLOUDFLARE secret lines: $(printf '%s' "$raw" | wc -l)"
+          echo "CLOUDFLARE secret keys: $(printf '%s\n' "$raw" | sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[:=].*/\1/p' | paste -sd ', ' -)"
+          for key in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_EMAIL CLOUDFLARE_API_KEY; do
+            if printf '%s' "$raw" | grep -q "$key"; then
+              echo "CLOUDFLARE secret contains $key"
+            fi
+          done
+
           account="$CLOUDFLARE_ACCOUNT_ID"
+          extract_value() {
+            printf '%s\n' "$raw" | sed -nE "s/^[[:space:]]*$1[[:space:]]*[:=][[:space:]]*//p" | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
+          }
+          kv_token=$(extract_value CLOUDFLARE_API_TOKEN)
+          kv_account=$(extract_value CLOUDFLARE_ACCOUNT_ID)
+          if [ -n "$kv_token" ]; then
+            raw="$kv_token"
+          fi
+          if [ -z "$account" ] && [ -n "$kv_account" ]; then
+            account="$kv_account"
+          fi
           if printf '%s' "$raw" | jq -e . >/dev/null 2>&1; then
             jsonType=$(printf '%s' "$raw" | jq -r 'type')
             echo "CLOUDFLARE secret is JSON ($jsonType)."
