@@ -66,8 +66,8 @@ jobs:
             echo "CLOUDFLARE secret is a plain value."
           fi
 
-          # A pasted secret can carry trailing newlines; env files cannot.
-          raw=$(printf '%s' "$raw" | tr -d '\r\n')
+          # A pasted secret can carry trailing newlines or a Bearer prefix.
+          raw=$(printf '%s' "$raw" | tr -d '\r\n' | sed -E 's/^[Bb]earer[[:space:]]+//; s/^CLOUDFLARE_API_TOKEN=//')
           if [ -z "$raw" ]; then
             echo "The CLOUDFLARE secret did not contain a usable API token."
             exit 1
@@ -76,8 +76,16 @@ jobs:
           printf 'CLOUDFLARE_API_TOKEN=%s\n' "$raw" >> "$GITHUB_ENV"
 
           if [ -z "$account" ]; then
-            response=$(curl -fsS -H "Authorization: Bearer $raw" https://api.cloudflare.com/client/v4/accounts)
-            account=$(printf '%s' "$response" | jq -r '.result[0].id // empty')
+            response_file=$(mktemp)
+            status=$(curl -sS -o "$response_file" -w '%{http_code}' \
+              -H "Authorization: Bearer $raw" \
+              https://api.cloudflare.com/client/v4/accounts)
+            if [ "$status" != "200" ]; then
+              echo "Cloudflare account lookup failed with HTTP $status."
+              jq -r '.errors[]? | "Cloudflare error \(.code): \(.message)"' "$response_file" 2>/dev/null || true
+              exit 1
+            fi
+            account=$(jq -r '.result[0].id // empty' "$response_file")
           fi
           if [ -z "$account" ]; then
             echo "Could not resolve a Cloudflare account from the CLOUDFLARE secret; add CLOUDFLARE_ACCOUNT_ID."
