@@ -15,6 +15,25 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+async function openView(page, label) {
+  const direct = page.getByRole('button', { name: label, exact: true })
+  if ((await direct.count()) > 0) {
+    await direct.first().click()
+    return
+  }
+  const more = page.getByRole('button', { name: 'More sections' })
+  if ((await more.count()) > 0) {
+    await more.click()
+    await page.getByRole('button', { name: label, exact: true }).click()
+    return
+  }
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page
+    .getByRole('dialog', { name: 'All sections' })
+    .getByRole('button', { name: label, exact: true })
+    .click()
+}
+
 const executablePath = CANDIDATES.find((path) => existsSync(path))
 if (!executablePath) {
   console.error('No Chromium found. Set CHROME_PATH to run the deployed smoke test.')
@@ -55,7 +74,7 @@ try {
   console.log('3/8 account created and terminal opened')
 
   console.log('4/8 admin console')
-  await page.getByRole('button', { name: 'Admin', exact: true }).click()
+  await openView(page, 'Admin')
   await page.getByRole('heading', { name: 'Admin console' }).waitFor()
   await page.getByRole('heading', { name: 'Current access' }).waitFor()
   await page.getByRole('cell', { name: email }).waitFor()
@@ -70,7 +89,7 @@ try {
   console.log('5/8 admin access, local account and OAuth wiring verified')
 
   console.log('6/8 desk sync endpoint and reconciliation')
-  await page.getByRole('button', { name: 'Setup', exact: true }).click()
+  await openView(page, 'Setup')
   await page.getByRole('heading', { name: 'Keep this desk on another device' }).waitFor()
   await page.getByLabel('Sync endpoint').fill(SYNC_URL)
   await page.getByLabel('Sync key').fill(syncKey)
@@ -89,7 +108,7 @@ try {
   await page.getByRole('button', { name: 'Save settings' }).click()
   await page.getByText('Saved sync settings.').waitFor()
 
-  await page.getByRole('button', { name: 'Brokers', exact: true }).click()
+  await openView(page, 'Brokers')
   await page.getByRole('heading', { name: 'Broker connections', level: 1 }).waitFor()
   await page.getByRole('heading', { name: 'Costs & reconciliation' }).scrollIntoViewIfNeeded()
   const statement = JSON.stringify([
@@ -114,7 +133,7 @@ try {
   console.log('7/8 sync endpoint, sync settings and reconciliation verified')
 
   console.log('8/8 sign-out, sign-in and mobile layout')
-  await page.getByRole('button', { name: 'Setup', exact: true }).click()
+  await openView(page, 'Setup')
   await page.getByRole('button', { name: 'Sign out' }).click()
   await page.getByRole('tab', { name: 'Sign in' }).waitFor()
   await page.locator('#login-email').fill(email)
