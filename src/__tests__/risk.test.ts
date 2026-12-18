@@ -94,6 +94,7 @@ describe('counting the day', () => {
       fill({ ts: yesterday, side: 'buy', source: 'bot' }),
     ]
     expect(entriesToday(fills, now)).toBe(1)
+    expect(entriesToday(fills, now, 'all')).toBe(2)
   })
 
   it('counts trailing losers without looking past the last winner', () => {
@@ -201,6 +202,26 @@ describe('evaluateRisk', () => {
         now: Date.UTC(2026, 10, 27, 12),
       })
       expect(gate?.kind).toBe('session')
+      expect(
+        checkBotEntry({
+          ...entryInput,
+          instrument: stock,
+          now: Date.UTC(2026, 10, 27, 12),
+          allowClosedSession: true,
+        }),
+      ).toBeNull()
+    })
+
+    it('only blocks stale paper quotes when a live external quote is required', () => {
+      const staleInstrument: Instrument = {
+        ...entryInstrument,
+        live: true,
+        liveAt: entryInput.now - 181_000,
+      }
+      expect(checkBotEntry({ ...entryInput, instrument: staleInstrument })?.kind).toBe('stale')
+      expect(
+        checkBotEntry({ ...entryInput, instrument: staleInstrument, allowStaleQuote: true }),
+      ).toBeNull()
     })
   })
 

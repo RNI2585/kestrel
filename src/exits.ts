@@ -15,6 +15,8 @@ export interface PositionExit {
   trailPct?: number
   /** The reviewed entry that opened this position, for exit attribution. */
   proposalId?: string
+  /** Short books invert both the stop and the target comparison. */
+  side?: Side
 }
 
 export type ExitBook = Record<string, PositionExit>
@@ -24,10 +26,17 @@ function roundTo(value: number, dp: number): number {
 }
 
 /** Turns the risk percentages of a setup into prices around the entry fill. */
-export function exitsFrom(entry: number, risk: RiskSettings, dp: number): PositionExit {
+export function exitsFrom(
+  entry: number,
+  risk: RiskSettings,
+  dp: number,
+  side: Side = 'buy',
+): PositionExit {
+  const direction = side === 'buy' ? 1 : -1
   const exit: PositionExit = {
-    stopLoss: roundTo(entry * (1 - risk.stopLossPct / 100), dp),
-    takeProfit: roundTo(entry * (1 + risk.takeProfitPct / 100), dp),
+    stopLoss: roundTo(entry * (1 - direction * (risk.stopLossPct / 100)), dp),
+    takeProfit: roundTo(entry * (1 + direction * (risk.takeProfitPct / 100)), dp),
+    ...(side === 'sell' ? { side: 'sell' as const } : {}),
   }
   if (risk.trailPct && risk.trailPct > 0) {
     exit.entry = entry
@@ -43,7 +52,14 @@ export function exitsFrom(entry: number, risk: RiskSettings, dp: number): Positi
  */
 export function trailExit(exit: PositionExit, price: number, dp: number): PositionExit | null {
   if (!exit.trailPct || exit.trailPct <= 0 || !exit.entry || exit.entry <= 0) return null
-  if (!Number.isFinite(price) || price <= exit.entry) return null
+  if (!Number.isFinite(price)) return null
+  if (exit.side === 'sell') {
+    if (price >= exit.entry) return null
+    const nextStop = roundTo(price * (1 + exit.trailPct / 100), dp)
+    if (nextStop >= exit.stopLoss) return null
+    return { ...exit, stopLoss: nextStop }
+  }
+  if (price <= exit.entry) return null
   const nextStop = roundTo(price * (1 - exit.trailPct / 100), dp)
   if (nextStop <= exit.stopLoss) return null
   return { ...exit, stopLoss: nextStop }
@@ -69,17 +85,23 @@ export function exitForFill(
     fill.takeProfit &&
     validExitLevels(fill.side, fill.price, fill.stopLoss, fill.takeProfit)
       ? { stopLoss: fill.stopLoss, takeProfit: fill.takeProfit }
-      : exitsFrom(avgCost, risk, dp)
+      : exitsFrom(avgCost, risk, dp, fill.side)
   return {
     ...levels,
     ...trail,
     ...(fill.proposalId ? { proposalId: fill.proposalId } : {}),
+    ...(fill.side === 'sell' ? { side: 'sell' as const } : {}),
   }
 }
 
 /** Which attached exit the tape has traded through, if any. */
 export function exitHit(exit: PositionExit | undefined, price: number): 'stop' | 'target' | null {
   if (!exit) return null
+  if (exit.side === 'sell') {
+    if (exit.stopLoss > 0 && price >= exit.stopLoss) return 'stop'
+    if (exit.takeProfit > 0 && price <= exit.takeProfit) return 'target'
+    return null
+  }
   if (exit.stopLoss > 0 && price <= exit.stopLoss) return 'stop'
   if (exit.takeProfit > 0 && price >= exit.takeProfit) return 'target'
   return null

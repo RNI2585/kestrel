@@ -2,9 +2,11 @@ import { useId, useState } from 'react'
 import {
   MIN_REAL_BARS,
   MIN_WALK_FORWARD_BARS,
+  monteCarlo,
   runBacktest,
   walkForward,
   type BacktestResult,
+  type MonteCarloResult,
   type WalkForwardResult,
 } from '../backtest'
 import { STRATEGIES, withRisk, type BotConfig } from '../bot'
@@ -46,7 +48,9 @@ export default function BacktestPanel({
   const [result, setResult] = useState<BacktestResult | null>(null)
   const [costs, setCosts] = useState<CostRow[]>([])
   const [walk, setWalk] = useState<WalkForwardResult | null>(null)
+  const [mc, setMc] = useState<MonteCarloResult | null>(null)
   const [running, setRunning] = useState<'backtest' | 'walk' | null>(null)
+  const [mcRunning, setMcRunning] = useState(false)
   const [executed, setExecuted] = useState<{ label: string; mode: 'auto' | 'approval' } | null>(
     null,
   )
@@ -61,6 +65,7 @@ export default function BacktestPanel({
     const seed = Math.floor(Math.random() * 2 ** 30)
     setExecuted(null)
     setTestedConfig(bot)
+    setMc(null)
     setRunning('backtest')
     // let the button show its state before the replay blocks the frame
     window.setTimeout(() => {
@@ -88,6 +93,7 @@ export default function BacktestPanel({
   const runWalkForward = () => {
     setExecuted(null)
     setWalkConfig(bot)
+    setMc(null)
     setRunning('walk')
     window.setTimeout(() => {
       setWalk(
@@ -109,6 +115,16 @@ export default function BacktestPanel({
         }),
       )
       setRunning(null)
+    }, 40)
+  }
+
+  /** Resamples the tested equity curve to show the range of alternate paths. */
+  const runMonteCarlo = () => {
+    if (!result) return
+    setMcRunning(true)
+    window.setTimeout(() => {
+      setMc(monteCarlo(result, { runs: 1000, seed: 7 }))
+      setMcRunning(false)
     }, 40)
   }
 
@@ -178,6 +194,14 @@ export default function BacktestPanel({
         >
           {running === 'walk' ? 'Fitting…' : 'Walk forward'}
         </button>
+        <button
+          className="mini-btn backtest__btn"
+          onClick={runMonteCarlo}
+          disabled={running !== null || mcRunning || !result}
+          title={result ? 'Bootstrap the tested equity curve' : 'Run a backtest first'}
+        >
+          {mcRunning ? 'Resampling…' : 'Monte Carlo'}
+        </button>
       </div>
 
       {walk && (
@@ -189,6 +213,7 @@ export default function BacktestPanel({
             </strong>
             <span className={`walk__verdict ${walk.survives ? 'is-good' : 'is-bad'}`}>
               {walk.survives ? 'Holds out of sample' : 'Failed out of sample'}
+              <em>{walk.trials} trials</em>
             </span>
           </div>
           <div className="walk__bars" aria-hidden="true">
@@ -237,8 +262,8 @@ export default function BacktestPanel({
           </dl>
           <p className="ticket__hint">
             {walkSeries
-              ? 'Exits are fitted on the first 70% of the real bars, then scored on the unseen last 30%. Modelled trading costs are included.'
-              : 'Exits are chosen on three synthetic tapes, then scored on three the fit never saw. Modelled trading costs are included; this is not historical-market validation.'}
+              ? `Exits are fitted on the first 70% of the real bars, then scored on the unseen last 30%. The fit searched ${walk.trials} combinations, so the unseen column is the honest one. Modelled trading costs are included.`
+              : `Exits are chosen on three synthetic tapes, then scored on three the fit never saw. The fit searched ${walk.trials} combinations, so the unseen column is the honest one. Modelled trading costs are included; this is not historical-market validation.`}
           </p>
         </div>
       )}
@@ -287,6 +312,32 @@ export default function BacktestPanel({
               <dd>{result.sharpe === null ? '—' : result.sharpe.toFixed(3)}</dd>
             </div>
             <div>
+              <dt>Sortino / tick</dt>
+              <dd>{result.sortino === null ? '—' : result.sortino.toFixed(3)}</dd>
+            </div>
+            <div>
+              <dt>Kelly f</dt>
+              <dd>{result.kellyPct === null ? '—' : `${result.kellyPct.toFixed(1)}%`}</dd>
+            </div>
+            <div>
+              <dt>p (rough)</dt>
+              <dd>
+                {result.pValue === null
+                  ? '—'
+                  : result.pValue < 0.001
+                    ? '<0.001'
+                    : result.pValue.toFixed(3)}
+              </dd>
+            </div>
+            <div>
+              <dt>Vol cluster</dt>
+              <dd>
+                {result.volatilityClustering === null
+                  ? '—'
+                  : result.volatilityClustering.toFixed(2)}
+              </dd>
+            </div>
+            <div>
               <dt>End equity</dt>
               <dd>{money(result.endEquity)}</dd>
             </div>
@@ -333,9 +384,60 @@ export default function BacktestPanel({
             </div>
           )}
 
+          {mc && (
+            <div className="mc">
+              <div className="mc__head">
+                <strong>Monte Carlo bootstrap</strong>
+                <span>
+                  {mc.runs.toLocaleString()} paths · {mc.horizon} bars each
+                </span>
+              </div>
+              <dl className="backtest__stats">
+                <div>
+                  <dt>5th percentile</dt>
+                  <dd className={mc.p05ReturnPct >= 0 ? 'up' : 'down'}>
+                    {signedPct(mc.p05ReturnPct)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Median</dt>
+                  <dd className={mc.medianReturnPct >= 0 ? 'up' : 'down'}>
+                    {signedPct(mc.medianReturnPct)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>95th percentile</dt>
+                  <dd className={mc.p95ReturnPct >= 0 ? 'up' : 'down'}>
+                    {signedPct(mc.p95ReturnPct)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>P(profit)</dt>
+                  <dd>{mc.profitProbability.toFixed(0)}%</dd>
+                </div>
+                <div>
+                  <dt>95th DD</dt>
+                  <dd className="down">−{mc.p95DrawdownPct.toFixed(2)}%</dd>
+                </div>
+                <div>
+                  <dt>Risk of ruin</dt>
+                  <dd className={mc.ruinProbability > 5 ? 'down' : ''}>
+                    {mc.ruinProbability.toFixed(1)}%
+                  </dd>
+                </div>
+              </dl>
+              <p className="ticket__hint">
+                Resamples this equity curve's bar returns with replacement. It shows the spread of
+                alternate paths, not a forecast; ruin means falling 50% below starting equity.
+              </p>
+            </div>
+          )}
+
           <p className="ticket__hint">
-            Ended {money(result.startEquity)} → {money(result.endEquity)}. Synthetic paths are
-            educational only; they cannot establish a real-market edge.
+            Ended {money(result.startEquity)} → {money(result.endEquity)}. Sortino uses downside
+            deviation; Kelly f is full Kelly from closed trades and is not a sizing recommendation;
+            p is a rough two-sided t-test on bar returns. Synthetic paths are educational only; they
+            cannot establish a real-market edge.
           </p>
         </>
       )}

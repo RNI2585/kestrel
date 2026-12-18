@@ -1,5 +1,6 @@
 import { clockTime, price, units } from '../format'
 import type { Fill } from '../trade'
+import { optionContractLabel } from '../options'
 
 export default function Activity({
   fills,
@@ -27,9 +28,12 @@ export default function Activity({
                 <div className="activity__top">
                   <span className="activity__time">{clockTime(fill.ts)}</span>
                   <span className={`tag tag--${fill.side}`}>{fill.side}</span>
-                  <span className="activity__sym">{fill.symbol}</span>
+                  <span className="activity__sym">
+                    {fill.option ? optionContractLabel(fill.option) : fill.symbol}
+                    {fill.direction === 'short' ? ' short' : ''}
+                  </span>
                   <span className="activity__qty">
-                    {units(fill.qty)} @ {price(fill.price, fill.price < 10 ? 4 : 2)}
+                    {units(fill.qty)} @ {price(fill.price, fill.option || fill.price < 10 ? 4 : 2)}
                   </span>
                   <span className={`activity__src activity__src--${fill.source}`}>
                     {fill.source === 'bot' ? 'bot' : 'me'}

@@ -13,7 +13,8 @@ import type { Instrument } from './market'
 import { checkBotEntry, entriesToday, type RiskBlock, type RiskLimits } from './risk'
 import { scanMarkets } from './scan'
 import type { Proposal } from './settings'
-import { applyOrder, type Fill, type Portfolio } from './trade'
+import { applyOrder, portfolioEquity, type Fill, type Portfolio } from './trade'
+import { optionIntrinsic } from './options'
 
 export interface PrepareDeskBatchInput {
   instruments: Instrument[]
@@ -80,12 +81,11 @@ export type DeskProgressHandler = (progress: DeskProgress) => void
 
 function equityOf(portfolio: Portfolio, instruments: Instrument[]): number {
   const prices = new Map(instruments.map((instrument) => [instrument.symbol, instrument.price]))
-  return (
-    portfolio.cash +
-    Object.entries(portfolio.holdings).reduce(
-      (sum, [symbol, held]) => sum + held.qty * (prices.get(symbol) ?? 0),
-      0,
-    )
+  return portfolioEquity(
+    portfolio,
+    (symbol) => prices.get(symbol),
+    (contract) =>
+      optionIntrinsic(prices.get(contract.underlying) ?? 0, contract.strike, contract.type),
   )
 }
 

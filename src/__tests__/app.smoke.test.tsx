@@ -43,6 +43,7 @@ afterEach(() => {
 })
 
 const openDesk = () => fireEvent.click(screen.getByRole('button', { name: 'Desk' }))
+const openMore = () => fireEvent.click(screen.getByRole('button', { name: 'More sections' }))
 
 describe('the terminal shell', () => {
   it('signs in and moves between the views without throwing', () => {
@@ -61,9 +62,11 @@ describe('the terminal shell', () => {
     expect(screen.getByRole('heading', { name: 'Portfolio risk' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Desk log' })).toBeTruthy()
 
+    openMore()
     fireEvent.click(screen.getByRole('button', { name: /Brokers/ }))
     expect(screen.getByRole('heading', { name: 'Costs & reconciliation' })).toBeTruthy()
 
+    openMore()
     fireEvent.click(screen.getByRole('button', { name: /Setup/ }))
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy()
     expect(screen.getByText('Quote stream URL')).toBeTruthy()

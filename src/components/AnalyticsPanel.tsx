@@ -1,5 +1,14 @@
 import { useMemo } from 'react'
-import { byStrategy, bySymbol, roundTrips, sharpe, tradeStats, type Stats } from '../analytics'
+import {
+  byStrategy,
+  bySymbol,
+  kellyPct,
+  roundTrips,
+  sharpe,
+  sortino,
+  tradeStats,
+  type Stats,
+} from '../analytics'
 import { money, signedMoney } from '../format'
 import { humanSpan } from '../scheduler'
 import type { EquityPoint } from '../timeline'
@@ -67,6 +76,17 @@ export default function AnalyticsPanel({
   const symbols = useMemo(() => bySymbol(trips), [trips])
   const models = useMemo(() => byStrategy(trips), [trips])
   const ratio = useMemo(() => sharpe(points), [points])
+  const downsideRatio = useMemo(() => sortino(points), [points])
+  const kelly = useMemo(
+    () =>
+      kellyPct({
+        wins: stats.wins,
+        losses: stats.losses,
+        avgWin: stats.avgWin,
+        avgLoss: stats.avgLoss,
+      }),
+    [stats],
+  )
   const net = stats.expectancy * stats.trades
 
   return (
@@ -113,6 +133,16 @@ export default function AnalyticsPanel({
                 {ratio === null ? '—' : ratio.toFixed(2)}
               </dd>
             </div>
+            <div>
+              <dt>Session Sortino</dt>
+              <dd className={(downsideRatio ?? 0) >= 0 ? 'up' : 'down'}>
+                {downsideRatio === null ? '—' : downsideRatio.toFixed(2)}
+              </dd>
+            </div>
+            <div>
+              <dt>Kelly f</dt>
+              <dd>{kelly === null ? '—' : `${kelly.toFixed(1)}%`}</dd>
+            </div>
           </dl>
 
           <ul className="analytics__notes">
@@ -138,8 +168,10 @@ export default function AnalyticsPanel({
       )}
 
       <p className="hint">
-        Session Sharpe is the average return over its standard deviation on this equity curve,
-        scaled by the sample count. It is not annualised, so compare sessions with it, not years.
+        Session Sharpe and Sortino are the average return over total and downside deviation on this
+        equity curve, scaled by the sample count. They are not annualised, so compare sessions with
+        them, not years. Kelly f is the full-Kelly fraction implied by the closed-trade win rate and
+        payoff; it is a diagnostic, not a position-size recommendation.
       </p>
     </section>
   )

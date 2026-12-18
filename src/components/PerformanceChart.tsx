@@ -2,6 +2,7 @@ import { useId, useMemo, useRef, useState, type PointerEvent } from 'react'
 import type { CashFlow, Fill } from '../trade'
 import { timeAtPosition, timeTicks, positionOf, type EquityPoint } from '../timeline'
 import { clockTime, money, signedMoney } from '../format'
+import { optionContractLabel } from '../options'
 
 const W = 1000
 const H = 300
@@ -129,7 +130,8 @@ export default function PerformanceChart({
     }
     for (const fill of fills) {
       if (fill.ts < startTs) continue
-      const detail = `${fill.side} ${fill.symbol} ${fill.qty.toFixed(6)} @ ${fill.price}`
+      const label = fill.option ? optionContractLabel(fill.option) : fill.symbol
+      const detail = `${fill.side} ${label} ${fill.qty.toFixed(6)} @ ${fill.price}`
       rows.push(
         `fill,${fill.ts},${new Date(fill.ts).toISOString()},${(fill.pnl ?? 0).toFixed(2)},"${detail}"`,
       )

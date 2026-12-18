@@ -63,4 +63,24 @@ describe('backtest execution', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Queue approval' }))
     expect(onExecute).toHaveBeenCalledWith(DEFAULT_BOT, 'approval', 'Tested setup')
   })
+
+  it('bootstraps the tested curve on demand', async () => {
+    render(
+      <BacktestPanel
+        instrument={instrument()}
+        bot={DEFAULT_BOT}
+        history={instrument().history}
+        onExecute={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run backtest' }))
+    await waitFor(() => expect(screen.getByText('Bot return')).toBeTruthy(), { timeout: 4000 })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Monte Carlo' }))
+    await waitFor(() => expect(screen.getByText('Monte Carlo bootstrap')).toBeTruthy(), {
+      timeout: 4000,
+    })
+    expect(screen.getByText('P(profit)')).toBeTruthy()
+  })
 })

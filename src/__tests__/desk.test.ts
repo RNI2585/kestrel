@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { MarketEngine } from '../market'
-import { closedNote, marketState, quoteStale } from '../session'
+import { closedNote, marketState, quoteAgeLabel, quoteStale } from '../session'
 import { AUDIT_DEDUPE_MS, AUDIT_LIMIT, noteOnce, pushAudit } from '../audit'
 import { timeTicks, positionOf } from '../timeline'
 import { strategyRecords } from '../match'
-import { runBacktest, walkForward } from '../backtest'
+import { monteCarlo, runBacktest, walkForward } from '../backtest'
 import { DEFAULT_BOT } from '../bot'
 import type { Fill } from '../trade'
 import type { Instrument } from '../market'
@@ -102,6 +102,14 @@ describe('quote freshness', () => {
       false,
     )
     expect(quoteStale({ live: true, liveAt: 800_000 } as Instrument, 1_000_000, 180_000)).toBe(true)
+  })
+
+  it('labels a quote age without making a snapshot look live', () => {
+    expect(quoteAgeLabel(undefined, 1_000_000)).toBe('age unknown')
+    expect(quoteAgeLabel(999_000, 1_000_000)).toBe('just now')
+    expect(quoteAgeLabel(970_000, 1_000_000)).toBe('30s ago')
+    expect(quoteAgeLabel(700_000, 1_000_000)).toBe('5m ago')
+    expect(quoteAgeLabel(1_000_000 - 7_200_000, 1_000_000)).toBe('2h ago')
   })
 })
 
@@ -218,6 +226,40 @@ describe('backtests', () => {
     const result = runBacktest({ ...opts, series: Array.from({ length: 50 }, () => 60_000) })
     expect(result.source).toBe('synthetic')
   })
+
+  it('reports a closed-trade win rate bounded by the round-trip count', () => {
+    const result = runBacktest(opts)
+    expect(result.wins).toBeLessThanOrEqual(result.trades)
+    if (result.trades > 0) {
+      expect(result.winRate).not.toBeNull()
+      expect(result.winRate!).toBeGreaterThanOrEqual(0)
+      expect(result.winRate!).toBeLessThanOrEqual(100)
+    }
+  })
+
+  it('exposes downside, payoff and significance diagnostics', () => {
+    const result = runBacktest(opts)
+    expect(result.equityReturns.length).toBeGreaterThan(0)
+    expect(result.sortino === null || Number.isFinite(result.sortino)).toBe(true)
+    expect(result.kellyPct === null || result.kellyPct >= 0).toBe(true)
+    expect(result.pValue === null || (result.pValue >= 0 && result.pValue <= 1)).toBe(true)
+    expect(result.volatilityClustering === null || Math.abs(result.volatilityClustering) <= 1).toBe(
+      true,
+    )
+  })
+
+  it('bootstraps a deterministic range of alternate paths', () => {
+    const result = runBacktest(opts)
+    const a = monteCarlo(result, { runs: 200, seed: 5 })
+    const b = monteCarlo(result, { runs: 200, seed: 5 })
+    expect(a).not.toBeNull()
+    expect(b).toEqual(a)
+    expect(a!.runs).toBe(200)
+    expect(a!.p05ReturnPct).toBeLessThanOrEqual(a!.medianReturnPct)
+    expect(a!.medianReturnPct).toBeLessThanOrEqual(a!.p95ReturnPct)
+    expect(a!.profitProbability).toBeGreaterThanOrEqual(0)
+    expect(a!.profitProbability).toBeLessThanOrEqual(100)
+  })
 })
 
 describe('walk-forward validation', () => {
@@ -242,6 +284,7 @@ describe('walk-forward validation', () => {
     expect(result.outOfSample.runs).toBe(args.testSeeds.length)
     expect(result.decayPct).toBeCloseTo(result.outOfSample.returnPct - result.inSample.returnPct, 8)
     expect(result.survives).toBe(result.outOfSample.returnPct > 0)
+    expect(result.trials).toBe(4)
   })
 
   it('is deterministic for fixed seeds', () => {

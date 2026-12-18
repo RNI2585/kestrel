@@ -80,6 +80,13 @@ describe('market-aware bot safeguards', () => {
     expect(signal.note).toMatch(/inside the bands/)
   })
 
+  it('shows the fitted half-life beside the mean-reversion z-score', () => {
+    const history = Array.from({ length: 100 }, (_, i) => 100 + Math.sin(i / 3) * 2)
+    const readings = indicatorReadings('meanrev', history)
+    expect(readings.find((item) => item.label === 'Z-score')?.value).toMatch(/σ/)
+    expect(readings.find((item) => item.label === 'Half-life')?.value).toMatch(/ticks/)
+  })
+
   it('finds a close-pivot support bounce and exposes its levels', () => {
     const history = [10.5, 11, 12, 11, 10, 11, 12, 11, 10.2, 10, 9.9, 9.92, 9.93, 9.94]
     const signal = signalFor('support', history)

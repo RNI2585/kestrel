@@ -1105,3 +1105,157 @@ button:active:not(:disabled) {
     transform: none;
   }
 }
+
+/* ---------- folded desktop sections ---------- */
+
+.nexus-nav__more {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.nexus-nav__more-btn {
+  width: 100%;
+}
+
+.nexus-nav__menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  min-width: 190px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #10151d;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+
+.nexus-nav__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+}
+
+.nexus-nav__group + .nexus-nav__group {
+  border-top: 1px solid var(--line-soft);
+}
+
+.nexus-nav__group-label {
+  padding: 4px 8px;
+  color: var(--faint);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.nexus-nav__menu button {
+  flex: none;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+}
+
+/* ---------- crash recovery and desk guide ---------- */
+
+.crash {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--ink);
+}
+
+.crash__panel {
+  width: min(680px, 100%);
+  border-color: rgba(255, 92, 108, 0.35);
+}
+
+.crash__panel h1 {
+  font-size: 18px;
+}
+
+.crash__panel p {
+  margin: 14px 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.crash__message,
+.crash__details pre {
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  color: #ff9aa4;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.crash__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 16px 0;
+}
+
+.crash__details {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.crash__details summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+.help__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin: 16px 0;
+}
+
+.help__grid h3 {
+  margin-bottom: 6px;
+  color: var(--bone);
+  font-size: 13px;
+}
+
+.help__grid p {
+  margin: 0;
+}
+
+.help__grid kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.help__diagnostics {
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.help__diagnostics pre {
+  overflow: auto;
+  max-height: 180px;
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}

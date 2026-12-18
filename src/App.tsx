@@ -25,22 +25,36 @@ import {
   type StrategyId,
 } from './bot'
 import {
+  OPTION_MULTIPLIER,
   START_CASH,
   adjustCash,
+  applyOptionOrder,
   applyOrder,
+  applyShortOrder,
+  expiredOptions,
   limitReached,
+  maintenanceMargin,
   newCashFlow,
+  optionsOf,
+  portfolioEquity,
+  shortsOf,
   startingPortfolio,
   type CashFlow,
   type Fill,
   type Holding,
   type IndicatorReading,
+  type OptionContract,
+  type OptionHolding,
+  type OrderIntent,
   type OrderType,
   type Portfolio,
+  type ShortHolding,
   type Side,
   type WorkingOrder,
   validExitLevels,
 } from './trade'
+import { optionContractLabel, optionIntrinsic, optionKey, optionMark } from './options'
+import { roundTrips, tradeStats } from './analytics'
 import {
   PAPER_BROKER_ID,
   paperConnection,
@@ -105,7 +119,7 @@ import {
   type DayAnchor,
   type RiskBlock,
 } from './risk'
-import { closedNote, marketState, quoteStale } from './session'
+import { closedNote, marketState, quoteAgeLabel, quoteStale } from './session'
 import { noteOnce, type AuditEvent, type AuditKind } from './audit'
 import type { EquityPoint } from './timeline'
 import {
@@ -167,7 +181,7 @@ import TradeCharts from './components/TradeCharts'
 import AccountPanel from './components/AccountPanel'
 import AlertsPanel from './components/AlertsPanel'
 import TradeLog from './components/TradeLog'
-import Positions from './components/Positions'
+import Positions, { type PositionRow } from './components/Positions'
 import BotPanel from './components/BotPanel'
 import Activity from './components/Activity'
 import WorkingOrders from './components/WorkingOrders'
@@ -293,6 +307,13 @@ const VIEWS: {
 
 /** The four views that stay one tap away on a phone; everything else lives under More. */
 const MOBILE_PRIMARY_IDS: ViewId[] = ['overview', 'trade', 'markets', 'trades']
+
+/** Keep the desktop rail to the daily workflow and fold research/admin under More. */
+const DESKTOP_PRIMARY_IDS: ViewId[] = ['overview', 'trade', 'markets', 'trades', 'bot']
+const DESKTOP_NAV_GROUPS: { label: string; ids: ViewId[] }[] = [
+  { label: 'Research', ids: ['scan', 'strategies', 'agents', 'scripts'] },
+  { label: 'Account', ids: ['brokers', 'settings', 'admin'] },
+]
 
 /** One compact stroke icon per tab, drawn to match the rest of the chrome. */
 const DOCK_ICONS: Record<ViewId, ReactNode> = {
@@ -519,6 +540,7 @@ export default function App() {
   })
   const [view, setView] = useState<ViewId>('overview')
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [navMoreOpen, setNavMoreOpen] = useState(false)
   const [planLevels, setPlanLevels] = useState<{ symbol: string; levels: PlanLevel[] } | null>(null)
   const [now, setNow] = useState(Date.now())
   const mainRef = useRef<HTMLElement | null>(null)
@@ -1046,12 +1068,14 @@ export default function App() {
                 : intent.price * (1 - risk.takeProfitPct / 100),
             rr: risk.takeProfitPct / risk.stopLossPct,
           }
-      const equity =
-        portfolioRef.current.cash +
-        Object.entries(portfolioRef.current.holdings).reduce(
-          (sum, [symbol, held]) => sum + held.qty * (engine.get(symbol)?.price ?? 0),
-          0,
-        )
+      const equity = portfolioEquity(
+        portfolioRef.current,
+        (symbol) => engine.get(symbol)?.price,
+        (contract) => {
+          const underlying = engine.get(contract.underlying)
+          return underlying ? optionMark(contract, underlying.price, underlying.vol) : 0
+        },
+      )
       const riskBudget = (equity * risk.riskPct) / 100
       const make = (levels: { stopLoss: number; takeProfit: number; rr: number }): Proposal => {
         const stopDistance = Math.abs(intent.price - levels.stopLoss)
@@ -1151,15 +1175,52 @@ export default function App() {
 
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0
+    setNavMoreOpen(false)
   }, [view])
 
   const equityOf = useCallback(
     (pf: Portfolio) =>
-      pf.cash +
-      Object.entries(pf.holdings).reduce(
-        (sum, [symbol, held]) => sum + held.qty * (engine.get(symbol)?.price ?? 0),
-        0,
+      portfolioEquity(
+        pf,
+        (symbol) => engine.get(symbol)?.price,
+        (contract) => {
+          const underlying = engine.get(contract.underlying)
+          return underlying ? optionMark(contract, underlying.price, underlying.vol) : 0
+        },
       ),
+    [engine],
+  )
+
+  /** Gross exposure by asset class, including short liability and option value. */
+  const exposureOf = useCallback(
+    (pf: Portfolio) => {
+      const byClass = new Map<string, number>()
+      let gross = 0
+      let positions = 0
+      const add = (cls: string, value: number) => {
+        gross += Math.abs(value)
+        byClass.set(cls, (byClass.get(cls) ?? 0) + Math.abs(value))
+      }
+      for (const [symbol, holding] of Object.entries(pf.holdings)) {
+        const ins = engine.get(symbol)
+        add(ins?.cls ?? 'unknown', holding.qty * (ins?.price ?? holding.avgCost))
+        positions += 1
+      }
+      for (const [symbol, short] of Object.entries(shortsOf(pf))) {
+        const ins = engine.get(symbol)
+        add(ins?.cls ?? 'unknown', short.qty * (ins?.price ?? short.avgPrice))
+        positions += 1
+      }
+      for (const holding of Object.values(optionsOf(pf))) {
+        const underlying = engine.get(holding.underlying)
+        const mark = underlying
+          ? optionMark(holding, underlying.price, underlying.vol)
+          : holding.avgPremium
+        add(underlying?.cls ?? 'unknown', holding.qty * Math.max(0, mark) * OPTION_MULTIPLIER)
+        positions += 1
+      }
+      return { gross, positions, byClass }
+    },
     [engine],
   )
 
@@ -1182,13 +1243,40 @@ export default function App() {
         stopLoss?: number
         takeProfit?: number
       },
+      intent?: OrderIntent,
     ): Proposal | null => {
-      if (side !== 'buy') return null
       const ins = engine.get(symbol)
       if (!ins) return null
+      const isOption = intent?.kind === 'option'
+      const isShort = intent?.kind === 'spot' && intent.direction === 'short'
+      const contract: OptionContract | undefined = isOption
+        ? {
+            underlying: symbol,
+            type: intent.optionType,
+            strike: intent.strike,
+            expiry: intent.expiry,
+          }
+        : undefined
+      if (contract) {
+        const existing = optionsOf(portfolioRef.current)[optionKey(contract)]
+        const closing = side === 'buy' ? existing?.side === 'short' : existing?.side === 'long'
+        if (closing) return null
+      } else if (isShort) {
+        if (side === 'buy' && shortsOf(portfolioRef.current)[symbol]) return null
+      } else if (side !== 'buy') {
+        return null
+      }
       const strategy = setup?.strategy ?? botRef.current.strategy
       const risk = riskFor(botRef.current, strategy)
-      const entry = type === 'limit' && limit > 0 ? limit : ins.price
+      const entry = contract
+        ? type === 'limit' && limit > 0
+          ? limit
+          : optionMark(contract, ins.price, ins.vol)
+        : type === 'limit' && limit > 0
+          ? limit
+          : ins.price
+      if (!(entry > 0)) return null
+      const direction = isOption ? (side === 'buy' ? 'long' : 'short') : isShort ? 'short' : 'long'
       const proposed =
         setup?.stopLoss && setup.takeProfit
           ? {
@@ -1199,13 +1287,29 @@ export default function App() {
                   ? Math.abs(setup.takeProfit - entry) / Math.abs(entry - setup.stopLoss)
                   : 0,
             }
-          : proposeExitLevels({
-              side,
-              entry,
-              instrument: ins,
-              risk,
-              strategyName: STRATEGIES.find((item) => item.id === strategy)?.name,
-            })
+          : isOption || isShort
+            ? {
+                stopLoss: Number(
+                  (
+                    entry *
+                    (1 - (direction === 'long' ? 1 : -1) * (risk.stopLossPct / 100))
+                  ).toFixed(contract ? 4 : ins.dp),
+                ),
+                takeProfit: Number(
+                  (
+                    entry *
+                    (1 + (direction === 'long' ? 1 : -1) * (risk.takeProfitPct / 100))
+                  ).toFixed(contract ? 4 : ins.dp),
+                ),
+                rr: risk.stopLossPct > 0 ? risk.takeProfitPct / risk.stopLossPct : 0,
+              }
+            : proposeExitLevels({
+                side,
+                entry,
+                instrument: ins,
+                risk,
+                strategyName: STRATEGIES.find((item) => item.id === strategy)?.name,
+              })
       const proposal: Proposal = {
         id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${symbol}`,
         ts: Date.now(),
@@ -1213,7 +1317,12 @@ export default function App() {
         side,
         qty,
         price: entry,
-        reason: `Manual ${type} entry on ${strategy}`,
+        direction,
+        multiplier: contract ? OPTION_MULTIPLIER : 1,
+        option: contract,
+        reason: `Manual ${contract ? optionContractLabel(contract) : type} ${
+          direction === 'short' ? 'short' : 'long'
+        } entry on ${strategy}`,
         status: 'pending',
         strategy,
         regime: marketCondition(ins.history).regime,
@@ -1234,6 +1343,44 @@ export default function App() {
       return proposal
     },
     [engine, equityOf],
+  )
+
+  /**
+   * Applies the same exposure, position, entry-count and daily-loss governor to
+   * manual entries. Closing orders never reach this path because
+   * `reviewManualOrder` returns null for them.
+   */
+  const manualEntryRisk = useCallback(
+    (reviewed: Proposal, ins: Instrument): ReturnType<typeof checkBotEntry> => {
+      const pf = portfolioRef.current
+      const exposure = exposureOf(pf)
+      const opensPosition = reviewed.option
+        ? !optionsOf(pf)[optionKey(reviewed.option)]
+        : reviewed.direction === 'short'
+          ? !shortsOf(pf)[reviewed.symbol]
+          : !pf.holdings[reviewed.symbol]
+      const proposedNotional = reviewed.qty * reviewed.price * (reviewed.multiplier ?? 1)
+      const venue = brokersRef.current.find((broker) => broker.id === activeBrokerRef.current)
+      const routedToVenue = Boolean(venue && venue.kind !== 'paper')
+      return checkBotEntry({
+        instrument: ins,
+        proposedNotional,
+        currentClassExposure: exposure.byClass.get(ins.cls) ?? 0,
+        currentExposure: exposure.gross,
+        currentPositions: exposure.positions,
+        tradesToday: entriesToday(historyRef.current, Date.now(), 'all'),
+        opensPosition,
+        equity: equityOf(pf),
+        limits: settingsRef.current.limits,
+        riskBlocks: riskBlocksRef.current.filter((block) => block.code !== 'graduation'),
+        now: Date.now(),
+        requiresVerifiedHistory: routedToVenue,
+        requiresLiveQuote: routedToVenue,
+        allowClosedSession: !routedToVenue,
+        allowStaleQuote: !routedToVenue,
+      })
+    },
+    [equityOf, exposureOf],
   )
 
   /** Preview of the desk's proposed exits for the order ticket. */
@@ -1318,21 +1465,41 @@ export default function App() {
       const next: ExitBook = { ...exitsRef.current }
       let changed = false
       for (const fill of booked) {
-        const held = pf.holdings[fill.symbol]
-        if (!held) {
-          noVenueExitWarningRef.current.delete(fill.symbol)
-          brokerExitRetryAtRef.current.delete(fill.symbol)
-          if (next[fill.symbol]) {
-            delete next[fill.symbol]
+        const isOption = Boolean(fill.option)
+        const isShort = fill.direction === 'short'
+        const key = isOption
+          ? `option:${optionKey(fill.option!)}`
+          : isShort
+            ? `short:${fill.symbol}`
+            : fill.symbol
+        const optionHolding = fill.option ? optionsOf(pf)[optionKey(fill.option)] : undefined
+        const shortHolding = isShort ? shortsOf(pf)[fill.symbol] : undefined
+        const longHolding = pf.holdings[fill.symbol]
+        const sideCloses = isOption
+          ? fill.side === 'buy'
+            ? Boolean(optionHolding && optionHolding.side === 'short')
+            : Boolean(optionHolding && optionHolding.side === 'long')
+          : isShort
+            ? fill.side === 'buy'
+            : fill.side === 'sell'
+        const fullyClosed = isOption ? !optionHolding : isShort ? !shortHolding : !longHolding
+        const closing = fullyClosed && (fill.action === 'close' || (!fill.action && sideCloses))
+        if (closing) {
+          noVenueExitWarningRef.current.delete(key)
+          brokerExitRetryAtRef.current.delete(key)
+          if (next[key]) {
+            delete next[key]
             changed = true
           }
           continue
         }
         const ins = engine.get(fill.symbol)
-        if (fill.side !== 'buy' || !ins) continue
-        if (next[fill.symbol]) continue
+        if (!ins) continue
+        if (isOption ? !optionHolding : isShort ? !shortHolding : !longHolding) continue
+        if (next[key]) continue
         const risk = riskFor(botRef.current, fill.strategy ?? botRef.current.strategy)
-        next[fill.symbol] = exitForFill(fill, held.avgCost, risk, ins.dp)
+        const entry = isOption || isShort ? fill.price : longHolding!.avgCost
+        next[key] = exitForFill(fill, entry, risk, isOption ? 4 : ins.dp)
         changed = true
       }
       if (!changed) return
@@ -1484,16 +1651,23 @@ export default function App() {
       const fresh = (annotate ? withMatches(booked) : booked).filter((fill) => !seen.has(fill.id))
       if (fresh.length === 0) return
       for (const fill of fresh) {
-        const remaining = portfolioRef.current.holdings[fill.symbol]?.qty ?? 0
-        if (fill.side === 'sell' && remaining <= 1e-8) {
-          const reviewed = fill.proposalId ?? openReviewForSymbol(fill.symbol)?.id
-          if (reviewed) {
-            settleAgentExit(reviewed, {
-              exitPrice: fill.price,
-              realizedPnl: fill.pnl,
-              reason: fill.reason,
-              now: fill.ts,
-            })
+        const remaining = fill.option
+          ? (optionsOf(portfolioRef.current)[optionKey(fill.option)]?.qty ?? 0)
+          : fill.direction === 'short'
+            ? (shortsOf(portfolioRef.current)[fill.symbol]?.qty ?? 0)
+            : (portfolioRef.current.holdings[fill.symbol]?.qty ?? 0)
+        const closingAttempt = fill.action === 'close' || (!fill.action && fill.side === 'sell')
+        if (closingAttempt) {
+          if (remaining <= 1e-8) {
+            const reviewed = fill.proposalId ?? openReviewForSymbol(fill.symbol)?.id
+            if (reviewed) {
+              settleAgentExit(reviewed, {
+                exitPrice: fill.price,
+                realizedPnl: fill.pnl,
+                reason: fill.reason,
+                now: fill.ts,
+              })
+            }
           }
         } else if (fill.proposalId) {
           settleAgentOpinion(fill.proposalId, 'filled', { fillPrice: fill.price, now: fill.ts })
@@ -1662,6 +1836,7 @@ export default function App() {
             stopLoss: intent.stopLoss,
             takeProfit: intent.takeProfit,
             proposalId: intent.proposalId,
+            action: intent.side === 'buy' ? 'open' : 'close',
           })
         }
         if (booked.length > 0) {
@@ -1792,6 +1967,7 @@ export default function App() {
           source: 'manual',
           reason: `${reason} · confirmed fill by ${conn.label}`,
           pnl: result.pnl,
+          action: 'close',
           ...(proposalId ? { proposalId } : {}),
         }
         portfolioRef.current = result.portfolio
@@ -1827,6 +2003,70 @@ export default function App() {
     [logEvent, persistPendingBroker, syncExits, recordFills],
   )
 
+  /** Cash-settles paper options at intrinsic value once their expiry passes. */
+  const settleExpiredOptions = useCallback(() => {
+    const expired = expiredOptions(portfolioRef.current)
+    if (expired.length === 0) return
+    let pf = portfolioRef.current
+    let nextBook: ExitBook | null = null
+    const fills: Fill[] = []
+    for (const option of expired) {
+      const ins = engine.get(option.underlying)
+      if (!ins || !(ins.price > 0)) continue
+      const intrinsic = optionIntrinsic(ins.price, option.strike, option.type)
+      const side = option.side === 'long' ? 'sell' : 'buy'
+      const result = applyOptionOrder(pf, option, side, option.qty, intrinsic, {
+        allowExpired: true,
+        force: true,
+        underlyingPrice: ins.price,
+      })
+      if (!result.ok) {
+        logEvent({
+          kind: 'block',
+          subject: option.underlying,
+          detail: `Expired option could not be settled: ${result.error}`,
+        })
+        continue
+      }
+      pf = result.portfolio
+      fills.push({
+        id: `expiry-${Date.now()}-${optionKey(option)}`,
+        ts: Date.now(),
+        symbol: option.underlying,
+        side,
+        qty: option.qty,
+        price: intrinsic,
+        source: 'manual',
+        reason: `Expired ${optionContractLabel(option)} settled at intrinsic ${fmtPrice(intrinsic, 4)}`,
+        pnl: result.pnl,
+        action: 'close',
+        option: {
+          underlying: option.underlying,
+          type: option.type,
+          strike: option.strike,
+          expiry: option.expiry,
+        },
+      })
+      const key = `option:${optionKey(option)}`
+      if (exitsRef.current[key]) {
+        nextBook = { ...(nextBook ?? exitsRef.current) }
+        delete nextBook[key]
+      }
+    }
+    if (nextBook) {
+      exitsRef.current = nextBook
+      setExits(nextBook)
+    }
+    if (fills.length > 0) {
+      portfolioRef.current = pf
+      setPortfolio(pf)
+      recordFills(fills, false)
+      for (const fill of fills) {
+        logEvent({ kind: 'trade', subject: fill.symbol, detail: fill.reason })
+      }
+    }
+  }, [engine, logEvent, recordFills])
+
   /**
    * Evaluates attached stops and targets against the latest quote. It is
    * intentionally separate from the scan loop so a streaming quote can close a
@@ -1839,70 +2079,154 @@ export default function App() {
     let pf = portfolioRef.current
     const exitFills: Fill[] = []
     let nextBook: ExitBook | null = null
-    for (const [symbol, armed] of Object.entries(book)) {
+    for (const [key, armed] of Object.entries(book)) {
+      const isShortKey = key.startsWith('short:')
+      const isOptionKey = key.startsWith('option:')
+      const option = isOptionKey ? optionsOf(pf)[key.slice('option:'.length)] : undefined
+      const shortHolding = isShortKey ? shortsOf(pf)[key.slice('short:'.length)] : undefined
+      const symbol = option?.underlying ?? (isShortKey ? key.slice('short:'.length) : key)
       const held = pf.holdings[symbol]
       const ins = engine.get(symbol)
-      if (!held || !ins) {
-        noVenueExitWarningRef.current.delete(symbol)
-        brokerExitRetryAtRef.current.delete(symbol)
+      const live = isOptionKey
+        ? Boolean(option)
+        : isShortKey
+          ? Boolean(shortHolding)
+          : Boolean(held)
+      if (!live || !ins) {
+        noVenueExitWarningRef.current.delete(key)
+        brokerExitRetryAtRef.current.delete(key)
         nextBook = { ...(nextBook ?? book) }
-        delete nextBook[symbol]
+        delete nextBook[key]
         continue
       }
       if (marketState(ins.cls) !== 'open') continue
       if (quoteStale(ins, Date.now(), settingsRef.current.limits.maxQuoteAgeSec * 1000)) continue
+      const market = option ? optionMark(option, ins.price, ins.vol) : ins.price
+      if (!(market > 0)) continue
+      const dp = option ? 4 : ins.dp
       let exit = armed
-      const trailed = trailExit(exit, ins.price, ins.dp)
+      const trailed = trailExit(exit, market, dp)
       if (trailed) {
         exit = trailed
         nextBook = { ...(nextBook ?? book) }
-        nextBook[symbol] = trailed
+        nextBook[key] = trailed
       }
-      const hit = exitHit(exit, ins.price)
+      const hit = exitHit(exit, market)
       if (!hit) continue
-      if (pendingBrokerExitsRef.current.has(symbol)) continue
+      if (!isOptionKey && !isShortKey && pendingBrokerExitsRef.current.has(symbol)) continue
       const brokerId = routesRef.current[ins.cls] ?? activeBrokerRef.current
       const exitVenue = brokersRef.current.find((broker) => broker.id === brokerId)
       if (
-        (exitVenue && exitVenue.kind !== 'paper') ||
-        (!exitVenue && brokerId !== PAPER_BROKER_ID)
+        !isOptionKey &&
+        !isShortKey &&
+        ((exitVenue && exitVenue.kind !== 'paper') || (!exitVenue && brokerId !== PAPER_BROKER_ID))
       ) {
         void dispatchAttachedExit(
           symbol,
           ins,
-          held.qty,
+          held!.qty,
           hit === 'stop' ? 'Stop loss hit' : 'Take profit hit',
           armed.proposalId,
         )
         continue
       }
-      const result = applyOrder(pf, symbol, ins.price, 'sell', held.qty)
-      if (!result.ok) {
-        logEvent({
-          kind: 'block',
-          subject: symbol,
-          detail: `Attached exit could not be booked: ${result.error}`,
+      const reason =
+        hit === 'stop'
+          ? `Stop loss hit at ${fmtPrice(market, dp)}`
+          : `Take profit hit at ${fmtPrice(market, dp)}`
+      if (isOptionKey && option) {
+        const result = applyOptionOrder(
+          pf,
+          option,
+          option.side === 'long' ? 'sell' : 'buy',
+          option.qty,
+          market,
+          { force: true, underlyingPrice: ins.price },
+        )
+        if (!result.ok) {
+          logEvent({
+            kind: 'block',
+            subject: symbol,
+            detail: `Attached option exit could not be booked: ${result.error}`,
+          })
+          continue
+        }
+        pf = result.portfolio
+        nextBook = { ...(nextBook ?? book) }
+        delete nextBook[key]
+        exitFills.push({
+          id: `exit-${Date.now()}-${key}`,
+          ts: Date.now(),
+          symbol,
+          side: option.side === 'long' ? 'sell' : 'buy',
+          qty: option.qty,
+          price: market,
+          source: 'manual',
+          reason: `${reason} · ${optionContractLabel(option)}`,
+          pnl: result.pnl,
+          action: 'close',
+          option: {
+            underlying: option.underlying,
+            type: option.type,
+            strike: option.strike,
+            expiry: option.expiry,
+          },
+          ...(armed.proposalId ? { proposalId: armed.proposalId } : {}),
         })
-        continue
+      } else if (isShortKey && shortHolding) {
+        const result = applyShortOrder(pf, symbol, market, 'buy', shortHolding.qty, { force: true })
+        if (!result.ok) {
+          logEvent({
+            kind: 'block',
+            subject: symbol,
+            detail: `Attached short exit could not be booked: ${result.error}`,
+          })
+          continue
+        }
+        pf = result.portfolio
+        nextBook = { ...(nextBook ?? book) }
+        delete nextBook[key]
+        exitFills.push({
+          id: `exit-${Date.now()}-${key}`,
+          ts: Date.now(),
+          symbol,
+          side: 'buy',
+          qty: shortHolding.qty,
+          price: market,
+          source: 'manual',
+          reason,
+          pnl: result.pnl,
+          direction: 'short',
+          action: 'close',
+          ...(armed.proposalId ? { proposalId: armed.proposalId } : {}),
+        })
+      } else if (held) {
+        const result = applyOrder(pf, symbol, market, 'sell', held.qty)
+        if (!result.ok) {
+          logEvent({
+            kind: 'block',
+            subject: symbol,
+            detail: `Attached exit could not be booked: ${result.error}`,
+          })
+          continue
+        }
+        pf = result.portfolio
+        nextBook = { ...(nextBook ?? book) }
+        delete nextBook[key]
+        exitFills.push({
+          id: `exit-${Date.now()}-${key}`,
+          ts: Date.now(),
+          symbol,
+          side: 'sell',
+          qty: held.qty,
+          price: market,
+          source: 'manual',
+          reason,
+          pnl: result.pnl,
+          action: 'close',
+          ...(armed.proposalId ? { proposalId: armed.proposalId } : {}),
+        })
       }
-      pf = result.portfolio
-      nextBook = { ...(nextBook ?? book) }
-      delete nextBook[symbol]
-      exitFills.push({
-        id: `exit-${Date.now()}-${symbol}`,
-        ts: Date.now(),
-        symbol,
-        side: 'sell',
-        qty: held.qty,
-        price: ins.price,
-        source: 'manual',
-        reason:
-          hit === 'stop'
-            ? `Stop loss hit at ${fmtPrice(ins.price, ins.dp)}`
-            : `Take profit hit at ${fmtPrice(ins.price, ins.dp)}`,
-        pnl: result.pnl,
-        ...(armed.proposalId ? { proposalId: armed.proposalId } : {}),
-      })
     }
     if (nextBook) {
       exitsRef.current = nextBook
@@ -1925,8 +2249,9 @@ export default function App() {
   // Every applied quote can move the tape through a stop or target. `now` is
   // bumped by the quote pump, so this effect runs between scans as well.
   useEffect(() => {
+    settleExpiredOptions()
     checkExits()
-  }, [now, checkExits])
+  }, [now, settleExpiredOptions, checkExits])
 
   /**
    * One scan of the desk: advance the tape, roll the day, run the bot, fill
@@ -1936,6 +2261,7 @@ export default function App() {
    */
   const step = useCallback(() => {
     engine.tick()
+    settleExpiredOptions()
     // Risk-reducing exits are checked before the bot can add risk or a limit
     // can fill on the same tick.
     checkExits()
@@ -2114,6 +2440,7 @@ export default function App() {
               stopLoss: intent.stopLoss,
               takeProfit: intent.takeProfit,
               proposalId: intent.proposalId,
+              action: intent.side === 'buy' ? 'open' : 'close',
             })
           }
           if (booked.length > 0) {
@@ -2140,8 +2467,14 @@ export default function App() {
         if (marketState(ins.cls) !== 'open') return order
         if (quoteStale(ins, Date.now(), settingsRef.current.limits.maxQuoteAgeSec * 1000))
           return order
-        if (!limitReached(order, ins.price)) return order
-        if (!validExitLevels(order.side, ins.price, order.stopLoss, order.takeProfit)) {
+        if (order.option && !(order.option.expiry > Date.now())) {
+          if (order.proposalId) settleAgentOpinion(order.proposalId, 'expired')
+          return { ...order, status: 'cancelled', note: 'Contract expired before the limit filled' }
+        }
+        const market = order.option ? optionMark(order.option, ins.price, ins.vol) : ins.price
+        const dp = order.option ? 4 : ins.dp
+        if (!limitReached(order, market)) return order
+        if (!validExitLevels(order.side, market, order.stopLoss, order.takeProfit)) {
           if (order.proposalId) settleAgentOpinion(order.proposalId, 'expired')
           return {
             ...order,
@@ -2149,29 +2482,59 @@ export default function App() {
             note: 'Stop and target are on the wrong side of the fill price',
           }
         }
-        const result = applyOrder(pf, order.symbol, ins.price, order.side, order.qty)
+        const optionHolding = order.option ? optionsOf(pf)[optionKey(order.option)] : undefined
+        const closingOption = order.option
+          ? order.side === 'buy'
+            ? optionHolding?.side === 'short'
+            : optionHolding?.side === 'long'
+          : false
+        const force = order.option
+          ? order.side === 'buy' && closingOption
+          : order.direction === 'short' && order.side === 'buy'
+        const result = order.option
+          ? applyOptionOrder(pf, order.option, order.side, order.qty, market, {
+              force,
+              underlyingPrice: ins.price,
+            })
+          : order.direction === 'short'
+            ? applyShortOrder(pf, order.symbol, market, order.side, order.qty, { force })
+            : applyOrder(pf, order.symbol, market, order.side, order.qty)
         if (!result.ok) {
           if (order.proposalId) settleAgentOpinion(order.proposalId, 'expired')
           return { ...order, status: 'cancelled', note: result.error }
         }
         pf = result.portfolio
+        const optionLabelText = order.option ? optionContractLabel(order.option) : order.symbol
         fillsNow.push({
           id: `limit-${order.id}`,
           ts: Date.now(),
           symbol: order.symbol,
           side: order.side,
           qty: order.qty,
-          price: ins.price,
+          price: market,
           source: 'manual',
-          reason: `Limit order filled at ${fmtPrice(ins.price, ins.dp)}`,
+          reason: `Limit order filled at ${fmtPrice(market, dp)} · ${optionLabelText}`,
           pnl: result.pnl,
           stopLoss: order.stopLoss,
           takeProfit: order.takeProfit,
+          ...(order.option ? { option: order.option } : {}),
+          ...(order.direction === 'short' ? { direction: 'short' as const } : {}),
           ...(order.strategy ? { strategy: order.strategy } : {}),
           ...(order.indicators ? { indicators: order.indicators } : {}),
           ...(order.proposalId ? { proposalId: order.proposalId } : {}),
+          action: order.option
+            ? closingOption
+              ? 'close'
+              : 'open'
+            : order.direction === 'short'
+              ? order.side === 'sell'
+                ? 'open'
+                : 'close'
+              : order.side === 'buy'
+                ? 'open'
+                : 'close',
         })
-        return { ...order, status: 'filled', note: `Filled at ${fmtPrice(ins.price, ins.dp)}` }
+        return { ...order, status: 'filled', note: `Filled at ${fmtPrice(market, dp)}` }
       })
       ordersRef.current = next
       setOrders(next)
@@ -2201,6 +2564,7 @@ export default function App() {
     enqueueProposals,
     reviewedIntents,
     syncExits,
+    settleExpiredOptions,
     checkExits,
     logEvent,
     recordFills,
@@ -2344,6 +2708,11 @@ export default function App() {
     !engine.get(selected) && (catalogStatus.at === 0 || Boolean(catalogStatus.loading))
   const instrument = engine.get(selected) ?? engine.instruments[0]
 
+  const markOptionContract = (contract: OptionContract): number => {
+    const underlying = engine.get(contract.underlying)
+    return underlying ? optionMark(contract, underlying.price, underlying.vol) : 0
+  }
+
   const holdingRows: { instrument: Instrument; holding: Holding; value: number }[] = []
   for (const [symbol, holding] of Object.entries(portfolio.holdings)) {
     const held = engine.get(symbol)
@@ -2351,12 +2720,82 @@ export default function App() {
   }
   holdingRows.sort((a, b) => b.value - a.value)
 
-  const positionsValue = holdingRows.reduce((sum, row) => sum + row.value, 0)
-  const equity = portfolio.cash + positionsValue
-  const unrealized = holdingRows.reduce(
-    (sum, row) => sum + (row.value - row.holding.qty * row.holding.avgCost),
-    0,
+  const shortRows: { instrument: Instrument; short: ShortHolding; value: number }[] = []
+  for (const [symbol, short] of Object.entries(shortsOf(portfolio))) {
+    const held = engine.get(symbol)
+    if (held) shortRows.push({ instrument: held, short, value: short.qty * held.price })
+  }
+  shortRows.sort((a, b) => b.value - a.value)
+
+  const optionRows: { key: string; holding: OptionHolding; mark: number; value: number }[] = []
+  for (const [key, holding] of Object.entries(optionsOf(portfolio))) {
+    const mark = markOptionContract(holding)
+    const sign = holding.side === 'long' ? 1 : -1
+    optionRows.push({
+      key,
+      holding,
+      mark,
+      value: sign * holding.qty * mark * OPTION_MULTIPLIER,
+    })
+  }
+  optionRows.sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+
+  const positionRows: PositionRow[] = [
+    ...holdingRows.map((row) => ({
+      key: `long-${row.instrument.symbol}`,
+      label: row.instrument.symbol,
+      detail: `${units(row.holding.qty)} units`,
+      value: row.value,
+      pnlPct: ((row.instrument.price - row.holding.avgCost) / row.holding.avgCost) * 100,
+      tone: 'long' as const,
+      symbol: row.instrument.symbol,
+    })),
+    ...shortRows.map((row) => ({
+      key: `short-${row.instrument.symbol}`,
+      label: row.instrument.symbol,
+      detail: `${units(row.short.qty)} short`,
+      value: row.value,
+      pnlPct: ((row.short.avgPrice - row.instrument.price) / row.short.avgPrice) * 100,
+      tone: 'short' as const,
+      symbol: row.instrument.symbol,
+    })),
+    ...optionRows.map((row) => ({
+      key: `option-${row.key}`,
+      label: optionContractLabel(row.holding),
+      detail: `${row.holding.side} ${units(row.holding.qty)} contract${row.holding.qty === 1 ? '' : 's'}`,
+      value: row.value,
+      pnlPct:
+        row.holding.avgPremium > 0
+          ? (row.holding.side === 'long' ? 1 : -1) *
+            ((row.mark - row.holding.avgPremium) / row.holding.avgPremium) *
+            100
+          : 0,
+      tone: 'option' as const,
+      symbol: row.holding.underlying,
+    })),
+  ]
+
+  const equity = portfolioEquity(
+    portfolio,
+    (symbol) => engine.get(symbol)?.price,
+    markOptionContract,
   )
+  const netRealized = useMemo(() => {
+    const stats = tradeStats(roundTrips(tradeHistory))
+    return stats.grossProfit - stats.grossLoss
+  }, [tradeHistory])
+  const maintenance = maintenanceMargin(portfolio, (symbol) => engine.get(symbol)?.price)
+  const marginExcess = equity - maintenance
+  const unrealized =
+    holdingRows.reduce((sum, row) => sum + (row.value - row.holding.qty * row.holding.avgCost), 0) +
+    shortRows.reduce(
+      (sum, row) => sum + (row.short.avgPrice - row.instrument.price) * row.short.qty,
+      0,
+    ) +
+    optionRows.reduce((sum, row) => {
+      const sign = row.holding.side === 'long' ? 1 : -1
+      return sum + sign * (row.mark - row.holding.avgPremium) * row.holding.qty * OPTION_MULTIPLIER
+    }, 0)
 
   const activeBrokerConn =
     brokers.find((b) => b.id === activeBrokerRef.current) ?? paperConnection()
@@ -2390,13 +2829,36 @@ export default function App() {
 
   const quotePrices: Record<string, number> = {}
   for (const ins of engine.instruments) quotePrices[ins.symbol] = ins.price
-  const riskRows = holdingRows.map((row) => ({
-    symbol: row.instrument.symbol,
-    cls: row.instrument.cls,
-    value: row.value,
-    qty: row.holding.qty,
-    price: row.instrument.price,
-  }))
+  const riskRows = [
+    ...holdingRows.map((row) => ({
+      symbol: row.instrument.symbol,
+      cls: row.instrument.cls,
+      value: row.value,
+      qty: row.holding.qty,
+      price: row.instrument.price,
+    })),
+    ...shortRows.map((row) => ({
+      symbol: row.instrument.symbol,
+      cls: row.instrument.cls,
+      value: row.value,
+      qty: row.short.qty,
+      price: row.instrument.price,
+    })),
+    ...optionRows.flatMap((row) => {
+      const underlying = engine.get(row.holding.underlying)
+      return underlying
+        ? [
+            {
+              symbol: optionContractLabel(row.holding),
+              cls: underlying.cls,
+              value: Math.abs(row.value),
+              qty: row.holding.qty,
+              price: underlying.price,
+            },
+          ]
+        : []
+    }),
+  ]
 
   /** What the last quote pull reached and what it could not, for the feed badge. */
   const feedTitle = (() => {
@@ -2466,14 +2928,15 @@ export default function App() {
   const records = strategyRecords(tradeHistory)
   const dayAnchor = rollDay(governor, equity, now)
   const armedModel = STRATEGIES.find((s) => s.id === bot.strategy) ?? STRATEGIES[0]
-  const tradesToday = entriesToday(tradeHistory, now)
+  const tradesToday = entriesToday(tradeHistory, now, 'all')
   const losingStreak = consecutiveLosses(tradeHistory)
-  const grossPct = equity > 0 ? (positionsValue / equity) * 100 : 0
+  const grossExposure = riskRows.reduce((sum, row) => sum + Math.abs(row.value), 0)
+  const grossPct = equity > 0 ? (grossExposure / equity) * 100 : 0
   const riskBlocks = evaluateRisk({
     equity,
     startEquity: dayAnchor.startEquity,
     exposurePct: grossPct,
-    positions: holdingRows.length,
+    positions: riskRows.length,
     tradesToday,
     losingStreak,
     strategy: { id: armedModel.id, name: armedModel.name, record: records[armedModel.id] },
@@ -2544,12 +3007,21 @@ export default function App() {
        * for the daily entry cap, so it must not be booked as manual.
        */
       origin: 'manual' | 'bot' = 'manual',
+      intent?: OrderIntent,
     ): Promise<
       | { ok: true; accepted?: boolean; message?: string }
       | { ok: false; error: string; uncertain?: boolean }
     > => {
       const ins = engine.get(symbol)
       if (!ins) return { ok: false, error: `${symbol} is not a listed instrument.` }
+      const isOption = intent?.kind === 'option'
+      const isShort = intent?.kind === 'spot' && intent.direction === 'short'
+      if (isOption && activeBrokerConn.kind !== 'paper') {
+        return { ok: false, error: 'Paper options are only available on the paper ledger.' }
+      }
+      if (isShort && activeBrokerConn.kind !== 'paper') {
+        return { ok: false, error: 'Short entries are only available on the paper ledger.' }
+      }
       if (activeBrokerConn.kind !== 'paper' && !venueSymbol(activeBrokerConn.kind, ins.symbol)) {
         return {
           ok: false,
@@ -2595,6 +3067,18 @@ export default function App() {
             error: `${activeBrokerConn.label} only accepts market orders here. Switch to the paper ledger for a resting limit order.`,
           }
         }
+        const orderOption: OptionContract | undefined =
+          isOption && intent?.kind === 'option'
+            ? {
+                underlying: ins.symbol,
+                type: intent.optionType,
+                strike: intent.strike,
+                expiry: intent.expiry,
+              }
+            : undefined
+        if (orderOption && !(orderOption.expiry > Date.now())) {
+          return { ok: false, error: 'Choose a future expiry for this option.' }
+        }
         const order: WorkingOrder = {
           id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           ts: Date.now(),
@@ -2607,6 +3091,8 @@ export default function App() {
           note: '',
           stopLoss: setup?.stopLoss,
           takeProfit: setup?.takeProfit,
+          ...(orderOption ? { option: orderOption } : {}),
+          ...(isShort ? { direction: 'short' as const } : {}),
           ...(setup?.strategy ? { strategy: setup.strategy } : {}),
           ...(setup?.indicators ? { indicators: setup.indicators } : {}),
           ...(setup?.proposalId ? { proposalId: setup.proposalId } : {}),
@@ -2614,6 +3100,96 @@ export default function App() {
         const next = [order, ...ordersRef.current].slice(0, 40)
         ordersRef.current = next
         setOrders(next)
+        return { ok: true }
+      }
+
+      if (isOption && intent?.kind === 'option') {
+        const contract: OptionContract = {
+          underlying: ins.symbol,
+          type: intent.optionType,
+          strike: intent.strike,
+          expiry: intent.expiry,
+        }
+        const premium = optionMark(contract, ins.price, ins.vol)
+        if (!(premium > 0)) {
+          return {
+            ok: false,
+            error: 'The model priced this option at zero; move the strike closer.',
+          }
+        }
+        const key = optionKey(contract)
+        const existing = optionsOf(portfolioRef.current)[key]
+        const closing = side === 'buy' ? existing?.side === 'short' : existing?.side === 'long'
+        const result = applyOptionOrder(portfolioRef.current, contract, side, qty, premium, {
+          underlyingPrice: ins.price,
+        })
+        if (!result.ok) return { ok: false, error: result.error }
+        const verb = closing
+          ? side === 'buy'
+            ? 'Bought to close'
+            : 'Sold to close'
+          : side === 'buy'
+            ? 'Bought'
+            : 'Wrote'
+        const fill: Fill = {
+          id: `${Date.now()}-${ins.symbol}-option`,
+          ts: Date.now(),
+          symbol: ins.symbol,
+          side,
+          qty,
+          price: premium,
+          source: origin,
+          reason: `${verb} ${qty} ${optionContractLabel(contract)} paper option`,
+          pnl: result.pnl,
+          action: closing ? 'close' : 'open',
+          option: contract,
+          ...(setup?.strategy ? { strategy: setup.strategy } : {}),
+          ...(setup?.indicators ? { indicators: setup.indicators } : {}),
+          ...(setup?.stopLoss ? { stopLoss: setup.stopLoss } : {}),
+          ...(setup?.takeProfit ? { takeProfit: setup.takeProfit } : {}),
+          ...(setup?.proposalId ? { proposalId: setup.proposalId } : {}),
+        }
+        portfolioRef.current = result.portfolio
+        setPortfolio(result.portfolio)
+        recordFills([fill])
+        syncExits(result.portfolio, [fill])
+        logEvent({
+          kind: 'trade',
+          subject: ins.symbol,
+          detail: fill.reason,
+        })
+        return { ok: true }
+      }
+
+      if (isShort) {
+        const result = applyShortOrder(portfolioRef.current, ins.symbol, ins.price, side, qty)
+        if (!result.ok) return { ok: false, error: result.error }
+        const fill: Fill = {
+          id: `${Date.now()}-${ins.symbol}-short`,
+          ts: Date.now(),
+          symbol: ins.symbol,
+          side,
+          qty,
+          price: ins.price,
+          source: origin,
+          reason:
+            side === 'sell'
+              ? `Opened ${qty} ${ins.symbol} short at market`
+              : `Covered ${qty} ${ins.symbol} short at market`,
+          pnl: result.pnl,
+          direction: 'short',
+          action: side === 'sell' ? 'open' : 'close',
+          ...(setup?.strategy ? { strategy: setup.strategy } : {}),
+          ...(setup?.indicators ? { indicators: setup.indicators } : {}),
+          ...(setup?.stopLoss ? { stopLoss: setup.stopLoss } : {}),
+          ...(setup?.takeProfit ? { takeProfit: setup.takeProfit } : {}),
+          ...(setup?.proposalId ? { proposalId: setup.proposalId } : {}),
+        }
+        portfolioRef.current = result.portfolio
+        setPortfolio(result.portfolio)
+        recordFills([fill])
+        syncExits(result.portfolio, [fill])
+        logEvent({ kind: 'trade', subject: ins.symbol, detail: fill.reason })
         return { ok: true }
       }
 
@@ -2785,6 +3361,7 @@ export default function App() {
           stopLoss: setup?.stopLoss,
           takeProfit: setup?.takeProfit,
           proposalId: setup?.proposalId,
+          action: side === 'buy' ? 'open' : 'close',
         }
         if (side === 'sell') pendingBrokerExitsRef.current.delete(ins.symbol)
         portfolioRef.current = result.portfolio
@@ -3157,6 +3734,7 @@ export default function App() {
         proposalId?: string
       },
       prepared?: Proposal,
+      intent?: OrderIntent,
     ): Promise<
       | {
           ok: true
@@ -3189,8 +3767,9 @@ export default function App() {
                 takeProfit?: number
               }
             | undefined,
+          intent,
         )
-      if (!reviewed) return placeOrder(symbol, side, qty, type, limit, setup)
+      if (!reviewed) return placeOrder(symbol, side, qty, type, limit, setup, 'manual', intent)
       if (prepared) recordAgentOpinion(prepared)
       const summary = reviewSummary(reviewed.reviews)
       const blocked = summary.blocked || !summary.complete
@@ -3212,17 +3791,40 @@ export default function App() {
           levels,
         }
       }
-      const result = await placeOrder(symbol, side, qty, type, limit, {
-        ...setup,
-        strategy: setup?.strategy ?? reviewed.strategy ?? botRef.current.strategy,
-        stopLoss: reviewed.stopLoss ?? setup?.stopLoss,
-        takeProfit: reviewed.takeProfit ?? setup?.takeProfit,
-        proposalId: reviewed.id,
-      })
+      if (!prepared) {
+        const ins = engine.get(symbol)
+        const gate = ins ? manualEntryRisk(reviewed, ins) : null
+        if (gate) {
+          settleAgentOpinion(reviewed.id, 'blocked')
+          return {
+            ok: false,
+            error: gate.reason,
+            blocked: true,
+            reviews: reviewed.reviews,
+            levels,
+          }
+        }
+      }
+      const result = await placeOrder(
+        symbol,
+        side,
+        qty,
+        type,
+        limit,
+        {
+          ...setup,
+          strategy: setup?.strategy ?? reviewed.strategy ?? botRef.current.strategy,
+          stopLoss: reviewed.stopLoss ?? setup?.stopLoss,
+          takeProfit: reviewed.takeProfit ?? setup?.takeProfit,
+          proposalId: reviewed.id,
+        },
+        'manual',
+        intent,
+      )
       if (!result.ok) settleAgentOpinion(reviewed.id, 'expired')
       return { ...result, reviews: reviewed.reviews, levels }
     },
-    [placeOrder, reviewManualOrder],
+    [engine, manualEntryRisk, placeOrder, reviewManualOrder],
   )
 
   const submitOrder = useCallback(
@@ -3238,6 +3840,7 @@ export default function App() {
         takeProfit?: number
         proposalId?: string
       },
+      intent?: OrderIntent,
     ): Promise<
       | {
           ok: true
@@ -3251,7 +3854,16 @@ export default function App() {
           levels?: { stopLoss: number; takeProfit: number; rr: number }
         }
     > => {
-      const outcome = await reviewAndPlace(selected, side, qty, type, limit, setup)
+      const outcome = await reviewAndPlace(
+        selected,
+        side,
+        qty,
+        type,
+        limit,
+        setup,
+        undefined,
+        intent,
+      )
       if (outcome.reviews) {
         const summary = reviewSummary(outcome.reviews)
         logEvent({
@@ -3269,13 +3881,137 @@ export default function App() {
   )
 
   const closeSymbol = useCallback(
-    async (symbol: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+    async (symbol: string, qty?: number): Promise<{ ok: true } | { ok: false; error: string }> => {
       const held = portfolioRef.current.holdings[symbol]
       if (!held) return { ok: false, error: `No open position in ${symbol}.` }
-      return placeOrder(symbol, 'sell', held.qty, 'market', 0)
+      const size = qty ?? held.qty
+      if (!(size > 0) || size > held.qty + 1e-9) {
+        return { ok: false, error: 'Close quantity exceeds the open position.' }
+      }
+      return placeOrder(symbol, 'sell', size, 'market', 0)
     },
     [placeOrder],
   )
+
+  const closeShort = useCallback(
+    async (symbol: string, qty?: number): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const short = shortsOf(portfolioRef.current)[symbol]
+      if (!short) return { ok: false, error: `No open short in ${symbol}.` }
+      const size = qty ?? short.qty
+      if (!(size > 0) || size > short.qty + 1e-9) {
+        return { ok: false, error: 'Cover quantity exceeds the open short.' }
+      }
+      return placeOrder(symbol, 'buy', size, 'market', 0, undefined, 'manual', {
+        kind: 'spot',
+        direction: 'short',
+      })
+    },
+    [placeOrder],
+  )
+
+  const closeOption = useCallback(
+    async (key: string, qty?: number): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const option = optionsOf(portfolioRef.current)[key]
+      if (!option) return { ok: false, error: 'That option position is already closed.' }
+      const size = qty ?? option.qty
+      if (!(size > 0) || size > option.qty + 1e-9) {
+        return { ok: false, error: 'Close quantity exceeds the open option.' }
+      }
+      return placeOrder(
+        option.underlying,
+        option.side === 'long' ? 'sell' : 'buy',
+        size,
+        'market',
+        0,
+        undefined,
+        'manual',
+        {
+          kind: 'option',
+          optionType: option.type,
+          strike: option.strike,
+          expiry: option.expiry,
+        },
+      )
+    },
+    [placeOrder],
+  )
+
+  /** Cash-settles a long paper option early at its intrinsic value. */
+  const exerciseOption = useCallback(
+    async (key: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const option = optionsOf(portfolioRef.current)[key]
+      if (!option) return { ok: false, error: 'That option position is already closed.' }
+      if (option.side !== 'long') {
+        return { ok: false, error: 'Only long options can be exercised from this desk.' }
+      }
+      if (!(option.expiry > Date.now())) {
+        return { ok: false, error: 'That option has expired; the desk will settle it at expiry.' }
+      }
+      const ins = engine.get(option.underlying)
+      if (!ins || !(ins.price > 0)) {
+        return { ok: false, error: `No live ${option.underlying} quote for exercise.` }
+      }
+      const intrinsic = optionIntrinsic(ins.price, option.strike, option.type)
+      if (!(intrinsic > 0)) {
+        return { ok: false, error: 'That option is out of the money; exercise would be worthless.' }
+      }
+      const result = applyOptionOrder(portfolioRef.current, option, 'sell', option.qty, intrinsic, {
+        force: true,
+        underlyingPrice: ins.price,
+      })
+      if (!result.ok) return { ok: false, error: result.error }
+      const fill: Fill = {
+        id: `${Date.now()}-${option.underlying}-exercise`,
+        ts: Date.now(),
+        symbol: option.underlying,
+        side: 'sell',
+        qty: option.qty,
+        price: intrinsic,
+        source: 'manual',
+        reason: `Exercised ${optionContractLabel(option)} at intrinsic ${fmtPrice(intrinsic, 4)}`,
+        pnl: result.pnl,
+        action: 'close',
+        option: {
+          underlying: option.underlying,
+          type: option.type,
+          strike: option.strike,
+          expiry: option.expiry,
+        },
+      }
+      portfolioRef.current = result.portfolio
+      setPortfolio(result.portfolio)
+      recordFills([fill])
+      syncExits(result.portfolio, [fill])
+      logEvent({ kind: 'trade', subject: option.underlying, detail: fill.reason })
+      return { ok: true }
+    },
+    [engine, logEvent, recordFills, syncExits],
+  )
+
+  const closePositionRow = useCallback(
+    (row: PositionRow) => {
+      if (row.key.startsWith('option-')) void closeOption(row.key.slice('option-'.length))
+      else if (row.key.startsWith('short-')) void closeShort(row.symbol)
+      else void closeSymbol(row.symbol)
+    },
+    [closeOption, closeShort, closeSymbol],
+  )
+
+  const closeAllPositions = () => {
+    if (positionRows.length === 0) return
+    if (
+      !window.confirm(
+        `Close all ${positionRows.length} open position${positionRows.length === 1 ? '' : 's'} at market?`,
+      )
+    ) {
+      return
+    }
+    for (const row of positionRows) closePositionRow(row)
+    logEvent({
+      kind: 'order',
+      detail: `Close-all requested for ${positionRows.length} position${positionRows.length === 1 ? '' : 's'}.`,
+    })
+  }
 
   /** Records a proposal's outcome with a line explaining it. */
   const settleProposal = useCallback((id: string, status: Proposal['status'], note: string) => {
@@ -3659,6 +4395,31 @@ export default function App() {
     )
     ordersRef.current = next
     setOrders(next)
+  }
+
+  const cancelAllOrders = () => {
+    const working = ordersRef.current.filter((entry) => entry.status === 'working')
+    if (working.length === 0) return
+    if (
+      !window.confirm(`Cancel ${working.length} working order${working.length === 1 ? '' : 's'}?`)
+    ) {
+      return
+    }
+    for (const order of working) {
+      if (order.proposalId) settleAgentOpinion(order.proposalId, 'expired')
+    }
+    const ids = new Set(working.map((order) => order.id))
+    const next = ordersRef.current.map((entry) =>
+      ids.has(entry.id)
+        ? { ...entry, status: 'cancelled' as const, note: 'Cancelled by you' }
+        : entry,
+    )
+    ordersRef.current = next
+    setOrders(next)
+    logEvent({
+      kind: 'order',
+      detail: `Cancelled ${working.length} working order${working.length === 1 ? '' : 's'}.`,
+    })
   }
 
   const saveBroker = (conn: BrokerConnection) => {
@@ -4399,12 +5160,28 @@ export default function App() {
   }
   const badgeFor = (id: ViewId) =>
     id === 'trades'
-      ? holdingRows.length
+      ? positionRows.length
       : id === 'brokers'
         ? linkedBrokers
         : id === 'settings'
           ? pendingCount
           : 0
+  const desktopPrimaryViews = DESKTOP_PRIMARY_IDS.flatMap((id) => {
+    const item = visibleViews.find((entry) => entry.id === id)
+    return item ? [item] : []
+  })
+  const desktopGroups = DESKTOP_NAV_GROUPS.map((group) => ({
+    label: group.label,
+    items: group.ids.flatMap((id) => {
+      const item = visibleViews.find((entry) => entry.id === id)
+      return item ? [item] : []
+    }),
+  })).filter((group) => group.items.length > 0)
+  const desktopMoreActive = !DESKTOP_PRIMARY_IDS.includes(view)
+  const desktopMoreBadge = desktopGroups.reduce(
+    (total, group) => total + group.items.reduce((sum, item) => sum + badgeFor(item.id), 0),
+    0,
+  )
   const mobilePrimaryViews = MOBILE_PRIMARY_IDS.flatMap((id) => {
     const item = visibleViews.find((entry) => entry.id === id)
     return item ? [item] : []
@@ -4447,6 +5224,28 @@ export default function App() {
       group: 'Actions',
       run: exportState,
     },
+    ...(positionRows.length > 0
+      ? [
+          {
+            id: 'close-all-positions',
+            label: 'Close all positions',
+            hint: `Flatten ${positionRows.length} open position${positionRows.length === 1 ? '' : 's'} at market`,
+            group: 'Actions',
+            run: closeAllPositions,
+          },
+        ]
+      : []),
+    ...(orders.some((order) => order.status === 'working')
+      ? [
+          {
+            id: 'cancel-all-orders',
+            label: 'Cancel all working orders',
+            hint: 'Remove every resting limit order',
+            group: 'Actions',
+            run: cancelAllOrders,
+          },
+        ]
+      : []),
   ]
 
   if (!profile) return <LoginScreen onSubmit={signIn} />
@@ -4506,7 +5305,7 @@ export default function App() {
 
       {!compactNav && (
         <nav className="nexus-nav" aria-label="Terminal sections">
-          {visibleViews.map((item) => {
+          {desktopPrimaryViews.map((item) => {
             const badge = badgeFor(item.id)
             return (
               <button
@@ -4522,6 +5321,47 @@ export default function App() {
               </button>
             )
           })}
+          <div className="nexus-nav__more">
+            <button
+              className={`nexus-nav__more-btn${desktopMoreActive ? ' is-active' : ''}`}
+              aria-label="More sections"
+              aria-expanded={navMoreOpen}
+              aria-haspopup="menu"
+              title="Research, venues and setup"
+              onClick={() => setNavMoreOpen((open) => !open)}
+            >
+              {desktopMoreActive ? activeView.short : 'More'}
+              {desktopMoreBadge > 0 && <span className="nexus-nav__badge">{desktopMoreBadge}</span>}
+            </button>
+            {navMoreOpen && (
+              <div className="nexus-nav__menu">
+                {desktopGroups.map((group) => (
+                  <div className="nexus-nav__group" key={group.label}>
+                    <span className="nexus-nav__group-label">{group.label}</span>
+                    {group.items.map((item) => {
+                      const badge = badgeFor(item.id)
+                      return (
+                        <button
+                          key={item.id}
+                          className={view === item.id ? 'is-active' : ''}
+                          aria-label={item.label}
+                          aria-current={view === item.id ? 'page' : undefined}
+                          title={item.hint}
+                          onClick={() => {
+                            setView(item.id)
+                            setNavMoreOpen(false)
+                          }}
+                        >
+                          {item.label}
+                          {badge > 0 && <span className="nexus-nav__badge">{badge}</span>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </nav>
       )}
 
@@ -4601,14 +5441,19 @@ export default function App() {
                                     instrument.quoteKind === 'snapshot' ? 'snapshot' : 'quote'
                                   } · updated ${clockTime(
                                     instrument.liveAt ?? now,
-                                  )}; chart history is ${chartHistoryVerified ? 'verified' : 'simulated'}`
+                                  )} (${quoteAgeLabel(
+                                    instrument.liveAt,
+                                    now,
+                                  )}); chart history is ${chartHistoryVerified ? 'verified' : 'simulated'}`
                                 : chartAnchored
                                   ? `Simulated tape anchored to ${historicalBars?.source}; no free live quote feed for this market`
                                   : 'No free key-less feed for this market — the tape is simulated'
                             }
                           >
                             {instrument.live
-                              ? `${instrument.quoteKind === 'snapshot' ? 'Snapshot' : 'Live'} · ${instrument.source}`
+                              ? `${instrument.quoteKind === 'snapshot' ? 'Snapshot' : 'Live'} · ${
+                                  instrument.source
+                                } · ${quoteAgeLabel(instrument.liveAt, now)}`
                               : chartAnchored
                                 ? 'Simulated tape · real close'
                                 : 'Simulated'}
@@ -4775,6 +5620,8 @@ export default function App() {
                       instrument={instrument}
                       cash={portfolio.cash}
                       holding={portfolio.holdings[instrument.symbol]}
+                      short={shortsOf(portfolio)[instrument.symbol]}
+                      options={optionsOf(portfolio)}
                       connections={brokers}
                       activeBrokerId={activeBrokerConn.id}
                       maxQuoteAgeSec={settings.limits.maxQuoteAgeSec}
@@ -4797,8 +5644,28 @@ export default function App() {
                     <PositionCard
                       instrument={instrument}
                       holding={portfolio.holdings[instrument.symbol]}
+                      short={shortsOf(portfolio)[instrument.symbol]}
                       exit={exits[instrument.symbol]}
+                      shortExit={exits[`short:${instrument.symbol}`]}
+                      options={optionRows
+                        .filter((row) => row.holding.underlying === instrument.symbol)
+                        .map((row) => ({
+                          key: row.key,
+                          label: optionContractLabel(row.holding),
+                          side: row.holding.side,
+                          qty: row.holding.qty,
+                          avgPremium: row.holding.avgPremium,
+                          mark: row.mark,
+                          exit: exits[`option:${optionKey(row.holding)}`],
+                        }))}
                       onClose={closePosition}
+                      onCloseShort={() => void closeShort(instrument.symbol)}
+                      onCloseOption={(key) => void closeOption(key)}
+                      onExerciseOption={(key) => {
+                        void exerciseOption(key).then((result) => {
+                          if (!result.ok) window.alert(result.error)
+                        })
+                      }}
                     />
                   </div>
 
@@ -4881,8 +5748,8 @@ export default function App() {
                     <div>
                       <h1 className="view__title">Current trades</h1>
                       <p className="view__sub">
-                        {holdingRows.length
-                          ? `${holdingRows.length} open position${holdingRows.length === 1 ? '' : 's'}`
+                        {positionRows.length
+                          ? `${positionRows.length} open position${positionRows.length === 1 ? '' : 's'}`
                           : 'No open positions'}
                         {' · '}
                         {tradeHistory.length} fill{tradeHistory.length === 1 ? '' : 's'} logged
@@ -4928,14 +5795,23 @@ export default function App() {
                         portfolio={portfolio}
                         equity={equity}
                         unrealized={unrealized}
+                        realized={netRealized}
+                        maintenanceMargin={maintenance}
+                        marginExcess={marginExcess}
                         flows={flows}
                         onOpenSettings={() => setView('settings')}
                         onAdjust={adjustAccount}
                       />
-                      <Positions rows={holdingRows} onSelect={openSymbol} />
+                      <Positions
+                        rows={positionRows}
+                        onSelect={openSymbol}
+                        onClose={closePositionRow}
+                        onCloseAll={closeAllPositions}
+                      />
                       <TradeLog
                         fills={tradeHistory}
                         priceOf={(symbol) => engine.get(symbol)?.price}
+                        optionMarkOf={markOptionContract}
                         onSelect={openSymbol}
                       />
                     </div>
@@ -4945,7 +5821,12 @@ export default function App() {
                         onApprove={(id) => void approveProposal(id)}
                         onSkip={skipProposal}
                       />
-                      <WorkingOrders orders={orders} onCancel={cancelOrder} onSelect={openSymbol} />
+                      <WorkingOrders
+                        orders={orders}
+                        onCancel={cancelOrder}
+                        onSelect={openSymbol}
+                        onCancelAll={cancelAllOrders}
+                      />
                       <Activity fills={fills} onSelect={openSymbol} />
                     </div>
                   </div>

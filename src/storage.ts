@@ -7,12 +7,17 @@ import {
   type BrokerConnection,
 } from './brokers'
 import {
+  OPTION_MULTIPLIER,
   START_CASH,
+  optionContractKey,
+  optionStrike,
   startingPortfolio,
   type CashFlow,
   type Fill,
   type Holding,
+  type OptionHolding,
   type Portfolio,
+  type ShortHolding,
   type WorkingOrder,
 } from './trade'
 import { parseEquity, type EquityPoint } from './timeline'
@@ -142,7 +147,7 @@ function parseFill(raw: unknown): Fill | null {
     raw.qty <= 0 ||
     typeof raw.price !== 'number' ||
     !Number.isFinite(raw.price) ||
-    raw.price <= 0 ||
+    raw.price < 0 ||
     (raw.source !== 'bot' && raw.source !== 'manual') ||
     typeof raw.reason !== 'string' ||
     raw.reason.length > 2000
@@ -175,6 +180,28 @@ function parseFill(raw: unknown): Fill | null {
   }
   if (STRATEGIES.some((strategy) => strategy.id === raw.strategy)) {
     fill.strategy = raw.strategy as StrategyId
+  }
+  if (raw.direction === 'long' || raw.direction === 'short') fill.direction = raw.direction
+  if (raw.action === 'open' || raw.action === 'close') fill.action = raw.action
+  if (
+    isRecord(raw.option) &&
+    typeof raw.option.underlying === 'string' &&
+    raw.option.underlying.length > 0 &&
+    raw.option.underlying.length <= 40 &&
+    (raw.option.type === 'call' || raw.option.type === 'put') &&
+    typeof raw.option.strike === 'number' &&
+    Number.isFinite(raw.option.strike) &&
+    raw.option.strike > 0 &&
+    typeof raw.option.expiry === 'number' &&
+    Number.isFinite(raw.option.expiry) &&
+    raw.option.expiry > 0
+  ) {
+    fill.option = {
+      underlying: raw.option.underlying,
+      type: raw.option.type,
+      strike: raw.option.strike,
+      expiry: raw.option.expiry,
+    }
   }
   fill.indicators = parseIndicators(raw.indicators)
 
@@ -237,10 +264,9 @@ function parseOrders(raw: unknown): WorkingOrder[] {
       !Number.isFinite(item.limit) ||
       item.limit <= 0 ||
       (item.status !== 'working' && item.status !== 'filled' && item.status !== 'cancelled') ||
-      typeof item.broker !== 'string' ||
-      item.broker.length > 100 ||
-      typeof item.note !== 'string' ||
-      item.note.length > 2000
+      (item.broker !== undefined &&
+        (typeof item.broker !== 'string' || item.broker.length > 100)) ||
+      (item.note !== undefined && (typeof item.note !== 'string' || item.note.length > 2000))
     ) {
       continue
     }
@@ -252,8 +278,8 @@ function parseOrders(raw: unknown): WorkingOrder[] {
       qty: item.qty,
       limit: item.limit,
       status: item.status,
-      broker: item.broker,
-      note: item.note,
+      broker: typeof item.broker === 'string' ? item.broker : 'Paper ledger',
+      note: typeof item.note === 'string' ? item.note : '',
     }
     if (typeof item.stopLoss === 'number' && Number.isFinite(item.stopLoss) && item.stopLoss > 0) {
       order.stopLoss = item.stopLoss
@@ -276,6 +302,27 @@ function parseOrders(raw: unknown): WorkingOrder[] {
       item.proposalId.length <= 120
     ) {
       order.proposalId = item.proposalId
+    }
+    if (item.direction === 'short') order.direction = 'short'
+    if (
+      isRecord(item.option) &&
+      typeof item.option.underlying === 'string' &&
+      item.option.underlying.length > 0 &&
+      item.option.underlying.length <= 40 &&
+      (item.option.type === 'call' || item.option.type === 'put') &&
+      typeof item.option.strike === 'number' &&
+      Number.isFinite(item.option.strike) &&
+      item.option.strike > 0 &&
+      typeof item.option.expiry === 'number' &&
+      Number.isFinite(item.option.expiry) &&
+      item.option.expiry > 0
+    ) {
+      order.option = {
+        underlying: item.option.underlying,
+        type: item.option.type,
+        strike: item.option.strike,
+        expiry: item.option.expiry,
+      }
     }
     orders.push(order)
   }
@@ -435,7 +482,7 @@ export function parseState(raw: string | null): StoredState | null {
       !portfolio ||
       typeof portfolio.cash !== 'number' ||
       !Number.isFinite(portfolio.cash) ||
-      portfolio.cash < 0 ||
+      portfolio.cash < -1e12 ||
       !portfolio.holdings ||
       typeof portfolio.holdings !== 'object' ||
       Array.isArray(portfolio.holdings)
@@ -458,6 +505,106 @@ export function parseState(raw: string | null): StoredState | null {
       }
       holdings[symbol] = { qty: rawHolding.qty, avgCost: rawHolding.avgCost }
     }
+    const shorts: Record<string, ShortHolding> = Object.create(null)
+    if (
+      portfolio.shorts &&
+      typeof portfolio.shorts === 'object' &&
+      !Array.isArray(portfolio.shorts)
+    ) {
+      for (const [symbol, rawShort] of Object.entries(portfolio.shorts)) {
+        if (
+          !rawShort ||
+          typeof rawShort !== 'object' ||
+          typeof rawShort.qty !== 'number' ||
+          !Number.isFinite(rawShort.qty) ||
+          rawShort.qty <= 0 ||
+          typeof rawShort.avgPrice !== 'number' ||
+          !Number.isFinite(rawShort.avgPrice) ||
+          rawShort.avgPrice <= 0
+        ) {
+          continue
+        }
+        shorts[symbol] = { qty: rawShort.qty, avgPrice: rawShort.avgPrice }
+      }
+    }
+    const options: Record<string, OptionHolding> = Object.create(null)
+    if (
+      portfolio.options &&
+      typeof portfolio.options === 'object' &&
+      !Array.isArray(portfolio.options)
+    ) {
+      for (const rawOption of Object.values(portfolio.options)) {
+        if (
+          !rawOption ||
+          typeof rawOption !== 'object' ||
+          typeof rawOption.underlying !== 'string' ||
+          rawOption.underlying.length === 0 ||
+          rawOption.underlying.length > 40 ||
+          (rawOption.type !== 'call' && rawOption.type !== 'put') ||
+          typeof rawOption.strike !== 'number' ||
+          !Number.isFinite(rawOption.strike) ||
+          rawOption.strike <= 0 ||
+          typeof rawOption.expiry !== 'number' ||
+          !Number.isFinite(rawOption.expiry) ||
+          rawOption.expiry <= 0 ||
+          typeof rawOption.qty !== 'number' ||
+          !Number.isFinite(rawOption.qty) ||
+          rawOption.qty <= 0 ||
+          typeof rawOption.avgPremium !== 'number' ||
+          !Number.isFinite(rawOption.avgPremium) ||
+          rawOption.avgPremium < 0 ||
+          (rawOption.side !== 'long' && rawOption.side !== 'short')
+        ) {
+          continue
+        }
+        const canonicalKey = optionContractKey(rawOption)
+        const next: OptionHolding = {
+          underlying: rawOption.underlying.trim().toUpperCase(),
+          type: rawOption.type,
+          strike: optionStrike(rawOption.strike),
+          expiry: Math.round(rawOption.expiry),
+          qty: rawOption.qty,
+          avgPremium: rawOption.avgPremium,
+          side: rawOption.side,
+        }
+        const prior = options[canonicalKey]
+        if (!prior) {
+          options[canonicalKey] = next
+          continue
+        }
+        if (prior.side === next.side) {
+          const qty = prior.qty + next.qty
+          options[canonicalKey] = {
+            ...next,
+            qty,
+            avgPremium: (prior.avgPremium * prior.qty + next.avgPremium * next.qty) / qty,
+          }
+          continue
+        }
+        const longQty =
+          (prior.side === 'long' ? prior.qty : 0) + (next.side === 'long' ? next.qty : 0)
+        const shortQty =
+          (prior.side === 'short' ? prior.qty : 0) + (next.side === 'short' ? next.qty : 0)
+        const net = longQty - shortQty
+        if (Math.abs(net) < 1e-9) {
+          delete options[canonicalKey]
+        } else {
+          options[canonicalKey] = {
+            ...next,
+            side: net > 0 ? 'long' : 'short',
+            qty: Math.abs(net),
+            avgPremium:
+              net > 0
+                ? prior.side === 'long'
+                  ? prior.avgPremium
+                  : next.avgPremium
+                : prior.side === 'short'
+                  ? prior.avgPremium
+                  : next.avgPremium,
+          }
+        }
+      }
+    }
     const realized = portfolio.realized ?? 0
     const deposited = portfolio.deposited ?? START_CASH
     if (
@@ -473,6 +620,8 @@ export function parseState(raw: string | null): StoredState | null {
       ...startingPortfolio(),
       cash: portfolio.cash,
       holdings,
+      shorts,
+      options,
       realized,
       deposited,
     }
@@ -542,11 +691,11 @@ export function parseState(raw: string | null): StoredState | null {
     const exits: ExitBook = {}
     const storedExits = parsed.exits
     if (storedExits && typeof storedExits === 'object') {
-      for (const [symbol, raw] of Object.entries(storedExits as Record<string, unknown>)) {
+      for (const [key, raw] of Object.entries(storedExits as Record<string, unknown>)) {
         const level = isRecord(raw) ? raw : null
         if (
-          symbol.length > 0 &&
-          symbol.length <= 32 &&
+          key.length > 0 &&
+          key.length <= 200 &&
           level &&
           typeof level.stopLoss === 'number' &&
           typeof level.takeProfit === 'number' &&
@@ -559,6 +708,7 @@ export function parseState(raw: string | null): StoredState | null {
           // not an invariant worth dropping the exit over; exitHit checks the
           // stop first, which keeps the position protected either way.
           const exit: PositionExit = { stopLoss: level.stopLoss, takeProfit: level.takeProfit }
+          if (level.side === 'sell' || key.startsWith('short:')) exit.side = 'sell'
           if (
             typeof level.entry === 'number' &&
             Number.isFinite(level.entry) &&
@@ -578,7 +728,7 @@ export function parseState(raw: string | null): StoredState | null {
           ) {
             exit.proposalId = level.proposalId
           }
-          exits[symbol] = exit
+          exits[key] = exit
         }
       }
     }
@@ -615,10 +765,18 @@ export function parseState(raw: string | null): StoredState | null {
           )
       : []
     const storedGovernor = parsed.governor
-    const bookValue = Object.values(safePortfolio.holdings).reduce(
-      (sum, held) => sum + (held?.qty ?? 0) * (held?.avgCost ?? 0),
-      safePortfolio.cash,
-    )
+    const bookValue =
+      Object.values(safePortfolio.holdings).reduce(
+        (sum, held) => sum + (held?.qty ?? 0) * (held?.avgCost ?? 0),
+        safePortfolio.cash,
+      ) -
+      Object.values(shorts).reduce((sum, short) => sum + short.qty * short.avgPrice, 0) +
+      Object.values(options).reduce(
+        (sum, option) =>
+          sum +
+          (option.side === 'long' ? 1 : -1) * option.qty * option.avgPremium * OPTION_MULTIPLIER,
+        0,
+      )
     if (!Number.isFinite(bookValue)) return null
     const governor: DayAnchor =
       storedGovernor &&

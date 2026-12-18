@@ -1,5 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { FEE, type Holding, type OrderType, type Side } from '../trade'
+import {
+  FEE,
+  OPTION_MULTIPLIER,
+  OPTION_WRITE_MARGIN_PCT,
+  SHORT_MARGIN_PCT,
+  type Holding,
+  type OptionContract,
+  type OptionHolding,
+  type OptionType,
+  type OrderIntent,
+  type OrderType,
+  type PositionSide,
+  type ShortHolding,
+  type Side,
+} from '../trade'
 import type { Instrument } from '../market'
 import { defineBroker, paperConnection, venueSymbol, type BrokerConnection } from '../brokers'
 import { money, price } from '../format'
@@ -7,11 +21,16 @@ import { quoteStale } from '../session'
 import type { StrategyId } from '../bot'
 import { reviewSummary, type ProposalReview } from '../agents'
 import type { IndicatorReading } from '../trade'
+import { optionContractLabel, optionGreeksFor, optionKey, optionMark } from '../options'
+
+type TradeMethod = 'spot' | 'call' | 'put'
 
 interface Props {
   instrument: Instrument
   cash: number
   holding?: Holding
+  short?: ShortHolding
+  options?: Record<string, OptionHolding>
   connections: BrokerConnection[]
   activeBrokerId: string
   maxQuoteAgeSec: number
@@ -41,6 +60,7 @@ interface Props {
     type: OrderType,
     limit: number,
     setup?: { strategy: StrategyId; indicators: IndicatorReading[] },
+    intent?: OrderIntent,
   ) => Promise<
     | {
         ok: true
@@ -60,6 +80,8 @@ export default function TradeTicket({
   instrument,
   cash,
   holding,
+  short,
+  options = {},
   connections,
   activeBrokerId,
   maxQuoteAgeSec,
@@ -71,10 +93,14 @@ export default function TradeTicket({
   onPropose,
   onSubmit,
 }: Props) {
+  const [method, setMethod] = useState<TradeMethod>('spot')
+  const [direction, setDirection] = useState<PositionSide>('long')
   const [side, setSide] = useState<Side>('buy')
   const [type, setType] = useState<OrderType>('market')
   const [qtyText, setQtyText] = useState('')
   const [limitText, setLimitText] = useState(() => instrument.price.toFixed(instrument.dp))
+  const [strikeText, setStrikeText] = useState(() => instrument.price.toFixed(instrument.dp))
+  const [expiryDays, setExpiryDays] = useState(7)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
@@ -90,15 +116,44 @@ export default function TradeTicket({
     setNotice('')
     setReviews(null)
     setLevels(null)
-  }, [side, type])
+  }, [side, type, method, direction])
 
+  const previousMethodRef = useRef<TradeMethod>('spot')
   useEffect(() => {
-    if (!pickedPrice || !Number.isFinite(pickedPrice.price) || pickedPrice.price <= 0) return
+    const previous = previousMethodRef.current
+    previousMethodRef.current = method
+    if (method === 'spot') setSide(direction === 'short' ? 'sell' : 'buy')
+    else if (previous === 'spot') setSide('buy')
+  }, [method, direction])
+
+  const lastPickRef = useRef('')
+  useEffect(() => {
+    if (!pickedPrice || !Number.isFinite(pickedPrice.price) || pickedPrice.price <= 0) {
+      lastPickRef.current = ''
+      return
+    }
+    const pickKey = `${pickedPrice.price}:${pickedPrice.at}`
+    if (lastPickRef.current === pickKey) return
+    lastPickRef.current = pickKey
     setType('limit')
-    setLimitText(pickedPrice.price.toFixed(instrument.dp))
+    if (method === 'spot') {
+      setLimitText(pickedPrice.price.toFixed(instrument.dp))
+    } else {
+      const dayMs = 24 * 60 * 60 * 1000
+      const expiry =
+        Math.floor(Date.now() / dayMs) * dayMs + Math.max(1, Math.round(expiryDays)) * dayMs
+      setStrikeText(pickedPrice.price.toFixed(instrument.dp))
+      setLimitText(
+        optionMark(
+          { type: method === 'put' ? 'put' : 'call', strike: pickedPrice.price, expiry },
+          instrument.price,
+          instrument.vol,
+        ).toFixed(4),
+      )
+    }
     setError('')
     setNotice('')
-  }, [pickedPrice, instrument.dp])
+  }, [pickedPrice, instrument.dp, instrument.price, instrument.vol, method, expiryDays])
 
   const lastSymbolRef = useRef(instrument.symbol)
   useEffect(() => {
@@ -106,12 +161,29 @@ export default function TradeTicket({
     lastSymbolRef.current = instrument.symbol
     setQtyText('')
     setType('market')
-    setLimitText(instrument.price.toFixed(instrument.dp))
+    const nextStrike = instrument.price
+    const dayMs = 24 * 60 * 60 * 1000
+    const nextExpiry =
+      Math.floor(Date.now() / dayMs) * dayMs + Math.max(1, Math.round(expiryDays)) * dayMs
+    setLimitText(
+      method === 'spot'
+        ? nextStrike.toFixed(instrument.dp)
+        : optionMark(
+            {
+              type: method === 'put' ? 'put' : 'call',
+              strike: nextStrike,
+              expiry: nextExpiry,
+            },
+            instrument.price,
+            instrument.vol,
+          ).toFixed(4),
+    )
+    setStrikeText(nextStrike.toFixed(instrument.dp))
     setError('')
     setNotice('')
     setReviews(null)
     setLevels(null)
-  }, [instrument.symbol, instrument.price, instrument.dp])
+  }, [instrument.symbol, instrument.price, instrument.dp, instrument.vol, method, expiryDays])
 
   const activeConn =
     connections.find((c) => c.id === activeBrokerId) ?? connections[0] ?? paperConnection()
@@ -128,13 +200,74 @@ export default function TradeTicket({
   const validQty = Number.isFinite(qty) && qty > 0 ? qty : 0
   const limit = Number(limitText)
   const validLimit = Number.isFinite(limit) && limit > 0 ? limit : 0
-  const fillPrice = type === 'limit' && validLimit ? validLimit : instrument.price
-  const previewLevels = onPropose?.(side, type, type === 'limit' ? validLimit : 0) ?? null
+  const isOption = method !== 'spot'
+  const optionType: OptionType = method === 'put' ? 'put' : 'call'
+  const strike = Number(strikeText)
+  const validStrike = Number.isFinite(strike) && strike > 0 ? strike : 0
+  const dayMs = 24 * 60 * 60 * 1000
+  const expiry =
+    Math.floor(Date.now() / dayMs) * dayMs + Math.max(1, Math.round(expiryDays)) * dayMs
+  const contract: OptionContract = {
+    underlying: instrument.symbol,
+    type: optionType,
+    strike: validStrike || instrument.price,
+    expiry,
+  }
+  const premium =
+    isOption && validStrike ? optionMark(contract, instrument.price, instrument.vol) : 0
+  const optionHolding = isOption ? options[optionKey(contract)] : undefined
+  const greeks =
+    isOption && validStrike ? optionGreeksFor(contract, instrument.price, instrument.vol) : null
+  const isSpotShort = method === 'spot' && direction === 'short'
+  const fillPrice = isOption
+    ? type === 'limit' && validLimit
+      ? validLimit
+      : premium
+    : type === 'limit' && validLimit
+      ? validLimit
+      : instrument.price
+  const previewLevels =
+    !isOption && !isSpotShort
+      ? (onPropose?.(side, type, type === 'limit' ? validLimit : 0) ?? null)
+      : null
   const shownLevels = levels ?? previewLevels
-  const notional = validQty * fillPrice
+  const levelDp = isOption ? 4 : instrument.dp
+  const notional = validQty * fillPrice * (isOption ? OPTION_MULTIPLIER : 1)
   const fee = notional * FEE
-  const buyingPower = Math.max(0, cash / (fillPrice * (1 + FEE)))
-  const available = side === 'buy' ? buyingPower : (holding?.qty ?? 0)
+  const optionWriteMargin =
+    validQty *
+    Math.max(contract.strike, instrument.price) *
+    OPTION_MULTIPLIER *
+    OPTION_WRITE_MARGIN_PCT
+  const buyingPower = Math.max(
+    0,
+    isOption
+      ? side === 'sell' && optionHolding?.side !== 'long'
+        ? cash /
+          Math.max(
+            1e-9,
+            Math.max(contract.strike, instrument.price) *
+              OPTION_MULTIPLIER *
+              OPTION_WRITE_MARGIN_PCT *
+              (1 + FEE),
+          )
+        : cash / Math.max(1e-9, fillPrice * OPTION_MULTIPLIER * (1 + FEE))
+      : isSpotShort
+        ? cash / (fillPrice * SHORT_MARGIN_PCT * (1 + FEE))
+        : cash / (fillPrice * (1 + FEE)),
+  )
+  const available = (() => {
+    if (isOption) {
+      if (side === 'buy' && optionHolding?.side === 'short') return optionHolding.qty
+      if (side === 'sell' && optionHolding?.side === 'long') return optionHolding.qty
+      return buyingPower
+    }
+    if (isSpotShort) return side === 'buy' ? (short?.qty ?? 0) : buyingPower
+    return side === 'buy' ? buyingPower : (holding?.qty ?? 0)
+  })()
+  const intent: OrderIntent = isOption
+    ? { kind: 'option', optionType, strike: contract.strike, expiry }
+    : { kind: 'spot', direction }
 
   const setFraction = (fraction: number) => {
     const amount = available * fraction
@@ -152,6 +285,30 @@ export default function TradeTicket({
     setLevels(null)
   }
 
+  const syncOptionLimit = (
+    nextStrike: number,
+    nextType: 'call' | 'put' = optionType,
+    nextExpiryDays = expiryDays,
+  ) => {
+    if (type !== 'limit' || !(nextStrike > 0)) return
+    const dayMs = 24 * 60 * 60 * 1000
+    const nextExpiry =
+      Math.floor(Date.now() / dayMs) * dayMs + Math.max(1, Math.round(nextExpiryDays)) * dayMs
+    setLimitText(
+      optionMark(
+        { ...contract, type: nextType, strike: nextStrike, expiry: nextExpiry },
+        instrument.price,
+        instrument.vol,
+      ).toFixed(4),
+    )
+  }
+
+  const pickStrike = (nextStrike: number, nextType: 'call' | 'put' = optionType) => {
+    setStrikeText(String(nextStrike))
+    syncOptionLimit(nextStrike, nextType)
+    setError('')
+  }
+
   const submit = async () => {
     if (pending) return
     if (blocked) {
@@ -166,16 +323,19 @@ export default function TradeTicket({
       setError('Enter a limit price above zero.')
       return
     }
+    if (isOption && !validStrike) {
+      setError('Enter a strike above zero.')
+      return
+    }
     setPending(true)
     setNotice('')
-    const setup =
-      side === 'buy' && recommendation.strategy
-        ? {
-            strategy: recommendation.strategy,
-            indicators: recommendation.indicators,
-          }
-        : undefined
-    const result = await onSubmit(side, validQty, type, validLimit, setup)
+    const setup = recommendation.strategy
+      ? {
+          strategy: recommendation.strategy,
+          indicators: recommendation.indicators,
+        }
+      : undefined
+    const result = await onSubmit(side, validQty, type, validLimit, setup, intent)
     setPending(false)
     setReviews(result.reviews ?? null)
     setLevels(result.levels ?? null)
@@ -188,23 +348,91 @@ export default function TradeTicket({
     setNotice(
       type === 'limit'
         ? 'Limit order resting. Track it in Trades → Working orders.'
-        : `Order placed for ${qtyLabel} ${instrument.symbol}.`,
+        : `Order placed for ${qtyLabel} ${isOption ? optionContractLabel(contract) : instrument.symbol}.`,
     )
   }
 
   const qtyLabel = validQty ? validQty.toLocaleString('en-US', { maximumFractionDigits: 4 }) : ''
+  const sideVerb = isOption
+    ? side === 'buy'
+      ? optionHolding?.side === 'short'
+        ? 'Cover'
+        : 'Buy'
+      : optionHolding?.side === 'long'
+        ? 'Sell'
+        : 'Write'
+    : isSpotShort
+      ? side === 'sell'
+        ? 'Short'
+        : 'Cover'
+      : side === 'buy'
+        ? 'Buy'
+        : 'Sell'
   const actionLabel = pending
     ? 'Sending…'
     : type === 'limit'
-      ? `${side === 'buy' ? 'Buy' : 'Sell'} ${qtyLabel} ${instrument.symbol} at limit`
-      : `${side === 'buy' ? 'Buy' : 'Sell'} ${qtyLabel} ${instrument.symbol}`
+      ? `${sideVerb} ${qtyLabel} ${isOption ? optionContractLabel(contract) : instrument.symbol} at limit`
+      : `${sideVerb} ${qtyLabel} ${isOption ? optionContractLabel(contract) : instrument.symbol}`
 
   return (
     <section className="card">
       <header className="card__head">
         <h3>Order ticket</h3>
-        <span className="panel__meta">{instrument.symbol}</span>
+        <span className="panel__meta">
+          {isOption ? optionContractLabel(contract) : instrument.symbol}
+        </span>
       </header>
+
+      <div className="method-toggle" role="group" aria-label="Trading method">
+        {(['spot', 'call', 'put'] as TradeMethod[]).map((item) => (
+          <button
+            key={item}
+            className={method === item ? 'method-toggle__btn is-active' : 'method-toggle__btn'}
+            aria-pressed={method === item}
+            onClick={() => {
+              setMethod(item)
+              if (type === 'limit') {
+                if (item === 'spot') {
+                  setLimitText(instrument.price.toFixed(instrument.dp))
+                } else {
+                  const nextContract: OptionContract = {
+                    ...contract,
+                    type: item === 'put' ? 'put' : 'call',
+                  }
+                  setLimitText(
+                    optionMark(nextContract, instrument.price, instrument.vol).toFixed(4),
+                  )
+                }
+              }
+            }}
+          >
+            {item === 'spot' ? 'Spot' : item === 'call' ? 'Call' : 'Put'}
+          </button>
+        ))}
+      </div>
+
+      {!isOption && (
+        <div className="direction-toggle" role="group" aria-label="Spot direction">
+          <button
+            className={
+              direction === 'long' ? 'direction-toggle__btn is-active' : 'direction-toggle__btn'
+            }
+            aria-pressed={direction === 'long'}
+            onClick={() => setDirection('long')}
+          >
+            Long
+          </button>
+          <button
+            className={
+              direction === 'short' ? 'direction-toggle__btn is-active' : 'direction-toggle__btn'
+            }
+            aria-pressed={direction === 'short'}
+            onClick={() => setDirection('short')}
+          >
+            Short
+          </button>
+        </div>
+      )}
 
       <div className="side-toggle" role="group" aria-label="Order side">
         <button
@@ -214,7 +442,7 @@ export default function TradeTicket({
           aria-pressed={side === 'buy'}
           onClick={() => setSide('buy')}
         >
-          Buy
+          {isSpotShort ? 'Cover' : isOption && optionHolding?.side === 'short' ? 'Cover' : 'Buy'}
         </button>
         <button
           className={
@@ -225,7 +453,13 @@ export default function TradeTicket({
           aria-pressed={side === 'sell'}
           onClick={() => setSide('sell')}
         >
-          Sell
+          {isSpotShort
+            ? 'Short'
+            : isOption && optionHolding?.side === 'long'
+              ? 'Sell'
+              : isOption
+                ? 'Write'
+                : 'Sell'}
         </button>
       </div>
 
@@ -242,7 +476,9 @@ export default function TradeTicket({
           aria-pressed={type === 'limit'}
           onClick={() => {
             setType('limit')
-            setLimitText(instrument.price.toFixed(instrument.dp))
+            setLimitText(
+              (isOption ? premium : instrument.price).toFixed(isOption ? 4 : instrument.dp),
+            )
           }}
         >
           Limit
@@ -264,11 +500,13 @@ export default function TradeTicket({
                 key={conn.id}
                 className={`venue__btn${isActive ? ' is-active' : ''}`}
                 aria-pressed={isActive}
-                disabled={!pair}
+                disabled={!pair || ((isOption || isSpotShort) && conn.kind !== 'paper')}
                 title={
-                  pair
-                    ? `${instrument.symbol} orders go to ${conn.label} as ${pair}`
-                    : `${conn.label} does not list ${instrument.symbol}`
+                  (isOption || isSpotShort) && conn.kind !== 'paper'
+                    ? 'Short and option orders settle on the paper ledger only'
+                    : pair
+                      ? `${instrument.symbol} orders go to ${conn.label} as ${pair}`
+                      : `${conn.label} does not list ${instrument.symbol}`
                 }
                 onClick={() => {
                   onRoute(conn.id)
@@ -289,8 +527,120 @@ export default function TradeTicket({
         )}
       </div>
 
+      {isOption && (
+        <div className="option-fields">
+          <label className="field">
+            <span>Strike</span>
+            <div className="qty-field">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={strikeText}
+                onChange={(event) => {
+                  setStrikeText(event.target.value)
+                  syncOptionLimit(Number(event.target.value))
+                  setError('')
+                  setNotice('')
+                }}
+                aria-label="Option strike"
+              />
+              <span className="qty-field__unit">USD</span>
+            </div>
+          </label>
+          <label className="field">
+            <span>Expiry</span>
+            <div className="qty-field">
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={expiryDays}
+                onChange={(event) => {
+                  const days = Number(event.target.value) || 1
+                  setExpiryDays(days)
+                  syncOptionLimit(validStrike, optionType, days)
+                  setError('')
+                  setNotice('')
+                }}
+                aria-label="Days to expiry"
+              />
+              <span className="qty-field__unit">days</span>
+            </div>
+          </label>
+          <p className="ticket__option-note">
+            Model-priced paper {optionType}. Premium {price(premium, 4)} per unit ·{' '}
+            {OPTION_MULTIPLIER}× multiplier.{' '}
+            {side === 'buy'
+              ? optionHolding?.side === 'short'
+                ? 'Covering a written contract closes the assignment risk.'
+                : 'Max loss is the premium paid.'
+              : optionHolding?.side === 'long'
+                ? 'Selling this long contract closes the position at the model premium.'
+                : `Writing reserves 20% strike margin (${money(optionWriteMargin)} at this size) and carries assignment risk.`}
+          </p>
+          {greeks && (
+            <p className="ticket__option-note">
+              Δ {greeks.delta.toFixed(2)} · Γ {greeks.gamma.toFixed(4)} · Θ{' '}
+              {greeks.theta.toFixed(3)}/day · ν {greeks.vega.toFixed(3)} per vol point
+            </p>
+          )}
+        </div>
+      )}
+
+      {isOption && (
+        <div className="option-chain" aria-label="Option chain">
+          <div className="option-chain__head">
+            <span>Strike</span>
+            <span>Call</span>
+            <span>Put</span>
+          </div>
+          {[-2, -1, 0, 1, 2].map((offset) => {
+            const strike = Number((instrument.price * (1 + offset * 0.01)).toFixed(instrument.dp))
+            const call = optionMark(
+              { ...contract, type: 'call', strike },
+              instrument.price,
+              instrument.vol,
+            )
+            const put = optionMark(
+              { ...contract, type: 'put', strike },
+              instrument.price,
+              instrument.vol,
+            )
+            return (
+              <div className="option-chain__row" key={offset}>
+                <button
+                  type="button"
+                  className={strike === contract.strike ? 'is-active' : ''}
+                  onClick={() => pickStrike(strike)}
+                >
+                  {strike}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMethod('call')
+                    pickStrike(strike, 'call')
+                  }}
+                >
+                  {price(call, 4)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMethod('put')
+                    pickStrike(strike, 'put')
+                  }}
+                >
+                  {price(put, 4)}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       <label className="field">
-        <span>Quantity</span>
+        <span>{isOption ? 'Contracts' : 'Quantity'}</span>
         <div className="qty-field">
           <input
             type="text"
@@ -308,13 +658,13 @@ export default function TradeTicket({
             }}
             aria-label={`Quantity of ${instrument.symbol}`}
           />
-          <span className="qty-field__unit">{instrument.symbol}</span>
+          <span className="qty-field__unit">{isOption ? 'contracts' : instrument.symbol}</span>
         </div>
       </label>
 
       {type === 'limit' && (
         <label className="field">
-          <span>Limit price</span>
+          <span>{isOption ? 'Limit premium' : 'Limit price'}</span>
           <div className="qty-field">
             <input
               type="text"
@@ -351,15 +701,43 @@ export default function TradeTicket({
 
       <dl className="kv kv--tight ticket__summary">
         <div>
-          <dt>{side === 'buy' ? 'Buying power' : 'Available'}</dt>
+          <dt>
+            {isOption
+              ? side === 'buy' && optionHolding?.side === 'short'
+                ? 'Contracts to cover'
+                : 'Buying power'
+              : isSpotShort
+                ? side === 'buy'
+                  ? 'Short available'
+                  : 'Margin available'
+                : side === 'buy'
+                  ? 'Buying power'
+                  : 'Available'}
+          </dt>
           <dd>
-            {side === 'buy'
-              ? money(cash)
-              : `${available.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')} units`}
+            {(isOption && side === 'buy' && optionHolding?.side === 'short') ||
+            (isOption && side === 'sell' && optionHolding?.side === 'long') ||
+            (!isOption && side === (isSpotShort ? 'buy' : 'sell'))
+              ? `${available.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')} ${
+                  isOption ? 'contracts' : 'units'
+                }`
+              : money(cash)}
           </dd>
         </div>
         <div>
-          <dt>{type === 'limit' ? 'Limit notional' : 'Notional'}</dt>
+          <dt>
+            {isOption
+              ? type === 'limit'
+                ? 'Limit premium value'
+                : 'Premium value'
+              : isSpotShort
+                ? type === 'limit'
+                  ? 'Limit short notional'
+                  : 'Short notional'
+                : type === 'limit'
+                  ? 'Limit notional'
+                  : 'Notional'}
+          </dt>
           <dd>{money(notional)}</dd>
         </div>
         <div>
@@ -368,53 +746,71 @@ export default function TradeTicket({
         </div>
         <div>
           <dt>
-            {type === 'limit'
-              ? 'Est. cost at limit'
-              : side === 'buy'
-                ? 'Total cost'
-                : 'Net proceeds'}
+            {isOption
+              ? side === 'buy'
+                ? 'Premium + fee'
+                : 'Net premium'
+              : isSpotShort
+                ? side === 'sell'
+                  ? 'Net proceeds'
+                  : 'Buy-back cost'
+                : type === 'limit'
+                  ? 'Est. cost at limit'
+                  : side === 'buy'
+                    ? 'Total cost'
+                    : 'Net proceeds'}
           </dt>
           <dd>{money(side === 'buy' ? notional + fee : Math.max(0, notional - fee))}</dd>
         </div>
       </dl>
 
       <p className="ticket__hint">
-        {type === 'limit'
-          ? `Rests until ${instrument.symbol} trades ${side === 'buy' ? 'at or below' : 'at or above'} ${
-              validLimit ? price(validLimit, instrument.dp) : '—'
-            } · 2 bps commission`
-          : `Fill at ${price(instrument.price, instrument.dp)} · 2 basis points commission · ${
-              quoteCurrent
-                ? `Live · ${instrument.source ?? 'provider'}`
-                : instrument.live
-                  ? `Stale · ${instrument.source ?? 'provider'}`
-                  : 'Simulated quote'
-            }`}
+        {isOption
+          ? `Paper ${optionType} · ${optionContractLabel(contract)} · marked from ${instrument.symbol} at ${price(instrument.price, instrument.dp)} · 2 bps commission`
+          : isSpotShort
+            ? `Short ${side === 'sell' ? 'sale' : 'cover'} at ${price(instrument.price, instrument.dp)} · 2 bps commission · paper ledger`
+            : type === 'limit'
+              ? `Rests until ${instrument.symbol} trades ${side === 'buy' ? 'at or below' : 'at or above'} ${
+                  validLimit ? price(validLimit, instrument.dp) : '—'
+                } · 2 bps commission`
+              : `Fill at ${price(instrument.price, instrument.dp)} · 2 basis points commission · ${
+                  quoteCurrent
+                    ? `Live · ${instrument.source ?? 'provider'}`
+                    : instrument.live
+                      ? `Stale · ${instrument.source ?? 'provider'}`
+                      : 'Simulated quote'
+                }`}
       </p>
 
       <p className="ticket__route">
-        {type === 'limit'
-          ? activeConn.kind === 'paper'
-            ? 'Limit orders rest in the terminal ledger until they fill.'
-            : 'Limit orders are paper-only. Switch to the paper ledger to place one.'
-          : activeConn.kind === 'paper'
-            ? 'Market fills are simulated locally by the paper ledger.'
-            : quoteCurrent
-              ? `Market orders are sent to ${activeConn.label}${
-                  activePair && activePair !== instrument.symbol ? ` as ${activePair}` : ''
-                }.`
-              : 'External orders are disabled until this instrument has a fresh live quote.'}
+        {isOption || isSpotShort
+          ? type === 'limit'
+            ? 'Paper-ledger limit order. It rests locally until the premium or spot price trades through it.'
+            : 'Paper-ledger order. Short and option fills are simulated locally and are not sent to a broker.'
+          : type === 'limit'
+            ? activeConn.kind === 'paper'
+              ? 'Limit orders rest in the terminal ledger until they fill.'
+              : 'Limit orders are paper-only. Switch to the paper ledger to place one.'
+            : activeConn.kind === 'paper'
+              ? 'Market fills are simulated locally by the paper ledger.'
+              : quoteCurrent
+                ? `Market orders are sent to ${activeConn.label}${
+                    activePair && activePair !== instrument.symbol ? ` as ${activePair}` : ''
+                  }.`
+                : 'External orders are disabled until this instrument has a fresh live quote.'}
       </p>
 
-      <p className="ticket__setup">
-        {recommendation.strategy
-          ? `Ticket model: ${recommendation.strategy} · ${recommendation.regime} · ${
-              recommendation.verifiedHistory
-                ? 'verified bars'
-                : 'simulated history, paper research only'
-            }. ${recommendation.reason}`
-          : recommendation.reason}
-      </p>
+      {!isOption && !isSpotShort && (
+        <p className="ticket__setup">
+          {recommendation.strategy
+            ? `Ticket model: ${recommendation.strategy} · ${recommendation.regime} · ${
+                recommendation.verifiedHistory
+                  ? 'verified bars'
+                  : 'simulated history, paper research only'
+              }. ${recommendation.reason}`
+            : recommendation.reason}
+        </p>
+      )}
 
       {blocked && (
         <p className="ticket__route ticket__route--warn">
@@ -425,8 +821,8 @@ export default function TradeTicket({
 
       {shownLevels && (
         <div className="ticket__levels">
-          <span>Agent stop {price(shownLevels.stopLoss, instrument.dp)}</span>
-          <span>Agent target {price(shownLevels.takeProfit, instrument.dp)}</span>
+          <span>Agent stop {price(shownLevels.stopLoss, levelDp)}</span>
+          <span>Agent target {price(shownLevels.takeProfit, levelDp)}</span>
           {shownLevels.rr > 0 && <span>R:R 1:{shownLevels.rr.toFixed(2)}</span>}
         </div>
       )}
@@ -468,7 +864,12 @@ export default function TradeTicket({
       <button
         className="submit"
         onClick={() => void submit()}
-        disabled={pending || blocked || quoteBlocked}
+        disabled={
+          pending ||
+          blocked ||
+          quoteBlocked ||
+          ((isOption || isSpotShort) && activeConn.kind !== 'paper')
+        }
       >
         {actionLabel}
       </button>

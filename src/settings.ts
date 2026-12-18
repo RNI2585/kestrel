@@ -1,5 +1,5 @@
 import type { MarketRegime, StrategyId } from './bot'
-import type { IndicatorReading } from './trade'
+import type { IndicatorReading, OptionContract, PositionSide } from './trade'
 import type { ProposalReview } from './agents'
 import { clampLimits, DEFAULT_RISK_LIMITS, type RiskLimits } from './risk'
 import { clampMandates, DEFAULT_AGENT_MANDATES, type AgentMandates } from './mandates'
@@ -145,6 +145,12 @@ export interface Proposal {
   qty: number
   /** Price when the signal fired, kept to detect a faded setup. */
   price: number
+  /** Long or short for spot and options; defaults from `side` when omitted. */
+  direction?: PositionSide
+  /** Contract multiplier, 100 for listed equity options. */
+  multiplier?: number
+  /** The option contract when this proposal is an option entry. */
+  option?: OptionContract
   reason: string
   status: 'pending' | 'accepted' | 'approved' | 'skipped' | 'expired'
   note?: string

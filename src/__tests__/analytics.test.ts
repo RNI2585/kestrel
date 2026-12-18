@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { byStrategy, bySymbol, roundTrips, sharpe, tradeStats } from '../analytics'
+import { optionContractLabel } from '../options'
+import {
+  byStrategy,
+  bySymbol,
+  kellyPct,
+  roundTrips,
+  sharpe,
+  sortino,
+  tradeStats,
+} from '../analytics'
 import { FEE, type Fill } from '../trade'
 import type { EquityPoint } from '../timeline'
 
@@ -59,6 +68,60 @@ describe('round trips', () => {
       fill({ ts: 2, side: 'sell', price: 101, strategy: 'momentum' }),
     ])
     expect(trips[0].strategy).toBe('rsi')
+  })
+
+  it('inverts a written option that is bought back cheaper', () => {
+    const option = {
+      underlying: 'AAPL',
+      type: 'put' as const,
+      strike: 200,
+      expiry: 4_000_000_000_000,
+    }
+    const trips = roundTrips([
+      fill({ ts: 1, side: 'sell', price: 5, option, action: 'open' }),
+      fill({ ts: 2, side: 'buy', price: 2, option, action: 'close' }),
+    ])
+    expect(trips).toHaveLength(1)
+    expect(trips[0].symbol).toBe(optionContractLabel(option))
+    expect(trips[0].pnl).toBeCloseTo(300, 8)
+    expect(trips[0].fees).toBeCloseTo((5 + 2) * 100 * FEE, 8)
+  })
+
+  it('matches a short sale with its cover and inverts the price move', () => {
+    const trips = roundTrips([
+      fill({ ts: 1, side: 'sell', price: 100, direction: 'short', action: 'open' }),
+      fill({ ts: 2, side: 'buy', price: 90, direction: 'short', action: 'close' }),
+    ])
+    expect(trips).toHaveLength(1)
+    expect(trips[0].pnl).toBeCloseTo(10, 8)
+    expect(trips[0].fees).toBeCloseTo((100 + 90) * FEE, 8)
+  })
+
+  it('keeps long and short books for one symbol apart', () => {
+    const trips = roundTrips([
+      fill({ ts: 1, side: 'buy', qty: 1, price: 100 }),
+      fill({ ts: 2, side: 'sell', qty: 1, price: 105, direction: 'short', action: 'open' }),
+      fill({ ts: 3, side: 'buy', qty: 1, price: 95, direction: 'short', action: 'close' }),
+    ])
+    expect(trips).toHaveLength(1)
+    expect(trips[0].pnl).toBeCloseTo(10, 8)
+  })
+
+  it('applies the option multiplier when matching contracts', () => {
+    const option = {
+      underlying: 'AAPL',
+      type: 'call' as const,
+      strike: 200,
+      expiry: 4_000_000_000_000,
+    }
+    const trips = roundTrips([
+      fill({ ts: 1, side: 'buy', price: 5, option, action: 'open' }),
+      fill({ ts: 2, side: 'sell', price: 8, option, action: 'close' }),
+    ])
+    expect(trips).toHaveLength(1)
+    expect(trips[0].symbol).toBe(optionContractLabel(option))
+    expect(trips[0].pnl).toBeCloseTo(300, 8)
+    expect(trips[0].fees).toBeCloseTo((5 + 8) * 100 * FEE, 8)
   })
 })
 
@@ -132,5 +195,34 @@ describe('session sharpe', () => {
     const ratio = sharpe(curve([100, 101, 102.5, 104, 106]))
     expect(ratio).not.toBeNull()
     expect(ratio as number).toBeGreaterThan(0)
+  })
+})
+
+describe('session sortino', () => {
+  const curve = (values: number[]): EquityPoint[] => values.map((v, i) => ({ t: i * 1000, v }))
+
+  it('is null when there is no downside to divide by', () => {
+    expect(sortino(curve([100, 101, 102, 103, 104]))).toBeNull()
+  })
+
+  it('exceeds Sharpe when losses are small and wins are large', () => {
+    const points = curve([100, 102, 101, 104, 103, 107])
+    const sharp = sharpe(points) as number
+    const down = sortino(points) as number
+    expect(down).toBeGreaterThan(sharp)
+  })
+})
+
+describe('kelly fraction', () => {
+  it('returns the full-Kelly percentage for a positive edge', () => {
+    expect(kellyPct({ wins: 6, losses: 4, avgWin: 2, avgLoss: 1 })).toBeCloseTo(40, 8)
+  })
+
+  it('floors a negative edge at zero', () => {
+    expect(kellyPct({ wins: 3, losses: 7, avgWin: 1, avgLoss: 2 })).toBe(0)
+  })
+
+  it('is null without both a win and a loss', () => {
+    expect(kellyPct({ wins: 5, losses: 0, avgWin: 2, avgLoss: 0 })).toBeNull()
   })
 })

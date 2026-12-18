@@ -9,6 +9,7 @@ import {
   withRisk,
   type BotConfig,
 } from './bot'
+import { kellyPct } from './analytics'
 import { pipSize, type AssetClass, type Instrument } from './market'
 import { applyOrder, START_CASH, startingPortfolio } from './trade'
 
@@ -54,11 +55,32 @@ export interface BacktestResult {
   maxDrawdownPct: number
   /** Mean bar return divided by its standard deviation, per tick. */
   sharpe: number | null
+  /** Mean bar return divided by downside deviation, per tick. */
+  sortino: number | null
+  /** Full Kelly fraction from the closed-trade win rate and payoff. */
+  kellyPct: number | null
+  /** Rough two-sided p-value for the mean bar return being zero. */
+  pValue: number | null
+  /** Lag-1 autocorrelation of absolute bar returns, a volatility-clustering read. */
+  volatilityClustering: number | null
   /** Gross winning trades divided by gross losing trades. */
   profitFactor: number | null
   /** Average win/loss in multiples of what the stop risked. */
   avgR: number | null
+  /** Bar-to-bar equity returns, kept for bootstrap resampling. */
+  equityReturns: number[]
   curve: number[]
+}
+
+export interface MonteCarloResult {
+  runs: number
+  horizon: number
+  p05ReturnPct: number
+  medianReturnPct: number
+  p95ReturnPct: number
+  profitProbability: number
+  p95DrawdownPct: number
+  ruinProbability: number
 }
 
 /** Small deterministic PRNG so a given seed always replays the same tape. */
@@ -69,6 +91,102 @@ function mulberry32(seed: number): () => number {
     let t = Math.imul(a ^ (a >>> 15), 1 | a)
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** Linear-interpolated percentile from an ascending sample. */
+function percentile(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0
+  const index = (sorted.length - 1) * p
+  const lower = Math.floor(index)
+  const upper = Math.ceil(index)
+  if (lower === upper) return sorted[lower]
+  return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower)
+}
+
+/** Standard normal CDF, accurate enough for a rough diagnostic p-value. */
+function normalCdf(z: number): number {
+  const t = 1 / (1 + 0.2316419 * Math.abs(z))
+  const density = 0.3989423 * Math.exp((-z * z) / 2)
+  const tail =
+    density * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))))
+  return z > 0 ? 1 - tail : tail
+}
+
+function twoSidedP(t: number): number {
+  return Math.min(1, 2 * (1 - normalCdf(Math.abs(t))))
+}
+
+/** Lag-1 autocorrelation of absolute returns; positive means clustering. */
+function volatilityClustering(returns: number[]): number | null {
+  if (returns.length < 4) return null
+  const absolute = returns.map((value) => Math.abs(value))
+  const mean = absolute.reduce((sum, value) => sum + value, 0) / absolute.length
+  let numerator = 0
+  let denominator = 0
+  for (let i = 0; i < absolute.length; i += 1) {
+    denominator += (absolute[i] - mean) ** 2
+    if (i + 1 < absolute.length) numerator += (absolute[i] - mean) * (absolute[i + 1] - mean)
+  }
+  return denominator > 0 ? numerator / denominator : null
+}
+
+/**
+ * Bootstrap the backtest's own equity returns into many alternate paths. It
+ * answers "how wide is the outcome distribution?" rather than predicting the
+ * next path; the sample is with replacement and keeps the original horizon.
+ */
+export function monteCarlo(
+  result: Pick<BacktestResult, 'startEquity' | 'equityReturns'>,
+  opts: { runs?: number; horizon?: number; seed?: number; ruinPct?: number } = {},
+): MonteCarloResult | null {
+  const returns = result.equityReturns.filter((value) => Number.isFinite(value) && value > -1)
+  if (returns.length < 3 || !(result.startEquity > 0)) return null
+  const runs = Math.max(100, Math.min(5000, Math.round(opts.runs ?? 1000)))
+  const horizon = Math.max(1, Math.min(5000, Math.round(opts.horizon ?? returns.length)))
+  const ruinPct = Math.max(1, Math.min(100, opts.ruinPct ?? 50))
+  const start = result.startEquity
+  const ruinLevel = start * (1 - ruinPct / 100)
+  const random = mulberry32(opts.seed ?? 1)
+  const finals: number[] = []
+  const drawdowns: number[] = []
+  let ruinedRuns = 0
+
+  for (let run = 0; run < runs; run += 1) {
+    let equity = start
+    let peak = equity
+    let maxDrawdown = 0
+    let ruined = false
+    for (let step = 0; step < horizon; step += 1) {
+      equity *= 1 + returns[Math.floor(random() * returns.length)]
+      if (equity <= 0) {
+        equity = 0
+        maxDrawdown = 100
+        ruined = true
+        break
+      }
+      peak = Math.max(peak, equity)
+      maxDrawdown = Math.max(maxDrawdown, ((peak - equity) / peak) * 100)
+      if (equity <= ruinLevel) ruined = true
+    }
+    finals.push(equity)
+    drawdowns.push(maxDrawdown)
+    if (ruined) ruinedRuns += 1
+  }
+
+  finals.sort((a, b) => a - b)
+  drawdowns.sort((a, b) => a - b)
+  const at = (value: number) => ((value - start) / start) * 100
+
+  return {
+    runs,
+    horizon,
+    p05ReturnPct: at(percentile(finals, 0.05)),
+    medianReturnPct: at(percentile(finals, 0.5)),
+    p95ReturnPct: at(percentile(finals, 0.95)),
+    profitProbability: (finals.filter((value) => value > start).length / runs) * 100,
+    p95DrawdownPct: percentile(drawdowns, 0.95),
+    ruinProbability: (ruinedRuns / runs) * 100,
   }
 }
 
@@ -213,8 +331,8 @@ export function runBacktest(opts: {
       const result = applyOrder(portfolio, opts.symbol, executionPrice, side, qty)
       if (result.ok) {
         portfolio = result.portfolio
-        trades += 1
         if (side === 'sell') {
+          trades += 1
           openStopPct = 0
           openTargetPct = 0
           const pnl = result.pnl ?? 0
@@ -237,20 +355,39 @@ export function runBacktest(opts: {
 
   const last = series[series.length - 1]
   const endEquity = equityAt(last)
-  const sells = trades > 0 ? Math.ceil(trades / 2) : 0
+  const sells = trades
 
   const barReturns: number[] = []
   for (let i = 1; i < equityBars.length; i++) {
     if (equityBars[i - 1] > 0) barReturns.push(equityBars[i] / equityBars[i - 1] - 1)
   }
   let sharpe: number | null = null
+  let sortino: number | null = null
+  let pValue: number | null = null
   if (barReturns.length > 1) {
     const mean = barReturns.reduce((a, b) => a + b, 0) / barReturns.length
     const variance =
       barReturns.reduce((acc, r) => acc + (r - mean) ** 2, 0) / (barReturns.length - 1)
     const sd = Math.sqrt(variance)
-    if (sd > 0) sharpe = mean / sd
+    if (sd > 0) {
+      sharpe = mean / sd
+      pValue = twoSidedP(mean / (sd / Math.sqrt(barReturns.length)))
+    }
+    const downside = Math.sqrt(
+      barReturns.reduce((acc, r) => acc + (r < 0 ? r * r : 0), 0) / barReturns.length,
+    )
+    if (downside > 0) sortino = mean / downside
   }
+  const losses = Math.max(0, sells - wins)
+  const kelly =
+    sells > 0
+      ? kellyPct({
+          wins,
+          losses,
+          avgWin: wins > 0 ? grossWin / wins : 0,
+          avgLoss: losses > 0 ? grossLoss / losses : 0,
+        })
+      : null
   const avgR =
     rMultiples.length > 0 ? rMultiples.reduce((a, b) => a + b, 0) / rMultiples.length : null
 
@@ -268,8 +405,13 @@ export function runBacktest(opts: {
     buyHoldPct: ((last - series[WARMUP]) / series[WARMUP]) * 100,
     maxDrawdownPct: maxDrawdown,
     sharpe,
+    sortino,
+    kellyPct: kelly,
+    pValue,
+    volatilityClustering: volatilityClustering(barReturns),
     profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
     avgR,
+    equityReturns: barReturns,
     curve: downsample(curve),
   }
 }
@@ -298,7 +440,7 @@ export function averageBacktests(runs: BacktestResult[]): BacktestAverages {
 
   const sum = (pick: (r: BacktestResult) => number) => runs.reduce((acc, r) => acc + pick(r), 0)
   const returns = runs.map((r) => r.returnPct)
-  const roundTrips = runs.map((r) => Math.ceil(r.trades / 2))
+  const roundTrips = runs.map((r) => r.trades)
   const totalRoundTrips = roundTrips.reduce((a, b) => a + b, 0)
   const winRates = runs.map((r) => r.winRate).filter((v): v is number => v !== null)
   const avgReturn = sum((r) => r.returnPct) / n
@@ -382,6 +524,8 @@ export interface WalkForwardResult {
   decayPct: number
   /** True when the fitted exits still made money on unseen tapes. */
   survives: boolean
+  /** How many exit combinations the fit searched, for a multiple-testing read. */
+  trials: number
 }
 
 /**
@@ -504,5 +648,6 @@ export function walkForward(opts: {
     outOfSample,
     decayPct: outOfSample.returnPct - inSample.returnPct,
     survives: outOfSample.returnPct > 0,
+    trials: opts.stopPcts.length * opts.takeProfitPcts.length * opts.riskPcts.length,
   }
 }

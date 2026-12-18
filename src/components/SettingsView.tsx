@@ -4,6 +4,7 @@ import { clampLimits, type RiskLimits } from '../risk'
 import { clampMandates, DEFAULT_AGENT_MANDATES, type AgentMandates } from '../mandates'
 import type { Profile, Settings } from '../settings'
 import FeedHealthPanel from './FeedHealthPanel'
+import HelpPanel from './HelpPanel'
 import PlansPanel from './PlansPanel'
 import BillingPanel from './BillingPanel'
 import type { FeedHealth } from '../feedHealth'
@@ -563,6 +564,8 @@ export default function SettingsView({
         </section>
 
         <FeedHealthPanel health={feedHealth} onRefresh={onRefreshFeed} />
+
+        <HelpPanel profile={profile} feedHealth={feedHealth} equity={equity} />
 
         <section className="panel">
           <header className="panel__head">

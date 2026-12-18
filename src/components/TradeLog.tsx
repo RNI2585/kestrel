@@ -2,12 +2,21 @@ import { STRATEGIES } from '../bot'
 import { downloadCsv } from '../csv'
 import { clockTime, price, signedMoney, signedPct, units } from '../format'
 import type { FillMatch } from '../match'
-import type { Fill, IndicatorReading } from '../trade'
+import {
+  FEE,
+  OPTION_MULTIPLIER,
+  optionContractKey,
+  type Fill,
+  type IndicatorReading,
+  type OptionContract,
+} from '../trade'
+import { optionContractLabel } from '../options'
 
 interface Props {
   /** Fills newest first, as the terminal keeps them. */
   fills: Fill[]
   priceOf: (symbol: string) => number | undefined
+  optionMarkOf?: (contract: OptionContract) => number
   onSelect: (symbol: string) => void
 }
 
@@ -15,6 +24,11 @@ interface Lot {
   ts: number
   entry: number
   qty: number
+  symbol: string
+  label: string
+  multiplier: number
+  short: boolean
+  option?: OptionContract
   strategy?: string
   indicators: IndicatorReading[]
   note: string
@@ -24,12 +38,15 @@ interface Lot {
 /** One round trip: a fill that opened a position and the fill that closed it. */
 interface Trade {
   key: string
+  /** Underlying symbol, used when the row is clicked. */
   symbol: string
+  label: string
   entryTs: number
   exitTs?: number
   entry: number
   exit?: number
   qty: number
+  multiplier: number
   pnl: number
   strategy?: string
   indicators: IndicatorReading[]
@@ -40,33 +57,61 @@ interface Trade {
   open: boolean
 }
 
+function bookOf(fill: Fill): string {
+  if (fill.option) return `option:${optionContractKey(fill.option)}`
+  return fill.direction === 'short' ? `short:${fill.symbol}` : `long:${fill.symbol}`
+}
+
+function isOpening(fill: Fill): boolean {
+  if (fill.action) return fill.action === 'open'
+  if (fill.option) return fill.side === 'buy'
+  if (fill.direction === 'short') return fill.side === 'sell'
+  return fill.side === 'buy'
+}
+
+function labelOf(fill: Fill): string {
+  if (fill.option) return optionContractLabel(fill.option)
+  return fill.direction === 'short' ? `${fill.symbol} short` : fill.symbol
+}
+
 /**
- * Rebuilds the session's trades from its fills. Buys become lots, sells close
- * the oldest lot first, and whatever is left at the end is still open and
- * marked to the current price.
+ * Rebuilds the session's trades from its fills. Opening fills become lots in
+ * their own book (long, short or option contract), closing fills consume the
+ * oldest lot first, and whatever is left at the end is marked to the current
+ * price or option mark.
  */
-function buildTrades(fills: Fill[], priceOf: (symbol: string) => number | undefined): Trade[] {
+function buildTrades(
+  fills: Fill[],
+  priceOf: (symbol: string) => number | undefined,
+  optionMarkOf?: (contract: OptionContract) => number,
+): Trade[] {
   const lots = new Map<string, Lot[]>()
   const trades: Trade[] = []
   const chrono = [...fills].sort((a, b) => a.ts - b.ts)
 
   for (const fill of chrono) {
-    if (fill.side === 'buy') {
-      const queue = lots.get(fill.symbol) ?? []
+    const book = bookOf(fill)
+    if (isOpening(fill)) {
+      const queue = lots.get(book) ?? []
       queue.push({
         ts: fill.ts,
         entry: fill.price,
         qty: fill.qty,
+        symbol: fill.symbol,
+        label: labelOf(fill),
+        multiplier: fill.option ? OPTION_MULTIPLIER : 1,
+        short: fill.option ? fill.side === 'sell' : fill.direction === 'short',
+        option: fill.option,
         strategy: fill.strategy,
         indicators: fill.indicators ?? [],
         note: fill.reason,
         match: fill.match,
       })
-      lots.set(fill.symbol, queue)
+      lots.set(book, queue)
       continue
     }
 
-    const queue = lots.get(fill.symbol) ?? []
+    const queue = lots.get(book) ?? []
     const matched = Math.min(
       fill.qty,
       queue.reduce((sum, lot) => sum + lot.qty, 0),
@@ -76,18 +121,23 @@ function buildTrades(fills: Fill[], priceOf: (symbol: string) => number | undefi
     while (remaining > 1e-9 && queue.length > 0) {
       const lot = queue[0]
       const take = Math.min(lot.qty, remaining)
+      const sign = lot.short ? -1 : 1
       trades.push({
         key: `${lot.ts}-${fill.id}-${trades.length}`,
         symbol: fill.symbol,
+        label: lot.label,
         entryTs: lot.ts,
         exitTs: fill.ts,
         entry: lot.entry,
         exit: fill.price,
         qty: take,
+        multiplier: lot.multiplier,
         pnl:
           typeof fill.pnl === 'number'
-            ? fill.pnl * (matched > 0 ? take / matched : 1)
-            : (fill.price - lot.entry) * take,
+            ? fill.pnl * (matched > 0 ? take / matched : 1) -
+              lot.entry * take * FEE * lot.multiplier
+            : (fill.price - lot.entry) * take * lot.multiplier * sign -
+              (lot.entry + fill.price) * take * FEE * lot.multiplier,
         strategy: lot.strategy ?? fill.strategy,
         indicators: lot.indicators.length > 0 ? lot.indicators : (fill.indicators ?? []),
         entryNote: lot.note,
@@ -100,7 +150,7 @@ function buildTrades(fills: Fill[], priceOf: (symbol: string) => number | undefi
       if (lot.qty <= 1e-9) queue.shift()
     }
 
-    lots.set(fill.symbol, queue)
+    lots.set(book, queue)
 
     // The opening fill can have aged out of the retained history; the close is
     // still a real fill, so show it rather than dropping the trade.
@@ -108,11 +158,13 @@ function buildTrades(fills: Fill[], priceOf: (symbol: string) => number | undefi
       trades.push({
         key: fill.id,
         symbol: fill.symbol,
+        label: labelOf(fill),
         entryTs: fill.ts,
         exitTs: fill.ts,
         entry: fill.price,
         exit: fill.price,
         qty: remaining,
+        multiplier: fill.option ? OPTION_MULTIPLIER : 1,
         pnl: typeof fill.pnl === 'number' ? fill.pnl : 0,
         strategy: fill.strategy,
         indicators: fill.indicators ?? [],
@@ -124,16 +176,23 @@ function buildTrades(fills: Fill[], priceOf: (symbol: string) => number | undefi
     }
   }
 
-  for (const [symbol, queue] of lots) {
+  for (const queue of lots.values()) {
     for (const lot of queue) {
-      const last = priceOf(symbol) ?? lot.entry
+      const last = lot.option
+        ? (optionMarkOf?.(lot.option) ?? lot.entry)
+        : (priceOf(lot.symbol) ?? lot.entry)
+      const book = lot.option
+        ? optionContractKey(lot.option)
+        : `${lot.short ? 'short' : 'long'}:${lot.symbol}`
       trades.push({
-        key: `open-${symbol}-${lot.ts}`,
-        symbol,
+        key: `open-${book}-${lot.ts}`,
+        symbol: lot.symbol,
+        label: lot.label,
         entryTs: lot.ts,
         entry: lot.entry,
         qty: lot.qty,
-        pnl: (last - lot.entry) * lot.qty,
+        multiplier: lot.multiplier,
+        pnl: (last - lot.entry) * lot.qty * lot.multiplier * (lot.short ? -1 : 1),
         strategy: lot.strategy,
         indicators: lot.indicators,
         entryNote: lot.note,
@@ -154,8 +213,8 @@ function dpFor(value: number): number {
   return value < 10 ? 4 : 2
 }
 
-export default function TradeLog({ fills, priceOf, onSelect }: Props) {
-  const trades = buildTrades(fills, priceOf)
+export default function TradeLog({ fills, priceOf, optionMarkOf, onSelect }: Props) {
+  const trades = buildTrades(fills, priceOf, optionMarkOf)
 
   const exportTrades = () => {
     const rows: (string | number)[][] = [
@@ -176,7 +235,7 @@ export default function TradeLog({ fills, priceOf, onSelect }: Props) {
     for (const trade of trades) {
       rows.push([
         trade.open ? 'open' : 'closed',
-        trade.symbol,
+        trade.label,
         strategyName(trade.strategy) ?? 'Manual ticket',
         new Date(trade.entryTs).toISOString(),
         trade.exitTs ? new Date(trade.exitTs).toISOString() : '',
@@ -301,28 +360,40 @@ export default function TradeLog({ fills, priceOf, onSelect }: Props) {
       ) : (
         <ul className="tradelog__list">
           {trades.slice(0, 60).map((trade) => {
-            const pct = (trade.pnl / Math.max(trade.entry * trade.qty, 1e-9)) * 100
+            const pct =
+              (trade.pnl / Math.max(trade.entry * trade.qty * trade.multiplier, 1e-9)) * 100
             const name = strategyName(trade.strategy)
             return (
               <li key={trade.key}>
                 <button className="trade__row" onClick={() => onSelect(trade.symbol)}>
                   <span className="trade__top">
-                    <span className="trade__sym">{trade.symbol}</span>
+                    <span className="trade__sym">{trade.label}</span>
                     <span className={`trade__state ${trade.open ? 'is-open' : ''}`}>
                       {trade.open ? 'open' : 'closed'}
                     </span>
-                    <span className="trade__qty">{units(trade.qty)} units</span>
+                    <span className="trade__qty">
+                      {units(trade.qty)}{' '}
+                      {trade.multiplier === OPTION_MULTIPLIER ? 'contracts' : 'units'}
+                    </span>
                     <span className={`trade__pnl ${trade.pnl >= 0 ? 'up' : 'down'}`}>
                       {signedMoney(trade.pnl)} · {signedPct(pct)}
                     </span>
                   </span>
 
                   <span className="trade__path">
-                    {price(trade.entry, dpFor(trade.entry))}
+                    {price(
+                      trade.entry,
+                      trade.multiplier === OPTION_MULTIPLIER ? 4 : dpFor(trade.entry),
+                    )}
                     {' → '}
                     {trade.open
                       ? 'mark'
-                      : price(trade.exit ?? trade.entry, dpFor(trade.exit ?? trade.entry))}
+                      : price(
+                          trade.exit ?? trade.entry,
+                          trade.multiplier === OPTION_MULTIPLIER
+                            ? 4
+                            : dpFor(trade.exit ?? trade.entry),
+                        )}
                     <span className="trade__times">
                       {clockTime(trade.entryTs)}
                       {trade.exitTs ? ` → ${clockTime(trade.exitTs)}` : ''}

@@ -162,6 +162,40 @@ describe('attached exits', () => {
   })
 })
 
+describe('short exits', () => {
+  const risk = { riskPct: 2, stopLossPct: 2.5, takeProfitPct: 6 }
+
+  it('places a short stop above and a target below the entry', () => {
+    expect(exitsFrom(100, risk, 2, 'sell')).toEqual({
+      stopLoss: 102.5,
+      takeProfit: 94,
+      side: 'sell',
+    })
+  })
+
+  it('derives a short exit from a sell fill', () => {
+    const exit = exitForFill({ side: 'sell', price: 100 }, 100, risk, 2)
+    expect(exit.stopLoss).toBeGreaterThan(100)
+    expect(exit.takeProfit).toBeLessThan(100)
+    expect(exit.side).toBe('sell')
+  })
+
+  it('hits a short stop on a rally and a target on a selloff', () => {
+    const exit = exitsFrom(100, risk, 2, 'sell')
+    expect(exitHit(exit, 101)).toBeNull()
+    expect(exitHit(exit, 103)).toBe('stop')
+    expect(exitHit(exit, 93)).toBe('target')
+  })
+
+  it('ratchets a short trailing stop downward as price falls', () => {
+    const exit = exitsFrom(100, { ...risk, trailPct: 2 }, 2, 'sell')
+    expect(trailExit(exit, 101, 2)).toBeNull()
+    expect(trailExit(exit, 99, 2)).toEqual({ ...exit, stopLoss: 100.98 })
+    expect(trailExit(exit, 98, 2)).toEqual({ ...exit, stopLoss: 99.96 })
+    expect(trailExit({ ...exit, stopLoss: 90 }, 90, 2)).toBeNull()
+  })
+})
+
 describe('adjustCash', () => {
   it('adds a deposit to cash and the deposited baseline together', () => {
     const result = adjustCash(startingPortfolio(), 2500)

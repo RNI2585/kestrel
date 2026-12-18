@@ -433,16 +433,17 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
   const instrument = instrumentFor(proposal, ctx.instruments)
   const entry = proposal.price
   const qty = Math.abs(proposal.qty)
-  const notional = entry * qty
+  const multiplier = proposal.multiplier ?? 1
+  const notional = entry * qty * multiplier
   const stop = proposal.stopLoss ?? 0
   const target = proposal.takeProfit ?? 0
   const stopDistance = stop > 0 ? Math.abs(entry - stop) / Math.max(entry, 0.0001) : 0
   const rr =
     proposal.rr ?? (stop > 0 && target > 0 ? Math.abs(target - entry) / Math.abs(entry - stop) : 0)
-  const worstLoss = stop > 0 ? Math.abs(entry - stop) * qty : notional
+  const worstLoss = stop > 0 ? Math.abs(entry - stop) * qty * multiplier : notional
   const worstPct = pct(worstLoss, ctx.equity)
   const exposurePct = pct(notional, ctx.equity)
-  const direction = proposal.side === 'buy' ? 'long' : 'short'
+  const direction = proposal.direction ?? (proposal.side === 'buy' ? 'long' : 'short')
   const held = ctx.portfolio.holdings[proposal.symbol]
   const strategy = proposal.strategy
     ? STRATEGIES.find((item) => item.id === proposal.strategy)

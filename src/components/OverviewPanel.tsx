@@ -1,7 +1,9 @@
 import { clockTime, money, signedPct } from '../format'
+import { roundTrips, tradeStats } from '../analytics'
 import type { CashFlow, Fill } from '../trade'
 import type { EquityPoint } from '../timeline'
 import PerformanceChart from './PerformanceChart'
+import { optionContractLabel } from '../options'
 
 interface Props {
   equity: number
@@ -30,12 +32,11 @@ export default function OverviewPanel({
   onNavigate,
   onSelectSymbol,
 }: Props) {
-  const closed = fills.filter((fill) => typeof fill.pnl === 'number')
-  const netPnl = closed.reduce((sum, fill) => sum + (fill.pnl ?? 0), 0)
-  const wins = closed.filter((fill) => (fill.pnl ?? 0) > 0).length
-  const winRate = closed.length > 0 ? (wins / closed.length) * 100 : 0
-  const average = closed.length > 0 ? netPnl / closed.length : 0
-  const totalTrades = closed.length
+  const stats = tradeStats(roundTrips(fills))
+  const netPnl = stats.grossProfit - stats.grossLoss
+  const winRate = stats.winRate ?? 0
+  const average = stats.expectancy
+  const totalTrades = stats.trades
   const recent = fills.slice(0, 4)
   const date = new Date(now).toLocaleDateString('en-GB', {
     weekday: 'short',
@@ -69,7 +70,7 @@ export default function OverviewPanel({
           </div>
           <strong>{winRate.toFixed(1)}%</strong>
           <small>
-            {wins} wins · {closed.length - wins} losses
+            {stats.wins} wins · {stats.losses} losses
           </small>
         </article>
         <article className="nexus-metric">
@@ -122,7 +123,10 @@ export default function OverviewPanel({
                   >
                     <span className="nexus-recent__time">{clockTime(fill.ts)}</span>
                     <span className={`tag tag--${fill.side}`}>{fill.side}</span>
-                    <strong>{fill.symbol}</strong>
+                    <strong>
+                      {fill.option ? optionContractLabel(fill.option) : fill.symbol}
+                      {fill.direction === 'short' ? ' short' : ''}
+                    </strong>
                     <span className={`nexus-recent__pnl ${tone(fill.pnl ?? 0)}`}>
                       {typeof fill.pnl === 'number'
                         ? `${fill.pnl >= 0 ? '+' : '−'}${money(Math.abs(fill.pnl))}`

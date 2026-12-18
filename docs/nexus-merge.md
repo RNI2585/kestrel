@@ -160,8 +160,10 @@ the answer switches to that instrument while keeping the current model context.
   exits. The remaining intents go to the paper ledger or the routed broker
   exactly as before.
 - Manual entries: the order ticket runs the same five-agent review using the
-  armed strategy's stop and target. A reject blocks a buy fill; sells are exits
-  and are not gated, and the opinions stay visible in the ticket. In fixed mode the armed model wins over the
+  armed strategy's stop and target, then the same pre-trade risk governor used by
+  the bot. A reject or a risk-blocked entry stops a buy, short or written option;
+  sells and covers are exits and are not gated, and the opinions stay visible in
+  the ticket. In fixed mode the armed model wins over the
   market-fit suggestion; in market-fit mode the selected fit model wins. That
   same model supplies the position exits. Risk-reducing sells remain exits and
   are not gated.
@@ -170,6 +172,33 @@ the answer switches to that instrument while keeping the current model context.
   review also checks the proposal against the strategy's risk profile: class
   coverage, stop distance and reward-to-risk must match the armed model, and a
   risk budget above the 3% desk ceiling is rejected.
+
+## Paper short and option mechanics
+
+- Short and option entries use the same five-agent gate and exposure, position,
+  entry-count and daily-loss governor as spot longs. A reject blocks the entry;
+  closing buys and sells are exits and stay ungated.
+- Limit orders are supported for spot shorts and paper options. The resting
+  order carries the reviewed stop, target and `proposalId`, and the fill is
+  booked by `applyShortOrder` or `applyOptionOrder`, not the spot ledger.
+- Short exits invert the geometry: the stop sits above entry and the target
+  below, and a trailing stop ratchets downward. `PositionExit.side` is persisted
+  so a reload keeps the comparison correct.
+- Option labels include the expiry date (`AAPL 200C 2026-01-16`) everywhere the
+  contract is shown in orders, fills and positions. Strikes are canonicalized
+  before they become ledger keys, so float noise cannot create duplicate books.
+- Written options reserve margin against the higher of strike and underlying
+  spot, and short spot/option maintenance margin is marked live in the Account
+  panel. A margin call or negative cash is flagged there.
+- The ticket shows model delta, gamma, theta and vega. Long paper options can be
+  exercised early at intrinsic value; deep out-of-the-money exercise is refused.
+- Position cards offer close-half actions for long spot, short spot and option
+  contracts with more than one unit.
+- Expired paper options are cash-settled at intrinsic value before the next scan.
+  A written option that expires in the money is forced flat even if the account
+  cash would otherwise be insufficient, because the assignment cannot be avoided.
+- Partial closes keep the remaining position's attached exit; only a full close
+  removes it.
 
 ## Verification
 

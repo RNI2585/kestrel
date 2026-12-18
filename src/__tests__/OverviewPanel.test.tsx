@@ -16,6 +16,16 @@ const fills: Fill[] = [
     reason: 'Entry',
   },
   {
+    id: '0',
+    ts: Date.now() - 120_000,
+    symbol: 'XAU',
+    side: 'buy',
+    qty: 1,
+    price: 90,
+    source: 'manual',
+    reason: 'Entry',
+  },
+  {
     id: '1',
     ts: Date.now() - 60_000,
     symbol: 'XAU',
@@ -32,7 +42,7 @@ const fills: Fill[] = [
     symbol: 'JPM',
     side: 'sell',
     qty: 1,
-    price: 100,
+    price: 98,
     source: 'bot',
     reason: 'Stop',
     pnl: -2,
@@ -60,10 +70,10 @@ describe('Nexus overview', () => {
     )
 
     expect(screen.getByRole('heading', { name: 'Market overview' })).toBeTruthy()
-    expect(screen.getByText('$8.00')).toBeTruthy()
+    expect(screen.getByText('$7.92')).toBeTruthy()
     expect(screen.getByText('50.0%')).toBeTruthy()
     expect(screen.getByText('1 wins · 1 losses')).toBeTruthy()
-    expect(screen.getByText('$4.00')).toBeTruthy()
+    expect(screen.getByText('$3.96')).toBeTruthy()
     const totalTrades = screen.getByText('Total trades').closest('article')
     expect(totalTrades).not.toBeNull()
     expect(within(totalTrades!).getByText('2')).toBeTruthy()

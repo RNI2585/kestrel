@@ -1,6 +1,16 @@
 import type { OHLCV } from '@luxalgo/vela'
 import { pipLabel, pipSize, type AssetClass, type Instrument } from './market'
-import { applyOrder, type Fill, type IndicatorReading, type Portfolio } from './trade'
+import {
+  applyOrder,
+  optionMarketValue,
+  portfolioEquity,
+  shortLiability,
+  type Fill,
+  type IndicatorReading,
+  type OptionContract,
+  type Portfolio,
+} from './trade'
+import { optionIntrinsic } from './options'
 import type { ExitBook } from './exits'
 
 export type StrategyId =
@@ -245,7 +255,8 @@ export const STRATEGIES: { id: StrategyId; name: string; blurb: string }[] = [
   {
     id: 'meanrev',
     name: 'Mean reversion',
-    blurb: 'Buys sharp stretches below the mean and sells stretches above it.',
+    blurb:
+      'Statistical mean reversion: buys z-score stretches below the rolling mean and sells stretches above it; the setup log also shows the fitted half-life.',
   },
   {
     id: 'breakout',
@@ -321,6 +332,33 @@ function sma(history: number[], n: number): number | null {
   let sum = 0
   for (let i = history.length - n; i < history.length; i++) sum += history[i]
   return sum / n
+}
+
+/** Ornstein-Uhlenbeck half-life from a lagged price regression, in ticks. */
+function meanReversionHalfLife(history: number[], n: number): number | null {
+  if (history.length < n + 1 || n < 4) return null
+  let sx = 0
+  let sy = 0
+  let sxx = 0
+  let sxy = 0
+  let count = 0
+  for (let i = history.length - n; i < history.length; i += 1) {
+    const x = history[i - 1]
+    const y = history[i] - history[i - 1]
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    sx += x
+    sy += y
+    sxx += x * x
+    sxy += x * y
+    count += 1
+  }
+  if (count < 4) return null
+  const denominator = count * sxx - sx * sx
+  if (!(Math.abs(denominator) > 1e-12)) return null
+  const slope = (count * sxy - sx * sy) / denominator
+  const phi = 1 + slope
+  if (!(phi > 0 && phi < 1)) return null
+  return -Math.log(2) / Math.log(phi)
 }
 
 export interface Signal {
@@ -949,9 +987,14 @@ export function indicatorReadings(
     let variance = 0
     for (let i = history.length - n; i < history.length; i++) variance += (history[i] - mean) ** 2
     const sd = Math.sqrt(variance / n) || 1e-9
+    const halfLife = meanReversionHalfLife(history, n)
     return [
       reading(`Mean(${n})`, mean),
       { label: 'Z-score', value: `${((last - mean) / sd).toFixed(2)}σ` },
+      {
+        label: 'Half-life',
+        value: halfLife === null ? '—' : `${halfLife.toFixed(1)} ticks`,
+      },
     ]
   }
 
@@ -1177,8 +1220,16 @@ export function runBotStep(
       signal.dir > 0 &&
       (cfg.strategyMode !== 'market-fit' || (match?.strategy && match.dir === 1))
     ) {
-      const equity = portfolio.cash + holdingsValue()
-      const room = equity * (cfg.maxAllocPct / 100) - holdingsValue()
+      const priceOf = (symbol: string) =>
+        instruments.find((instrument) => instrument.symbol === symbol)?.price
+      const markOf = (contract: OptionContract) =>
+        optionIntrinsic(priceOf(contract.underlying) ?? 0, contract.strike, contract.type)
+      const equity = portfolioEquity(portfolio, priceOf, markOf)
+      const grossExposure =
+        holdingsValue() +
+        shortLiability(portfolio, priceOf) +
+        Math.abs(optionMarketValue(portfolio, markOf))
+      const room = equity * (cfg.maxAllocPct / 100) - grossExposure
       const perPositionPct = Number.isFinite(maxPositionPct)
         ? Math.max(0, Math.min(100, maxPositionPct ?? 0))
         : cfg.maxAllocPct
@@ -1246,6 +1297,7 @@ export function runBotStep(
       pnl: result.pnl,
       strategy,
       indicators: readings,
+      action: side === 'buy' ? 'open' : 'close',
     })
   }
 

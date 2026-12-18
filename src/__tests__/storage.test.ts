@@ -52,9 +52,50 @@ describe('saved portfolio validation', () => {
     expect(parsed?.portfolio).toEqual({
       cash: 500,
       holdings: { BTC: { qty: 1, avgCost: 10 } },
+      shorts: {},
+      options: {},
       realized: 0,
       deposited: START_CASH,
     })
+  })
+
+  it('keeps an expired worthless option fill priced at zero', () => {
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: { cash: 100, holdings: {} },
+        fills: [
+          {
+            id: 'expiry-1',
+            ts: 1,
+            symbol: 'AAPL',
+            side: 'sell',
+            qty: 1,
+            price: 0,
+            source: 'manual',
+            reason: 'Expired option settled at intrinsic 0.0000',
+            action: 'close',
+            option: { underlying: 'AAPL', type: 'call', strike: 200, expiry: 1 },
+          },
+        ],
+      }),
+    )
+    expect(parsed?.fills[0]?.price).toBe(0)
+  })
+
+  it('restores a negative paper cash balance left by a forced liquidation', () => {
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: {
+          cash: -250,
+          holdings: {},
+          shorts: {},
+          options: {},
+          realized: 0,
+          deposited: 1000,
+        },
+      }),
+    )
+    expect(parsed?.portfolio.cash).toBe(-250)
   })
 
   it('keeps a trailing stop on saved exits and drops an out-of-range one', () => {
@@ -71,6 +112,7 @@ describe('saved portfolio validation', () => {
           },
           BTC: { stopLoss: 90, takeProfit: 120, entry: 100, trailPct: 99 },
           ETH: { stopLoss: 110, takeProfit: 106, entry: 100, trailPct: 2 },
+          'short:BTC': { stopLoss: 120, takeProfit: 80, entry: 100, trailPct: 2 },
         },
       }),
     )
@@ -84,6 +126,13 @@ describe('saved portfolio validation', () => {
     expect(parsed?.exits.BTC).toEqual({ stopLoss: 90, takeProfit: 120 })
     // A ratcheted trail can sit above the original target; keep the stop.
     expect(parsed?.exits.ETH).toEqual({ stopLoss: 110, takeProfit: 106, entry: 100, trailPct: 2 })
+    expect(parsed?.exits['short:BTC']).toEqual({
+      stopLoss: 120,
+      takeProfit: 80,
+      entry: 100,
+      trailPct: 2,
+      side: 'sell',
+    })
   })
 
   it('keeps attached exits on restored fills and working orders', () => {
@@ -147,6 +196,18 @@ describe('saved portfolio validation', () => {
       proposalId: 'sweep-1-BTC',
     })
     expect(parsed?.orders[1]?.stopLoss).toBeUndefined()
+  })
+
+  it('keeps legacy working orders that predate broker and note fields', () => {
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: { cash: 100, holdings: {} },
+        orders: [
+          { id: 'old', ts: 1, symbol: 'BTC', side: 'buy', qty: 1, limit: 90, status: 'working' },
+        ],
+      }),
+    )
+    expect(parsed?.orders[0]).toMatchObject({ id: 'old', broker: 'Paper ledger', note: '' })
   })
 
   it('filters malformed fills and orders and bounds imported bot settings', () => {
@@ -379,6 +440,132 @@ describe('saved portfolio validation', () => {
       key: '',
       secret: '',
       status: 'error',
+    })
+  })
+})
+
+describe('short and option books', () => {
+  it('restores valid positions and canonicalizes option contract keys', () => {
+    const expiry = Date.now() + 7 * 24 * 60 * 60 * 1000
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: {
+          cash: 1000,
+          holdings: {},
+          shorts: { AAPL: { qty: 2, avgPrice: 100 } },
+          options: {
+            'not-the-canonical-key': {
+              underlying: 'AAPL',
+              type: 'call',
+              strike: 200,
+              expiry,
+              qty: 1,
+              avgPremium: 5,
+              side: 'long',
+            },
+          },
+        },
+      }),
+    )
+
+    expect(parsed?.portfolio.shorts).toEqual({ AAPL: { qty: 2, avgPrice: 100 } })
+    expect(parsed?.portfolio.options?.[`AAPL|call|200|${expiry}`]).toMatchObject({
+      qty: 1,
+      side: 'long',
+    })
+  })
+
+  it('merges duplicate canonical option keys instead of overwriting them', () => {
+    const expiry = Date.now() + 7 * 24 * 60 * 60 * 1000
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: {
+          cash: 1000,
+          holdings: {},
+          options: {
+            a: {
+              underlying: ' aapl ',
+              type: 'call',
+              strike: 200.000000001,
+              expiry,
+              qty: 1,
+              avgPremium: 5,
+              side: 'long',
+            },
+            b: {
+              underlying: 'AAPL',
+              type: 'call',
+              strike: 199.999999999,
+              expiry,
+              qty: 3,
+              avgPremium: 7,
+              side: 'long',
+            },
+          },
+        },
+      }),
+    )
+    expect(parsed?.portfolio.options?.[`AAPL|call|200|${expiry}`]).toMatchObject({
+      underlying: 'AAPL',
+      strike: 200,
+      qty: 4,
+      avgPremium: 6.5,
+      side: 'long',
+    })
+  })
+
+  it('drops malformed short and option records without losing the account', () => {
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: {
+          cash: 1000,
+          holdings: { AAPL: { qty: 1, avgCost: 100 } },
+          shorts: { BAD: { qty: -1, avgPrice: 100 } },
+          options: {
+            BAD: {
+              underlying: 'AAPL',
+              type: 'straddle',
+              strike: 0,
+              expiry: 0,
+              qty: 0,
+              avgPremium: -1,
+              side: 'long',
+            },
+          },
+        },
+      }),
+    )
+
+    expect(parsed?.portfolio.holdings.AAPL).toEqual({ qty: 1, avgCost: 100 })
+    expect(parsed?.portfolio.shorts).toEqual({})
+    expect(parsed?.portfolio.options).toEqual({})
+  })
+
+  it('keeps the short and option metadata on saved fills', () => {
+    const expiry = Date.now() + 7 * 24 * 60 * 60 * 1000
+    const parsed = parseState(
+      JSON.stringify({
+        portfolio: { cash: 1000, holdings: {} },
+        fills: [
+          {
+            id: 'option-fill',
+            ts: 1,
+            symbol: 'AAPL',
+            side: 'buy',
+            qty: 1,
+            price: 5,
+            source: 'manual',
+            reason: 'Bought a call',
+            action: 'open',
+            option: { underlying: 'AAPL', type: 'call', strike: 200, expiry },
+          },
+        ],
+      }),
+    )
+
+    expect(parsed?.fills[0]).toMatchObject({
+      action: 'open',
+      option: { underlying: 'AAPL', type: 'call', strike: 200, expiry },
     })
   })
 })

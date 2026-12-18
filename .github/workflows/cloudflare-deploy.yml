@@ -1,0 +1,89 @@
+name: Cloudflare deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to deploy
+        type: choice
+        options: [all, app, bridge, billing]
+        default: all
+  push:
+    branches: [feat/nexus-ui]
+    paths:
+      - '.github/workflows/cloudflare-deploy.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      TARGET: ${{ github.event.inputs.target || 'all' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Cloudflare configuration
+        id: config
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare repository secrets are not configured; skipping deploy."
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        if: steps.config.outputs.configured == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.config.outputs.configured == 'true'
+        run: npm ci
+
+      - name: Typecheck, test and build
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Deploy the bridge Worker
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'bridge')
+        run: npx --yes wrangler@4 deploy --config bridge/deploy.json
+
+      - name: Prepare the billing D1 config
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && env.D1_DATABASE_ID != ''
+        run: |
+          sed -E "s/database_id = \"[^\"]*\"/database_id = \"${D1_DATABASE_ID}\"/" \
+            billing/wrangler.toml > billing/wrangler.ci.toml
+
+      - name: Apply the billing schema
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && env.D1_DATABASE_ID != ''
+        run: npx --yes wrangler@4 d1 execute kestrel --remote --file billing/schema.sql --config billing/wrangler.ci.toml
+
+      - name: Deploy the billing Worker
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && env.D1_DATABASE_ID != ''
+        run: npx --yes wrangler@4 deploy --config billing/wrangler.ci.toml
+
+      - name: Skip billing without a D1 id
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && env.D1_DATABASE_ID == ''
+        run: echo "D1_DATABASE_ID is not configured; skipping the billing Worker."
+
+      - name: Deploy the app Worker
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'app')
+        run: npx --yes wrangler@4 deploy --config deploy/deploy.json
+
+      - name: Remove the generated billing config
+        if: always()
+        run: rm -f billing/wrangler.ci.toml

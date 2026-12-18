@@ -1169,9 +1169,9 @@ h3 {
 }
 
 .type-toggle__btn.is-active {
-  color: var(--gold);
-  border-color: rgba(34, 211, 238, 0.45);
-  background: rgba(34, 211, 238, 0.08);
+  color: var(--green);
+  border-color: rgba(57, 214, 160, 0.45);
+  background: rgba(57, 214, 160, 0.08);
 }
 
 .venue {
@@ -6580,6 +6580,53 @@ body::before {
   color: var(--up);
 }
 
+.walk__verdict em {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-style: normal;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  opacity: 0.72;
+}
+
+.mc {
+  margin: 12px 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.12);
+}
+.mc__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(255, 255, 255, 0.022);
+}
+.mc__head strong {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.mc__head span {
+  font-size: 9.5px;
+  color: var(--faint);
+}
+.mc .backtest__stats {
+  margin: 0;
+  padding: 10px 12px;
+}
+.mc .ticket__hint {
+  margin: 0;
+  padding: 0 12px 12px;
+}
+
 /* ---- risk budget ---- */
 
 .riskbudget {
@@ -10807,4 +10854,139 @@ button.agents__step.is-active {
   .agents__history-row > span:nth-child(5) {
     display: none;
   }
+}
+
+/* ---------- multi-method ticket ---------- */
+
+.method-toggle,
+.direction-toggle {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.method-toggle__btn,
+.direction-toggle__btn {
+  flex: 1 1 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.method-toggle__btn:hover,
+.direction-toggle__btn:hover {
+  color: var(--bone);
+  border-color: #1a2332;
+}
+
+.method-toggle__btn.is-active {
+  color: var(--gold);
+  border-color: rgba(34, 211, 238, 0.45);
+  background: rgba(34, 211, 238, 0.08);
+}
+
+.direction-toggle__btn.is-active {
+  color: var(--green);
+  border-color: rgba(57, 214, 160, 0.45);
+  background: rgba(57, 214, 160, 0.08);
+}
+
+.option-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.option-fields .field {
+  margin-bottom: 0;
+}
+
+.ticket__option-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.option-chain {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.option-chain__head,
+.option-chain__row {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1fr;
+  gap: 2px;
+}
+
+.option-chain__head {
+  padding: 4px 8px;
+  color: var(--faint);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.option-chain__row button {
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--bone);
+  font: inherit;
+  font-size: 11px;
+  padding: 5px 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.option-chain__row button:nth-child(n + 2) {
+  color: var(--green);
+  text-align: right;
+}
+
+.option-chain__row button:hover,
+.option-chain__row button.is-active {
+  background: rgba(57, 214, 160, 0.08);
+}
+
+.positions__item {
+  display: flex;
+  align-items: stretch;
+  border-top: 1px solid var(--line-soft);
+}
+
+.positions__item .positions__row {
+  flex: 1 1 auto;
+  border-top: 0;
+}
+
+.positions__units--short {
+  color: var(--down);
+}
+
+.positions__units--option {
+  color: var(--gold);
+}
+
+.positions__close {
+  flex: none;
+  padding: 0 12px;
+  color: var(--faint);
+  font-size: 10px;
+  border-left: 1px solid var(--line-soft);
+}
+
+.positions__close:hover {
+  color: var(--bone);
+  background: var(--panel-2);
 }

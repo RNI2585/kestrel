@@ -1,5 +1,6 @@
 import type { StrategyId } from './bot'
-import { FEE, type Fill } from './trade'
+import { FEE, OPTION_MULTIPLIER, optionContractKey, type Fill } from './trade'
+import { optionContractLabel } from './options'
 import type { EquityPoint } from './timeline'
 
 /**
@@ -28,6 +29,24 @@ interface Lot {
   price: number
   ts: number
   strategy?: StrategyId
+  multiplier: number
+}
+
+/** Long, short and option books are matched separately. */
+function bookOf(fill: Fill): string {
+  if (fill.option) return `option:${optionContractKey(fill.option)}`
+  return fill.direction === 'short' ? `short:${fill.symbol}` : `long:${fill.symbol}`
+}
+
+function isOpening(fill: Fill): boolean {
+  if (fill.action) return fill.action === 'open'
+  if (fill.option) return fill.side === 'buy'
+  if (fill.direction === 'short') return fill.side === 'sell'
+  return fill.side === 'buy'
+}
+
+function displaySymbol(fill: Fill): string {
+  return fill.option ? optionContractLabel(fill.option) : fill.symbol
 }
 
 export function roundTrips(fills: Fill[]): RoundTrip[] {
@@ -36,39 +55,43 @@ export function roundTrips(fills: Fill[]): RoundTrip[] {
 
   for (const fill of [...fills].sort((a, b) => a.ts - b.ts)) {
     if (!Number.isFinite(fill.qty) || fill.qty <= 0) continue
-    if (fill.side === 'buy') {
-      const queue = lots.get(fill.symbol) ?? []
+    const book = bookOf(fill)
+    if (isOpening(fill)) {
+      const queue = lots.get(book) ?? []
       queue.push({
         qty: fill.qty,
         price: fill.price,
         ts: fill.ts,
         strategy: fill.strategy,
+        multiplier: fill.option ? OPTION_MULTIPLIER : 1,
       })
-      lots.set(fill.symbol, queue)
+      lots.set(book, queue)
       continue
     }
 
-    const queue = lots.get(fill.symbol) ?? []
+    const queue = lots.get(book) ?? []
+    // Option closes carry no direction: selling closes a long, buying closes a write.
+    const sign = fill.option ? (fill.side === 'buy' ? -1 : 1) : fill.direction === 'short' ? -1 : 1
     let remaining = fill.qty
     while (remaining > 1e-9 && queue.length > 0) {
       const lot = queue[0]
       const take = Math.min(lot.qty, remaining)
       out.push({
-        symbol: fill.symbol,
+        symbol: displaySymbol(fill),
         strategy: lot.strategy ?? fill.strategy,
         qty: take,
         entryTs: lot.ts,
         exitTs: fill.ts,
         entryPrice: lot.price,
         exitPrice: fill.price,
-        pnl: (fill.price - lot.price) * take,
-        fees: (lot.price + fill.price) * take * FEE,
+        pnl: (fill.price - lot.price) * take * lot.multiplier * sign,
+        fees: (lot.price + fill.price) * take * FEE * lot.multiplier,
       })
       lot.qty -= take
       remaining -= take
       if (lot.qty <= 1e-9) queue.shift()
     }
-    lots.set(fill.symbol, queue)
+    lots.set(book, queue)
   }
 
   return out
@@ -170,6 +193,16 @@ export function byStrategy(trips: RoundTrip[]): GroupedStats[] {
   return group(trips, (t) => t.strategy ?? 'manual')
 }
 
+/** The bar-to-bar returns in an equity curve, ignoring non-positive bases. */
+function curveReturns(points: EquityPoint[]): number[] {
+  const returns: number[] = []
+  for (let i = 1; i < points.length; i += 1) {
+    const previous = points[i - 1].v
+    if (previous > 0) returns.push(points[i].v / previous - 1)
+  }
+  return returns
+}
+
 /**
  * A sample Sharpe ratio over the session's equity curve: mean return over its
  * standard deviation, scaled by the square root of the sample count. It is not
@@ -178,11 +211,7 @@ export function byStrategy(trips: RoundTrip[]): GroupedStats[] {
  */
 export function sharpe(points: EquityPoint[]): number | null {
   if (points.length < 4) return null
-  const returns: number[] = []
-  for (let i = 1; i < points.length; i += 1) {
-    const previous = points[i - 1].v
-    if (previous > 0) returns.push(points[i].v / previous - 1)
-  }
+  const returns = curveReturns(points)
   if (returns.length < 3) return null
   const mean = returns.reduce((sum, v) => sum + v, 0) / returns.length
   const variance =
@@ -190,4 +219,38 @@ export function sharpe(points: EquityPoint[]): number | null {
   const sd = Math.sqrt(variance)
   if (!(sd > 0)) return null
   return (mean / sd) * Math.sqrt(returns.length)
+}
+
+/**
+ * Sortino replaces the full standard deviation with downside deviation, so a
+ * large winning day is not treated as risk. Scaled the same way as `sharpe`.
+ */
+export function sortino(points: EquityPoint[]): number | null {
+  if (points.length < 4) return null
+  const returns = curveReturns(points)
+  if (returns.length < 3) return null
+  const mean = returns.reduce((sum, v) => sum + v, 0) / returns.length
+  const downside = Math.sqrt(
+    returns.reduce((sum, v) => sum + (v < 0 ? v * v : 0), 0) / returns.length,
+  )
+  if (!(downside > 0)) return null
+  return (mean / downside) * Math.sqrt(returns.length)
+}
+
+/**
+ * Full Kelly fraction from closed-trade win rate and payoff, as a percentage.
+ * Null when there is not both a win and a loss to estimate the edge from.
+ */
+export function kellyPct(input: {
+  wins: number
+  losses: number
+  avgWin: number
+  avgLoss: number
+}): number | null {
+  if (input.wins <= 0 || input.losses <= 0 || input.avgWin <= 0 || input.avgLoss <= 0) {
+    return null
+  }
+  const p = input.wins / (input.wins + input.losses)
+  const payoff = input.avgWin / input.avgLoss
+  return Math.max(0, p - (1 - p) / payoff) * 100
 }

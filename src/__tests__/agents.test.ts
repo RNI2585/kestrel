@@ -70,6 +70,28 @@ describe('five-agent desk review', () => {
     expect(reviewSummary(first).complete).toBe(true)
   })
 
+  it('uses the contract multiplier when sizing an option proposal', () => {
+    const reviews = buildProposalReviews(
+      proposal({
+        side: 'buy',
+        qty: 100,
+        price: 5,
+        multiplier: 100,
+        stopLoss: 4.5,
+        takeProfit: 6,
+        option: { underlying: 'TEST', type: 'call', strike: 100, expiry: Date.now() + 86_400_000 },
+      }),
+      {
+        instruments: [instrument()],
+        portfolio: startingPortfolio(),
+        equity: 100_000,
+      },
+    )
+    const delta = reviews.find((review) => review.agentId === 'delta')
+    expect(delta?.verdict).toBe('revise')
+    expect(delta?.comment).toMatch(/5\.0% of equity/)
+  })
+
   it('rejects a proposal without an invalidation stop', () => {
     const reviews = buildProposalReviews(proposal({ stopLoss: undefined, takeProfit: undefined }), {
       instruments: [instrument()],

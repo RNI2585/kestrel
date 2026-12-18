@@ -59,13 +59,14 @@ function renderTicket(
   onSubmit: ComponentProps<typeof TradeTicket>['onSubmit'] = vi.fn(async () => ({
     ok: true as const,
   })),
+  activeBrokerId = bridge.id,
 ) {
   return render(
     <TradeTicket
       instrument={ins}
       cash={1000}
       connections={[paperConnection(), bridge]}
-      activeBrokerId={bridge.id}
+      activeBrokerId={activeBrokerId}
       maxQuoteAgeSec={180}
       remembered={false}
       pickedPrice={pickedPrice}
@@ -177,5 +178,87 @@ describe('order ticket summary', () => {
 
     expect(screen.getByDisplayValue('187.25')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Limit' }).getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+describe('multi-method ticket', () => {
+  it('sends an explicit short intent and allows limit orders', async () => {
+    const onSubmit = vi.fn(async () => ({ ok: true as const }))
+    renderTicket(instrument(Date.now()), null, undefined, onSubmit, paperConnection().id)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Short' }))
+    expect((screen.getByRole('button', { name: 'Limit' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Short 1 AAPL/ }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    expect((onSubmit.mock.calls[0] as unknown as unknown[])[5]).toEqual({
+      kind: 'spot',
+      direction: 'short',
+    })
+  })
+
+  it('sends a call contract with strike and expiry', async () => {
+    const onSubmit = vi.fn(async () => ({ ok: true as const }))
+    renderTicket(instrument(Date.now()), null, undefined, onSubmit, paperConnection().id)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    fireEvent.change(screen.getByLabelText('Option strike'), { target: { value: '210' } })
+    fireEvent.change(screen.getByLabelText('Days to expiry'), { target: { value: '14' } })
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buy 1 AAPL .*C/ }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    const intent = (onSubmit.mock.calls[0] as unknown as unknown[])[5] as {
+      kind: string
+      optionType: string
+      strike: number
+      expiry: number
+    }
+    expect(intent).toMatchObject({ kind: 'option', optionType: 'call', strike: 210 })
+    expect(intent.expiry).toBeGreaterThan(Date.now())
+  })
+
+  it('keeps the write side when switching between calls and puts', () => {
+    renderTicket(instrument(Date.now()), null, undefined, vi.fn(), paperConnection().id)
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Write' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Put' }))
+    expect(screen.getByRole('button', { name: 'Write' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('shows an option chain and sends a limit premium for an option', async () => {
+    const onSubmit = vi.fn(async () => ({ ok: true as const }))
+    renderTicket(instrument(Date.now()), null, undefined, onSubmit, paperConnection().id)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    expect(screen.getByLabelText('Option chain')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Limit' }))
+    expect(screen.getByText('Limit premium')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buy 1 AAPL .* at limit/ }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    const args = onSubmit.mock.calls[0] as unknown as unknown[]
+    expect(args[2]).toBe('limit')
+    expect(Number(args[3])).toBeGreaterThan(0)
+    expect(args[5]).toMatchObject({ kind: 'option', optionType: 'call' })
+  })
+
+  it('sends a short limit order', async () => {
+    const onSubmit = vi.fn(async () => ({ ok: true as const }))
+    renderTicket(instrument(Date.now()), null, undefined, onSubmit, paperConnection().id)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Short' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Limit' }))
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Short 1 AAPL at limit/ }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    const args = onSubmit.mock.calls[0] as unknown as unknown[]
+    expect(args[2]).toBe('limit')
+    expect(args[5]).toEqual({ kind: 'spot', direction: 'short' })
   })
 })

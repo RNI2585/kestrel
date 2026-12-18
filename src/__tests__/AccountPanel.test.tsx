@@ -42,6 +42,24 @@ describe('AccountPanel capital controls', () => {
     ).toBeTruthy()
   })
 
+  it('warns on a margin call or negative cash', () => {
+    render(
+      <AccountPanel
+        portfolio={{ ...startingPortfolio(), cash: -500 }}
+        equity={5000}
+        unrealized={0}
+        maintenanceMargin={6000}
+        marginExcess={-1000}
+        flows={[]}
+        onOpenSettings={vi.fn()}
+        onAdjust={vi.fn(() => null)}
+      />,
+    )
+    expect(screen.getByText(/Cash is negative/)).toBeTruthy()
+    expect(screen.getByText('Maintenance margin')).toBeTruthy()
+    expect(screen.getByText('Margin excess')).toBeTruthy()
+  })
+
   it('shows the most recent capital flows', () => {
     panel(
       vi.fn(() => null),

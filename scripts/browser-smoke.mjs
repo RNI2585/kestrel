@@ -25,6 +25,25 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+async function openView(page, label) {
+  const direct = page.getByRole('button', { name: label, exact: true })
+  if ((await direct.count()) > 0) {
+    await direct.first().click()
+    return
+  }
+  const more = page.getByRole('button', { name: 'More sections' })
+  if ((await more.count()) > 0) {
+    await more.click()
+    await page.getByRole('button', { name: label, exact: true }).click()
+    return
+  }
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page
+    .getByRole('dialog', { name: 'All sections' })
+    .getByRole('button', { name: label, exact: true })
+    .click()
+}
+
 async function waitForServer(url, ms = 30_000) {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) {
@@ -221,11 +240,11 @@ try {
   await page.getByText(/first 70% of the real bars/).waitFor({ timeout: 20_000 })
   console.log('10/11 real-bar backtest and walk-forward ran')
 
-  await page.getByRole('button', { name: 'Agents', exact: true }).click()
+  await openView(page, 'Agents')
   await page
     .getByRole('heading', { name: 'Opinions are kept with their outcomes' })
     .waitFor({ timeout: 10_000 })
-  await page.getByRole('spinbutton', { name: 'Trades' }).fill('5')
+  await page.getByRole('spinbutton', { name: 'Trades' }).fill('1')
   await page.getByRole('button', { name: 'Prepare desk' }).click()
   const executeDesk = page.getByRole('button', { name: /Execute \d+ on auto desk/ })
   await executeDesk.waitFor({ timeout: 90_000 })
@@ -245,7 +264,7 @@ try {
   )
   console.log(`10b/11 auto desk prepared and filled ${greenCount} unanimous setup(s)`)
 
-  await page.getByRole('button', { name: 'Scripts', exact: true }).click()
+  await openView(page, 'Scripts')
   await page.getByRole('tab', { name: 'Describe it' }).click()
   await page.getByLabel('Describe what should happen').fill('Buy 1 JPM at market.')
   await page.getByRole('button', { name: 'Generate script' }).click()
@@ -286,16 +305,60 @@ try {
   await page.getByRole('heading', { name: 'Current trades' }).waitFor({ timeout: 10_000 })
   console.log('10d/11 chart sweep placed a trade and opened the receipt')
 
-  await page.getByRole('button', { name: 'Setup', exact: true }).click()
+  await openView(page, 'Setup')
+  page.once('dialog', (dialog) => void dialog.accept())
+  await page.getByRole('button', { name: /Reset to/ }).click()
+  await page.waitForTimeout(1000)
+
+  await openView(page, 'Desk')
+  await page.getByRole('button', { name: 'Call', exact: true }).click()
+  await page.getByLabel('Option chain').waitFor({ timeout: 10_000 })
+  await page.getByRole('button', { name: 'Limit', exact: true }).click()
+  await page.getByLabel(/Limit price for /).fill('0.01')
+  await page.getByLabel(/Quantity of /).fill('1')
+  await page.getByRole('button', { name: /Buy 1 .* at limit/ }).click()
+  await openView(page, 'Trades')
+  await page.getByRole('heading', { name: 'Working orders' }).waitFor({ timeout: 10_000 })
+  const optionWorking = page
+    .locator('.orders__row:not(.orders__row--done)')
+    .filter({ hasText: /\d{4}-\d{2}-\d{2}/ })
+    .first()
+  await optionWorking.waitFor({ timeout: 10_000 })
+  assert(
+    /\d{4}-\d{2}-\d{2}/.test(await optionWorking.innerText()),
+    'option limit order did not appear in working orders',
+  )
+  await openView(page, 'Desk')
+  await page.getByRole('button', { name: 'Short', exact: true }).click()
+  await page.getByRole('button', { name: 'Limit', exact: true }).click()
+  const shortLimit = page.getByLabel(/Limit price for /)
+  const shortLimitValue = Number(await shortLimit.inputValue())
+  await shortLimit.fill((shortLimitValue * 1.1).toFixed(2))
+  await page.getByLabel(/Quantity of /).fill('0.01')
+  await page.getByRole('button', { name: /Short 0\.01 .* at limit/ }).click()
+  await openView(page, 'Trades')
+  await page.getByRole('heading', { name: 'Working orders' }).waitFor({ timeout: 10_000 })
+  const shortWorking = page
+    .locator('.orders__row:not(.orders__row--done)')
+    .filter({ hasText: /short/ })
+    .first()
+  await shortWorking.waitFor({ timeout: 10_000 })
+  assert(
+    /short/.test(await shortWorking.innerText()),
+    'short limit order did not appear in working orders',
+  )
+  console.log('10f/11 option chain and short/option limit orders verified')
+
+  await openView(page, 'Setup')
   await page
     .getByRole('heading', { name: 'Keep this desk on another device' })
     .waitFor({ timeout: 10_000 })
   assert((await page.getByLabel('Sync endpoint').count()) === 1, 'sync endpoint field missing')
   assert((await page.getByRole('button', { name: 'Push now' }).count()) === 1, 'sync push missing')
-  console.log('10e/11 optional server sync settings rendered')
+  console.log('10g/11 optional server sync settings rendered')
 
   if (process.env.E2E_PYNECORE === '1') {
-    await page.getByRole('button', { name: /Scripts/ }).click()
+    await openView(page, 'Scripts')
     await page.getByRole('heading', { name: 'PyneCore strategy lab' }).waitFor()
     await page.getByText('Sidecar ready').waitFor({ timeout: 10_000 })
     await page.getByRole('button', { name: 'Run in PyneCore' }).click()
@@ -325,7 +388,7 @@ try {
   assert(errors.length === 0, `browser errors: ${errors.join(' | ')}`)
   console.log('Browser smoke: reload, bot hydration and mobile layout verified')
   console.log(
-    'Browser smoke passed: real history, drawings, alerts, viewport, bot hydration, backtest, auto desk, script fill, chart sweep, server sync, mobile layout.',
+    'Browser smoke passed: real history, drawings, alerts, viewport, bot hydration, backtest, auto desk, script fill, chart sweep, option/short limit orders, server sync, mobile layout.',
   )
 } finally {
   await browser?.close()

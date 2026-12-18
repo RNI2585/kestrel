@@ -6,6 +6,12 @@ interface Props {
   portfolio: Portfolio
   equity: number
   unrealized: number
+  /** Net of entry and exit fees across matched round trips. */
+  realized?: number
+  /** Mark-to-market reserve for short spot and written options. */
+  maintenanceMargin?: number
+  /** Equity minus maintenance margin; negative is a margin call. */
+  marginExcess?: number
   flows: CashFlow[]
   /** Reset, backup and restore live on the settings screen, not here. */
   onOpenSettings: () => void
@@ -17,6 +23,9 @@ export default function AccountPanel({
   portfolio,
   equity,
   unrealized,
+  realized = portfolio.realized,
+  maintenanceMargin = 0,
+  marginExcess,
   flows,
   onOpenSettings,
   onAdjust,
@@ -25,6 +34,8 @@ export default function AccountPanel({
   const [error, setError] = useState<string | null>(null)
   const pnl = equity - portfolio.deposited
   const pnlPct = portfolio.deposited > 0 ? (pnl / portfolio.deposited) * 100 : 0
+  const margin = marginExcess ?? equity - maintenanceMargin
+  const marginCall = margin < 0 || portfolio.cash < 0
 
   const move = (sign: 1 | -1) => {
     const value = Number(amount)
@@ -61,6 +72,13 @@ export default function AccountPanel({
           {Math.abs(pnlPct).toFixed(2)}% since open
         </span>
       </div>
+      {marginCall && (
+        <p className="recon__error">
+          {portfolio.cash < 0
+            ? `Cash is negative by ${money(Math.abs(portfolio.cash))}. Reduce shorts or options, deposit capital, or reset the paper account in Setup.`
+            : `Margin call: maintenance margin is ${money(maintenanceMargin)} and equity is ${money(equity)}. Reduce risk, deposit capital, or reset the paper account in Setup.`}
+        </p>
+      )}
 
       <dl className="kv">
         <div>
@@ -79,12 +97,27 @@ export default function AccountPanel({
           </dd>
         </div>
         <div>
-          <dt>Realised</dt>
-          <dd className={portfolio.realized >= 0 ? 'up' : 'down'}>
-            {portfolio.realized >= 0 ? '+' : '−'}
-            {money(Math.abs(portfolio.realized))}
+          <dt>Realised (net)</dt>
+          <dd className={realized >= 0 ? 'up' : 'down'}>
+            {realized >= 0 ? '+' : '−'}
+            {money(Math.abs(realized))}
           </dd>
         </div>
+        {(maintenanceMargin > 0 || margin < 0) && (
+          <>
+            <div>
+              <dt>Maintenance margin</dt>
+              <dd>{money(maintenanceMargin)}</dd>
+            </div>
+            <div>
+              <dt>Margin excess</dt>
+              <dd className={margin >= 0 ? 'up' : 'down'}>
+                {margin >= 0 ? '+' : '−'}
+                {money(Math.abs(margin))}
+              </dd>
+            </div>
+          </>
+        )}
       </dl>
 
       <div className="account__adjust">

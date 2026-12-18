@@ -71,6 +71,10 @@ export interface BotEntryCheckInput {
   now: number
   requiresVerifiedHistory: boolean
   requiresLiveQuote: boolean
+  /** Paper orders can be simulated after the venue closes; venue orders cannot. */
+  allowClosedSession?: boolean
+  /** Paper manual orders can mark from the last quote; bot and venue orders cannot. */
+  allowStaleQuote?: boolean
 }
 
 export interface BotEntryBlock {
@@ -166,7 +170,7 @@ export function checkBotEntry(input: BotEntryCheckInput): BotEntryBlock | null {
     }
   }
 
-  if (marketState(instrument.cls, new Date(now)) === 'closed') {
+  if (!input.allowClosedSession && marketState(instrument.cls, new Date(now)) === 'closed') {
     return { kind: 'session', reason: closedNote(instrument.cls) }
   }
 
@@ -184,7 +188,7 @@ export function checkBotEntry(input: BotEntryCheckInput): BotEntryBlock | null {
     }
   }
 
-  if (quoteStale(instrument, now, limits.maxQuoteAgeSec * 1000)) {
+  if (!input.allowStaleQuote && quoteStale(instrument, now, limits.maxQuoteAgeSec * 1000)) {
     return {
       kind: 'stale',
       reason: `${instrument.symbol} quote is older than ${limits.maxQuoteAgeSec}s`,
@@ -244,9 +248,14 @@ export function newDayAnchor(equity: number, now: number): DayAnchor {
 }
 
 /** Entries the account has already taken today. */
-export function entriesToday(fills: Fill[], now: number): number {
+export function entriesToday(fills: Fill[], now: number, scope: 'bot' | 'all' = 'bot'): number {
   const day = dayKey(now)
-  return fills.filter((f) => f.side === 'buy' && f.source === 'bot' && dayKey(f.ts) === day).length
+  return fills.filter(
+    (f) =>
+      dayKey(f.ts) === day &&
+      (f.action ? f.action === 'open' : f.side === 'buy') &&
+      (scope === 'all' || f.source === 'bot'),
+  ).length
 }
 
 /** Rolls the anchor over at midnight; returns the same object when it still fits. */
