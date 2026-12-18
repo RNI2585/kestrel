@@ -23,8 +23,8 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: copilot
     env:
+      CLOUDFLARE_TOKEN_SECRET: ${{ secrets.CLOUDFLARE }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
@@ -35,11 +35,40 @@ jobs:
       - name: Check Cloudflare configuration
         id: config
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+          set -euo pipefail
+          raw="${CLOUDFLARE_TOKEN_SECRET:-${CLOUDFLARE_API_TOKEN:-}}"
+          if [ -z "$raw" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "Cloudflare repository secrets are not configured; skipping deploy."
+            echo "The CLOUDFLARE repository secret is not configured; skipping deploy."
             exit 0
           fi
+
+          account="$CLOUDFLARE_ACCOUNT_ID"
+          if printf '%s' "$raw" | jq -e . >/dev/null 2>&1; then
+            token=$(printf '%s' "$raw" | jq -r '.apiToken // .token // .api_token // empty')
+            jsonAccount=$(printf '%s' "$raw" | jq -r '.accountId // .account_id // .account // empty')
+            if [ -n "$token" ]; then
+              raw="$token"
+            fi
+            if [ -z "$account" ] && [ -n "$jsonAccount" ]; then
+              account="$jsonAccount"
+            fi
+          fi
+
+          echo "::add-mask::$raw"
+          echo "CLOUDFLARE_API_TOKEN=$raw" >> "$GITHUB_ENV"
+
+          if [ -z "$account" ]; then
+            response=$(curl -fsS -H "Authorization: Bearer $raw" https://api.cloudflare.com/client/v4/accounts)
+            account=$(printf '%s' "$response" | jq -r '.result[0].id // empty')
+          fi
+          if [ -z "$account" ]; then
+            echo "Could not resolve a Cloudflare account from the CLOUDFLARE secret; add CLOUDFLARE_ACCOUNT_ID."
+            exit 1
+          fi
+
+          echo "::add-mask::$account"
+          echo "CLOUDFLARE_ACCOUNT_ID=$account" >> "$GITHUB_ENV"
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
