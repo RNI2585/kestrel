@@ -66,11 +66,16 @@ jobs:
             echo "CLOUDFLARE secret is a plain value."
           fi
 
-          # A pasted secret can carry trailing newlines or a Bearer prefix.
-          raw=$(printf '%s' "$raw" | tr -d '\r\n' | sed -E 's/^[Bb]earer[[:space:]]+//; s/^CLOUDFLARE_API_TOKEN=//')
+          # A pasted secret can carry whitespace, quotes, or a Bearer prefix.
+          raw=$(printf '%s' "$raw" | tr -d '[:space:]' | sed -E 's/^["'\'']//; s/["'\'']$//; s/^[Bb]earer//; s/^CLOUDFLARE_API_TOKEN=//')
           if [ -z "$raw" ]; then
             echo "The CLOUDFLARE secret did not contain a usable API token."
             exit 1
+          fi
+          if printf '%s' "$raw" | grep -Eq '^[0-9a-fA-F]+$'; then
+            echo "CLOUDFLARE secret looks like a hex key (length ${#raw}), not an API token."
+          else
+            echo "CLOUDFLARE secret looks like an API token (length ${#raw})."
           fi
           echo "::add-mask::$raw"
           printf 'CLOUDFLARE_API_TOKEN=%s\n' "$raw" >> "$GITHUB_ENV"
