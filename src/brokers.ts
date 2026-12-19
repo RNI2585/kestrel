@@ -201,14 +201,14 @@ export const BROKER_DEFS: BrokerDef[] = [
     blurb:
       'Trades a real PrimeXBT account through the signing bridge. The terminal only holds the bridge URL and its token — the PrimeXBT key id and Ed25519 secret stay on the bridge, so they never reach this browser.',
     auth: 'bearer',
-    defaultEndpoint: 'https://kestrel-primexbt-bridge-ymtwnj.freebuff.site',
+    defaultEndpoint: 'https://kestrel-bridge.r-nassiridjal.workers.dev',
     accountPath: '/account',
     orderPath: '/orders',
     keyLabel: 'Bridge token',
     secretLabel: 'Second key',
     secretOptional: true,
     secretHint:
-      'Bridge token: the BRIDGE_TOKEN stored as a secret on the bridge deployment, sent as a bearer token. This is not your PrimeXBT key id. Second key: only needed when the bridge also sets BRIDGE_SECRET, where it is sent as X-Bridge-Key. Leave it blank otherwise.',
+      'Bridge token: the BRIDGE_TOKEN stored as a secret on the bridge deployment, sent as a bearer token. This is not your PrimeXBT key id. The Worker also needs PRIMEXBT_KEY_ID and PRIMEXBT_SECRET before it will connect. Second key: only needed when the bridge also sets BRIDGE_SECRET, where it is sent as X-Bridge-Key. Leave it blank otherwise.',
     docsUrl: '',
     coverage: 'BTC/USD, ETH/USD, SOL/USD, as forwarded by the bridge.',
   },
