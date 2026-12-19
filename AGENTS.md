@@ -172,3 +172,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
   such as `CLOUDFLARE API_TOKEN: <token>`. `CLOUDFLARE_ACCOUNT_ID` is optional
   because the workflow resolves it from the token. Use an API token with Workers
   Scripts:Edit and Account Settings:Read; a Global API Key is rejected.
+- The workflow can provision the PrimeXBT bridge from repository secrets
+  `PRIMEXBT_KEY_ID`, `PRIMEXBT_SECRET` and `BRIDGE_TOKEN`; `BRIDGE_SECRET` is
+  optional. Without them the Worker deploys but `/health` reports the bridge as
+  not ready and `/account` returns 503.
