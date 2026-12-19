@@ -2,6 +2,10 @@ name: Bridge inspect
 
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/nexus-ui]
+    paths:
+      - '.github/workflows/bridge-inspect.yml'
 
 permissions:
   contents: read
