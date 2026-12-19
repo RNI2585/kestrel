@@ -58,6 +58,14 @@ jobs:
 
           account="$CLOUDFLARE_ACCOUNT_ID"
           d1="${D1_DATABASE_ID:-}"
+          line_count=$(printf '%s\n' "$raw" | wc -l | tr -d ' ')
+          char_count=$(printf '%s' "$raw" | wc -c | tr -d ' ')
+          uuid_count=$(printf '%s\n' "$raw" | grep -cE '^[[:space:]]*[0-9a-fA-F-]{36}[[:space:]]*$' || true)
+          label_count=$(printf '%s\n' "$raw" | grep -cE '^[[:space:]]*[A-Za-z0-9_ -]+[[:space:]]*[:=]' || true)
+          echo "Cloudflare secret shape: lines=$line_count chars=$char_count uuid_lines=$uuid_count labeled_lines=$label_count"
+          printf 'Cloudflare secret labels: '
+          printf '%s\n' "$raw" | sed -nE 's/^[[:space:]]*([A-Za-z0-9_ -]+)[[:space:]]*[:=].*/\1/p' | sed 's/[[:space:]]*$//' | sort -u | tr '\n' ' '
+          echo
           extract_label() {
             printf '%s\n' "$raw" | sed -nE "s/^[[:space:]]*($1)[[:space:]]*[:=][[:space:]]*//Ip" | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
           }
