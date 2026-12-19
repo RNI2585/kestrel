@@ -1,0 +1,60 @@
+name: Bridge diagnose
+
+on:
+  push:
+    branches: [feat/nexus-ui]
+    paths:
+      - '.github/workflows/bridge-diagnose.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_TOKEN_SECRET: ${{ secrets.CLOUDFLARE }}
+      PRIMEXBT_KEY_ID: ${{ secrets.PRIMEXBT_KEY_ID }}
+      PRIMEXBT_KEY: ${{ secrets.PRIMEXBT_KEY }}
+      PRIMEXBT_SECRET: ${{ secrets.PRIMEXBT_SECRET }}
+      PRIMEXBT_API_KEY: ${{ secrets.PRIMEXBT_API_KEY }}
+      PRIMEXBT_API_SECRET: ${{ secrets.PRIMEXBT_API_SECRET }}
+      PRIMEXBT: ${{ secrets.PrimeXBT }}
+      BRIDGE_TOKEN: ${{ secrets.BRIDGE_TOKEN }}
+      BRIDGE_SECRET: ${{ secrets.BRIDGE_SECRET }}
+    steps:
+      - name: Inspect secret names
+        run: |
+          set -euo pipefail
+          echo "GitHub secret presence:"
+          for name in PRIMEXBT_KEY_ID PRIMEXBT_KEY PRIMEXBT_SECRET PRIMEXBT_API_KEY PRIMEXBT_API_SECRET PRIMEXBT BRIDGE_TOKEN BRIDGE_SECRET; do
+            value="${!name:-}"
+            if [ -n "$value" ]; then
+              echo "$name=set"
+            else
+              echo "$name=missing"
+            fi
+          done
+
+          raw="$CLOUDFLARE_TOKEN_SECRET"
+          raw=$(printf '%s' "$raw" | sed -nE 's/^[[:space:]]*CLOUDFLARE[[:space:]]+API[ _]TOKEN[[:space:]]*[:=][[:space:]]*//Ip' | head -n 1 | tr -d '[:space:]')
+          if [ -z "$raw" ]; then
+            echo "No Cloudflare token available."
+            exit 1
+          fi
+          echo "::add-mask::$raw"
+          account=$(curl -sS -H "Authorization: Bearer $raw" https://api.cloudflare.com/client/v4/accounts | jq -r '.result[0].id // empty')
+          if [ -z "$account" ]; then
+            echo "No account id resolved."
+            exit 1
+          fi
+          echo "::add-mask::$account"
+          echo "Cloudflare kestrel-bridge secret names:"
+          curl -sS -H "Authorization: Bearer $raw" \
+            "https://api.cloudflare.com/client/v4/accounts/$account/workers/scripts/kestrel-bridge/secrets" \
+            | jq -r '.result[]?.name'
+          echo "Cloudflare kestrel-bridge binding names:"
+          curl -sS -H "Authorization: Bearer $raw" \
+            "https://api.cloudflare.com/client/v4/accounts/$account/workers/scripts/kestrel-bridge/settings" \
+            | jq -r '.result.bindings[]? | [.name, .type] | @tsv'
