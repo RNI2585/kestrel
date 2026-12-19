@@ -61,6 +61,11 @@ jobs:
             BRIDGE_TOKEN="$CLOUDFLARE_TOKEN_SECRET"
           fi
 
+          raw=$(printf '%s\n' "$raw" | sed -E \
+            -e 's/^([[:space:]]*)(CLOUDFLARE[[:space:]_]+(API[[:space:]_]*)?TOKEN)[[:space:]]+([^[:space:]]+)[[:space:]]*$/\1\2: \4/I' \
+            -e 's/^([[:space:]]*)CLOUDFLARE[[:space:]]+([^[:space:]]+)[[:space:]]*$/\1CLOUDFLARE_API_TOKEN: \2/I' \
+            -e 's/^([[:space:]]*)(D1[[:space:]_]+DATABASE([[:space:]_]+ID)?)[[:space:]]+([^[:space:]]+)[[:space:]]*$/\1\2: \4/I')
+
           account="$CLOUDFLARE_ACCOUNT_ID"
           d1="${D1_DATABASE_ID:-}"
           extract_label() {
