@@ -57,24 +57,35 @@ jobs:
           fi
 
           account="$CLOUDFLARE_ACCOUNT_ID"
-          extract_value() {
-            printf '%s\n' "$raw" | sed -nE "s/^[[:space:]]*$1[[:space:]]*[:=][[:space:]]*//p" | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
+          d1="${D1_DATABASE_ID:-}"
+          extract_label() {
+            printf '%s\n' "$raw" | sed -nE "s/^[[:space:]]*($1)[[:space:]]*[:=][[:space:]]*//Ip" | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
           }
-          kv_token=$(printf '%s\n' "$raw" | sed -nE 's/^[[:space:]]*CLOUDFLARE[[:space:]]+API[ _]TOKEN[[:space:]]*[:=][[:space:]]*//Ip' | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')
-          kv_account=$(printf '%s\n' "$raw" | sed -nE 's/^[[:space:]]*CLOUDFLARE[[:space:]]+ACCOUNT[ _]ID[[:space:]]*[:=][[:space:]]*//Ip' | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')
-          [ -n "$kv_token" ] || kv_token=$(extract_value CLOUDFLARE_API_TOKEN)
-          [ -n "$kv_account" ] || kv_account=$(extract_value CLOUDFLARE_ACCOUNT_ID)
-          if [ -n "$kv_token" ]; then raw="$kv_token"; fi
-          if [ -z "$account" ] && [ -n "$kv_account" ]; then account="$kv_account"; fi
+
+          token=$(extract_label 'CLOUDFLARE([[:space:]_]+API)?[[:space:]_]*TOKEN|CF[[:space:]_]+API[[:space:]_]*TOKEN|API[[:space:]_]*TOKEN')
+          account_label=$(extract_label 'CLOUDFLARE[[:space:]_]+ACCOUNT[[:space:]_]*ID|CF[[:space:]_]+ACCOUNT[[:space:]_]*ID|ACCOUNT[[:space:]_]*ID')
+          d1_label=$(extract_label 'D1[[:space:]_]+DATABASE([[:space:]_]+ID)?|DATABASE[[:space:]_]+ID')
+
+          if [ -z "$account" ] && [ -n "$account_label" ]; then account="$account_label"; fi
+          if [ -z "$d1" ] && [ -n "$d1_label" ]; then d1="$d1_label"; fi
 
           if printf '%s' "$raw" | jq -e . >/dev/null 2>&1; then
-            token=$(printf '%s' "$raw" | jq -r 'if type == "string" then . else [.. | objects | (.apiToken? // .token? // .api_token? // .CLOUDFLARE_API_TOKEN? // .value? // empty)][0] // empty end')
-            jsonAccount=$(printf '%s' "$raw" | jq -r '[.. | objects | (.accountId? // .account_id? // .CLOUDFLARE_ACCOUNT_ID? // empty)][0] // empty')
-            if [ -n "$token" ]; then raw="$token"; fi
-            if [ -z "$account" ] && [ -n "$jsonAccount" ]; then account="$jsonAccount"; fi
+            json_token=$(printf '%s' "$raw" | jq -r 'if type == "string" then . else [.. | objects | (.apiToken? // .token? // .api_token? // .CLOUDFLARE_API_TOKEN? // .value? // empty)][0] // empty end')
+            json_account=$(printf '%s' "$raw" | jq -r '[.. | objects | (.accountId? // .account_id? // .CLOUDFLARE_ACCOUNT_ID? // empty)][0] // empty')
+            json_d1=$(printf '%s' "$raw" | jq -r '[.. | objects | (.d1DatabaseId? // .d1_database_id? // .D1_DATABASE_ID? // empty)][0] // empty')
+            if [ -n "$json_token" ]; then token="$json_token"; fi
+            if [ -z "$account" ] && [ -n "$json_account" ]; then account="$json_account"; fi
+            if [ -z "$d1" ] && [ -n "$json_d1" ]; then d1="$json_d1"; fi
           fi
 
-          raw=$(printf '%s' "$raw" | tr -d '[:space:]' | sed -E 's/^["'\'']//; s/["'\'']$//; s/^[Bb]earer//; s/^CLOUDFLARE_API_TOKEN=//')
+          if [ -z "$token" ]; then
+            token=$(printf '%s\n' "$raw" | grep -vE '^[[:space:]]*[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}[[:space:]]*$' | grep -vE '^[[:space:]]*[A-Za-z0-9_ -]+[[:space:]]*[:=]' | sed -n '1p' | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//' || true)
+          fi
+          if [ -z "$d1" ]; then
+            d1=$(printf '%s\n' "$raw" | grep -Eo '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' | head -n 1 || true)
+          fi
+
+          raw=$(printf '%s' "$token" | tr -d '[:space:]' | sed -E 's/^["'\'']//; s/["'\'']$//; s/^[Bb]earer//; s/^CLOUDFLARE_API_TOKEN=//')
           if [ -z "$raw" ]; then
             echo "The CLOUDFLARE secret did not contain a usable API token."
             exit 1
@@ -103,6 +114,11 @@ jobs:
 
           echo "::add-mask::$account"
           printf 'CLOUDFLARE_ACCOUNT_ID=%s\n' "$account" >> "$GITHUB_ENV"
+          if [ -n "$d1" ]; then
+            echo "::add-mask::$d1"
+            printf 'D1_DATABASE_ID=%s\n' "$d1" >> "$GITHUB_ENV"
+          fi
+          echo "d1_database_id=$d1" >> "$GITHUB_OUTPUT"
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
@@ -154,21 +170,23 @@ jobs:
         run: npx --yes wrangler@4 deploy --config bridge/deploy.json
 
       - name: Prepare the billing D1 config
-        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && env.D1_DATABASE_ID != ''
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && steps.config.outputs.d1_database_id != ''
+        env:
+          D1_DATABASE_ID: ${{ steps.config.outputs.d1_database_id }}
         run: |
           sed -E "s/database_id = \"[^\"]*\"/database_id = \"${D1_DATABASE_ID}\"/" \
             billing/wrangler.toml > billing/wrangler.ci.toml
 
       - name: Apply the billing schema
-        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && env.D1_DATABASE_ID != ''
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && steps.config.outputs.d1_database_id != ''
         run: npx --yes wrangler@4 d1 execute kestrel --remote --file billing/schema.sql --config billing/wrangler.ci.toml
 
       - name: Deploy the billing Worker
-        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && env.D1_DATABASE_ID != ''
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && steps.config.outputs.d1_database_id != ''
         run: npx --yes wrangler@4 deploy --config billing/wrangler.ci.toml
 
       - name: Skip billing without a D1 id
-        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && env.D1_DATABASE_ID == ''
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'billing') && steps.config.outputs.d1_database_id == ''
         run: echo "D1_DATABASE_ID is not configured; skipping the billing Worker."
 
       - name: Deploy the app Worker
