@@ -59,12 +59,33 @@ jobs:
           account="$CLOUDFLARE_ACCOUNT_ID"
           d1="${D1_DATABASE_ID:-}"
           extract_label() {
-            printf '%s\n' "$raw" | sed -nE "s/^[[:space:]]*($1)[[:space:]]*[:=][[:space:]]*//Ip" | head -n 1 | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
+            printf '%s\n' "$raw" | awk -v pat="$1" '
+              {
+                line=$0
+                gsub(/\r/, "", line)
+                if (want) {
+                  gsub(/^[ \t\047\042]+|[ \t\047\042]+$/, "", line)
+                  if (line != "") { print line; exit }
+                }
+                key=line
+                sub(/[ \t]*[:=].*/, "", key)
+                sub(/[ \t]+$/, "", key)
+                if (tolower(key) ~ pat) {
+                  val=line
+                  sub(/^[^:=]*[:=][ \t]*/, "", val)
+                  if (val != line) {
+                    gsub(/^[ \t\047\042]+|[ \t\047\042]+$/, "", val)
+                    if (val != "") { print val; exit }
+                  }
+                  want=1
+                }
+              }
+            '
           }
 
-          token=$(extract_label 'CLOUDFLARE([[:space:]_]+API)?[[:space:]_]*TOKEN|CF[[:space:]_]+API[[:space:]_]*TOKEN|API[[:space:]_]*TOKEN')
-          account_label=$(extract_label 'CLOUDFLARE[[:space:]_]+ACCOUNT[[:space:]_]*ID|CF[[:space:]_]+ACCOUNT[[:space:]_]*ID|ACCOUNT[[:space:]_]*ID')
-          d1_label=$(extract_label 'D1[[:space:]_]+DATABASE([[:space:]_]+ID)?|DATABASE[[:space:]_]+ID')
+          token=$(extract_label 'cloudflare([[:space:]_]+api)?[[:space:]_]*token|cf[[:space:]_]+api[[:space:]_]*token|api[[:space:]_]*token')
+          account_label=$(extract_label 'cloudflare[[:space:]_]+account[[:space:]_]*id|cf[[:space:]_]+account[[:space:]_]*id|account[[:space:]_]*id')
+          d1_label=$(extract_label 'd1[[:space:]_]+database([[:space:]_]+id)?|database[[:space:]_]+id')
 
           if [ -z "$account" ] && [ -n "$account_label" ]; then account="$account_label"; fi
           if [ -z "$d1" ] && [ -n "$d1_label" ]; then d1="$d1_label"; fi
