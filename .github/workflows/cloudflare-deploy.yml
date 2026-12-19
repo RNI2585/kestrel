@@ -120,7 +120,8 @@ jobs:
               *-*-*-*-*) token_shape='uuid-like' ;;
               *) token_shape='other' ;;
             esac
-            echo "Cloudflare token shape: length=${#token} type=$token_shape"
+            token_pattern=$(printf '%s' "$token" | sed -E 's/[a-z]/a/g; s/[A-Z]/A/g; s/[0-9]/9/g')
+            echo "Cloudflare token shape: length=${#token} type=$token_shape pattern=$token_pattern"
           fi
 
           raw=$(printf '%s' "$token" | tr -d '[:space:]' | sed -E 's/^["'\'']//; s/["'\'']$//; s/^[Bb]earer//; s/^CLOUDFLARE_API_TOKEN=//')
