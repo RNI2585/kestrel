@@ -1460,6 +1460,24 @@ h3 {
   margin-bottom: 0;
 }
 
+.broker__credentials {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.broker__credentials legend {
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
 .broker__actions {
   display: flex;
   flex-wrap: wrap;

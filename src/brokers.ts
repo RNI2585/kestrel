@@ -27,6 +27,10 @@ export interface BrokerDef {
   orderPath: string
   keyLabel: string
   secretLabel: string
+  /** Heading for the endpoint and credential block, when the card needs one. */
+  credentialsTitle?: string
+  /** Short note about where the credentials live and which fields are required. */
+  credentialsHint?: string
   /** The second credential is optional, so Connect can be tried with just the key. */
   secretOptional?: boolean
   secretHint: string
@@ -205,10 +209,13 @@ export const BROKER_DEFS: BrokerDef[] = [
     accountPath: '/account',
     orderPath: '/orders',
     keyLabel: 'Bridge token',
-    secretLabel: 'Second key',
+    secretLabel: 'Second key (optional)',
+    credentialsTitle: 'Bridge credentials',
+    credentialsHint:
+      'PrimeXBT key id and secret stay on the Worker. Fill the endpoint and bridge token here; leave the second key blank unless the Worker sets BRIDGE_SECRET.',
     secretOptional: true,
     secretHint:
-      'Bridge token: the BRIDGE_TOKEN stored as a secret on the bridge deployment, sent as a bearer token. This is not your PrimeXBT key id. The Worker also needs PRIMEXBT_KEY_ID and PRIMEXBT_SECRET before it will connect. Second key: only needed when the bridge also sets BRIDGE_SECRET, where it is sent as X-Bridge-Key. Leave it blank otherwise.',
+      'Second key: only needed when the bridge sets BRIDGE_SECRET, where it is sent as X-Bridge-Key. This is not your PrimeXBT secret.',
     docsUrl: '',
     coverage: 'BTC/USD, ETH/USD, SOL/USD, as forwarded by the bridge.',
   },
@@ -223,7 +230,10 @@ export const BROKER_DEFS: BrokerDef[] = [
     accountPath: '/account',
     orderPath: '/orders',
     keyLabel: 'Bearer token',
-    secretLabel: 'Second key',
+    secretLabel: 'Second key (optional)',
+    credentialsTitle: 'Bridge credentials',
+    credentialsHint:
+      'The bearer token is sent as Authorization: Bearer. The second key is optional and sent as X-Bridge-Key.',
     secretOptional: true,
     secretHint:
       'Optional. Sent as an X-Bridge-Key header, for a bridge that wants a second credential alongside the bearer token. Leave blank if your bridge only checks the token.',

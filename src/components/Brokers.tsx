@@ -178,60 +178,66 @@ export default function Brokers({ connections, activeId, onSave, onRemove, onRou
 
                     {!isPaper && editing && (
                       <div className="broker__form" ref={formRef}>
-                        <label className="field">
-                          <span>Endpoint</span>
-                          <input
-                            className="text-input"
-                            value={form.endpoint}
-                            placeholder={def.defaultEndpoint || 'https://your-bridge.example.com'}
-                            onChange={(e) => setForm({ ...form, endpoint: e.target.value })}
-                          />
-                        </label>
-                        {def.keyLabel && (
+                        <fieldset className="broker__credentials">
+                          <legend>{def.credentialsTitle ?? 'Credentials'}</legend>
                           <label className="field">
-                            <span>{def.keyLabel}</span>
-                            <div className="broker__secret">
-                              <input
-                                className="text-input"
-                                type={showSecrets ? 'text' : 'password'}
-                                value={form.key}
-                                placeholder={def.keyLabel}
-                                autoComplete="off"
-                                spellCheck={false}
-                                onChange={(e) => setForm({ ...form, key: e.target.value })}
-                              />
-                              <button
-                                type="button"
-                                className="broker__reveal"
-                                onClick={() => setShowSecrets((v) => !v)}
-                              >
-                                {showSecrets ? 'Hide' : 'Show'}
-                              </button>
-                            </div>
+                            <span>Endpoint</span>
+                            <input
+                              className="text-input"
+                              value={form.endpoint}
+                              placeholder={def.defaultEndpoint || 'https://your-bridge.example.com'}
+                              onChange={(e) => setForm({ ...form, endpoint: e.target.value })}
+                            />
                           </label>
-                        )}
-                        {def.secretLabel && (
-                          <label className="field">
-                            <span>{def.secretLabel}</span>
-                            <div className="broker__secret">
-                              <input
-                                className="text-input"
-                                type={showSecrets ? 'text' : 'password'}
-                                value={form.secret}
-                                placeholder={def.secretLabel}
-                                autoComplete="off"
-                                spellCheck={false}
-                                onChange={(e) => setForm({ ...form, secret: e.target.value })}
-                              />
-                              <button
-                                type="button"
-                                className="broker__reveal"
-                                onClick={() => setShowSecrets((v) => !v)}
-                              >
-                                {showSecrets ? 'Hide' : 'Show'}
-                              </button>
-                            </div>
-                          </label>
+                          {def.keyLabel && (
+                            <label className="field">
+                              <span>{def.keyLabel}</span>
+                              <div className="broker__secret">
+                                <input
+                                  className="text-input"
+                                  type={showSecrets ? 'text' : 'password'}
+                                  value={form.key}
+                                  placeholder={def.keyLabel}
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  onChange={(e) => setForm({ ...form, key: e.target.value })}
+                                />
+                                <button
+                                  type="button"
+                                  className="broker__reveal"
+                                  onClick={() => setShowSecrets((v) => !v)}
+                                >
+                                  {showSecrets ? 'Hide' : 'Show'}
+                                </button>
+                              </div>
+                            </label>
+                          )}
+                          {def.secretLabel && (
+                            <label className="field">
+                              <span>{def.secretLabel}</span>
+                              <div className="broker__secret">
+                                <input
+                                  className="text-input"
+                                  type={showSecrets ? 'text' : 'password'}
+                                  value={form.secret}
+                                  placeholder={def.secretLabel}
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  onChange={(e) => setForm({ ...form, secret: e.target.value })}
+                                />
+                                <button
+                                  type="button"
+                                  className="broker__reveal"
+                                  onClick={() => setShowSecrets((v) => !v)}
+                                >
+                                  {showSecrets ? 'Hide' : 'Show'}
+                                </button>
+                              </div>
+                            </label>
+                          )}
+                        </fieldset>
+                        {def.credentialsHint && (
+                          <p className="broker__note">{def.credentialsHint}</p>
                         )}
                         {def.secretHint && <p className="broker__note">{def.secretHint}</p>}
 
