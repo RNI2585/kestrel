@@ -12,6 +12,14 @@ on:
     branches: [feat/nexus-ui]
     paths:
       - '.github/workflows/cloudflare-deploy.yml'
+      - 'src/**'
+      - 'public/**'
+      - 'deploy/**'
+      - 'bridge/**'
+      - 'index.html'
+      - 'vite.config.*'
+      - 'package.json'
+      - 'package-lock.json'
 
 permissions:
   contents: read
