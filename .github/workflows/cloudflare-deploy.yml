@@ -105,6 +105,18 @@ jobs:
           if [ -z "$d1" ]; then
             d1=$(printf '%s\n' "$raw" | grep -Eo '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' | head -n 1 || true)
           fi
+          if printf '%s' "$token" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+            if [ -z "$d1" ]; then d1="$token"; fi
+            token=""
+          fi
+          if [ -n "$token" ]; then
+            case "$token" in
+              v1.0-*) token_shape='v1.0 API token' ;;
+              *-*-*-*-*) token_shape='uuid-like' ;;
+              *) token_shape='other' ;;
+            esac
+            echo "Cloudflare token shape: length=${#token} type=$token_shape"
+          fi
 
           raw=$(printf '%s' "$token" | tr -d '[:space:]' | sed -E 's/^["'\'']//; s/["'\'']$//; s/^[Bb]earer//; s/^CLOUDFLARE_API_TOKEN=//')
           if [ -z "$raw" ]; then
