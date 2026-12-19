@@ -119,16 +119,6 @@ jobs:
             if [ -z "$d1" ]; then d1="$token"; fi
             token=""
           fi
-          if [ -n "$token" ]; then
-            case "$token" in
-              v1.0-*) token_shape='v1.0 API token' ;;
-              *-*-*-*-*) token_shape='uuid-like' ;;
-              *) token_shape='other' ;;
-            esac
-            token_pattern=$(printf '%s' "$token" | sed -E 's/[a-z]/a/g; s/[A-Z]/A/g; s/[0-9]/9/g')
-            echo "Cloudflare token shape: length=${#token} type=$token_shape pattern=$token_pattern"
-          fi
-
           raw=$(printf '%s' "$token" | tr -d '[:space:]' | sed -E 's/^["'\'']//; s/["'\'']$//; s/^[Bb]earer//; s/^CLOUDFLARE_API_TOKEN=//')
           if [ -z "$raw" ]; then
             if [ -n "$d1" ]; then

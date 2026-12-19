@@ -169,12 +169,13 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
   Workers. It also deploys billing when `D1_DATABASE_ID` is set, and skips billing
   cleanly when it is not.
 - The repository secret `CLOUDFLARE` may hold a raw API token or labelled values
-  such as `CLOUDFLARE API_TOKEN: <token>`, `CLOUDFLARE ACCOUNT ID: <id>` and
-  `D1_DATABASE_ID: <uuid>`. `CLOUDFLARE_ACCOUNT_ID` and `D1_DATABASE_ID` may also
-  be separate repository secrets; the workflow resolves the account from the
-  token when it is omitted. `CLOUDFLARE` must still contain the API token; do
-  not replace it with the D1 id alone. Use an API token with Workers
-  Scripts:Edit and Account Settings:Read; a Global API Key is rejected.
+  such as `CLOUDFLARE <token>`, `CLOUDFLARE_API_TOKEN: <token>`,
+  `CLOUDFLARE ACCOUNT ID: <id>` and `D1_DATABASE_ID: <uuid>`.
+  `CLOUDFLARE_ACCOUNT_ID` and `D1_DATABASE_ID` may also be separate repository
+  secrets; the workflow resolves the account from the token when it is omitted.
+  `CLOUDFLARE` must still contain the API token; do not replace it with the D1
+  id alone. Use an API token with Workers Scripts:Edit and Account
+  Settings:Read; a Global API Key is rejected.
 - The workflow can provision the PrimeXBT bridge from repository secrets
   `PRIMEXBT_KEY_ID`, `PRIMEXBT_SECRET` and `BRIDGE_TOKEN`; `BRIDGE_SECRET` is
   optional. It also accepts a combined `PRIMEXBT` secret with two lines:
