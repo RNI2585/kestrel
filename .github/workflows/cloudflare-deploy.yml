@@ -36,6 +36,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      PRIMEXBT: ${{ secrets.PRIMEXBT }}
       PRIMEXBT_KEY_ID: ${{ secrets.PRIMEXBT_KEY_ID }}
       PRIMEXBT_SECRET: ${{ secrets.PRIMEXBT_SECRET }}
       BRIDGE_TOKEN: ${{ secrets.BRIDGE_TOKEN }}
@@ -122,15 +123,27 @@ jobs:
           npm run build
 
       - name: Configure bridge secrets
-        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'bridge') && env.BRIDGE_TOKEN != ''
+        if: steps.config.outputs.configured == 'true' && (env.TARGET == 'all' || env.TARGET == 'bridge')
         run: |
           set -euo pipefail
-          if [ -z "$PRIMEXBT_KEY_ID" ] || [ -z "$PRIMEXBT_SECRET" ]; then
+          key_id="${PRIMEXBT_KEY_ID:-}"
+          secret="${PRIMEXBT_SECRET:-}"
+          if [ -z "$key_id" ] && [ -n "${PRIMEXBT:-}" ]; then
+            key_id=$(printf '%s\n' "$PRIMEXBT" | sed -nE 's/^[[:space:]]*PRIMEXBT[[:space:]]+KEY[ _]ID[[:space:]]+//Ip' | head -n 1 | tr -d '[:space:]')
+          fi
+          if [ -z "$secret" ] && [ -n "${PRIMEXBT:-}" ]; then
+            secret=$(printf '%s\n' "$PRIMEXBT" | sed -nE 's/^[[:space:]]*PRIMEXBT[[:space:]]+SECRET[[:space:]]+//Ip' | head -n 1 | tr -d '[:space:]')
+          fi
+          if [ -z "$key_id" ] || [ -z "$secret" ]; then
             echo "PRIMEXBT_KEY_ID and PRIMEXBT_SECRET are required; leaving the bridge unconfigured."
             exit 0
           fi
-          printf '%s' "$PRIMEXBT_KEY_ID" | npx --yes wrangler@4 secret put PRIMEXBT_KEY_ID --config bridge/deploy.json
-          printf '%s' "$PRIMEXBT_SECRET" | npx --yes wrangler@4 secret put PRIMEXBT_SECRET --config bridge/deploy.json
+          if [ -z "${BRIDGE_TOKEN:-}" ]; then
+            echo "BRIDGE_TOKEN is required to authenticate the app; leaving the bridge unconfigured."
+            exit 0
+          fi
+          printf '%s' "$key_id" | npx --yes wrangler@4 secret put PRIMEXBT_KEY_ID --config bridge/deploy.json
+          printf '%s' "$secret" | npx --yes wrangler@4 secret put PRIMEXBT_SECRET --config bridge/deploy.json
           printf '%s' "$BRIDGE_TOKEN" | npx --yes wrangler@4 secret put BRIDGE_TOKEN --config bridge/deploy.json
           if [ -n "${BRIDGE_SECRET:-}" ]; then
             printf '%s' "$BRIDGE_SECRET" | npx --yes wrangler@4 secret put BRIDGE_SECRET --config bridge/deploy.json

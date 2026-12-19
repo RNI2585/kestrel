@@ -174,5 +174,8 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
   Scripts:Edit and Account Settings:Read; a Global API Key is rejected.
 - The workflow can provision the PrimeXBT bridge from repository secrets
   `PRIMEXBT_KEY_ID`, `PRIMEXBT_SECRET` and `BRIDGE_TOKEN`; `BRIDGE_SECRET` is
-  optional. Without them the Worker deploys but `/health` reports the bridge as
-  not ready and `/account` returns 503.
+  optional. It also accepts a combined `PRIMEXBT` secret with two lines:
+  `PRIMEXBT KEY_ID pxk_...` and `PRIMEXBT SECRET <base64>`. `BRIDGE_TOKEN` is the
+  app-facing bearer token, not a PrimeXBT key, and is still required. Without it
+  the Worker deploys but `/health` reports the bridge as not ready and `/account`
+  returns 503.
