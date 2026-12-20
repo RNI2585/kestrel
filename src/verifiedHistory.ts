@@ -52,7 +52,14 @@ export function applyVerifiedHistory(
     const previous = bars[bars.length - 2]
     instrument.price = last.close
     instrument.prevClose = previousSessionClose(bars) ?? previous?.close ?? last.open
+    instrument.prevCloseKnown = true
     instrument.base = last.close
+  } else if (!instrument.prevCloseKnown) {
+    const previous = previousSessionClose(bars)
+    if (previous && previous > 0) {
+      instrument.prevClose = previous
+      instrument.prevCloseKnown = true
+    }
   }
   return true
 }

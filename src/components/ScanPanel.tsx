@@ -7,6 +7,8 @@ import { scanMarkets } from '../scan'
 interface Props {
   instruments: Instrument[]
   bot: BotConfig
+  /** Hide markets without validated provider history. */
+  requireVerified?: boolean
   onOpen: (symbol: string) => void
 }
 
@@ -14,7 +16,7 @@ const ARROWS: Record<-1 | 0 | 1, string> = { 1: '▲', 0: '·', [-1]: '▼' }
 const MAX_ROWS = 250
 const REFRESH_MS = 5_000
 
-export default function ScanPanel({ instruments, bot, onOpen }: Props) {
+export default function ScanPanel({ instruments, bot, requireVerified = false, onOpen }: Props) {
   const [filter, setFilter] = useState<AssetClass | 'All'>('All')
   const [query, setQuery] = useState('')
   const [scanTick, setScanTick] = useState(0)
@@ -25,11 +27,11 @@ export default function ScanPanel({ instruments, bot, onOpen }: Props) {
   }, [])
 
   const rows = useMemo(
-    () => scanMarkets(instruments, bot, filter),
+    () => scanMarkets(instruments, bot, filter, { requireVerified }),
     // A full catalog scan is expensive; the five-second clock keeps the ranking
     // in step with the tape without recomputing on every quote tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [instruments, bot, filter, scanTick],
+    [instruments, bot, filter, requireVerified, scanTick],
   )
 
   const matches = useMemo(() => {
@@ -122,7 +124,11 @@ export default function ScanPanel({ instruments, bot, onOpen }: Props) {
 
               <span className="scan__price">
                 {fmtPrice(instrument.price, instrument.dp)}
-                <em className={row.change >= 0 ? 'up' : 'down'}>{signedPct(row.change)}</em>
+                {row.change === null ? (
+                  <em title="No provider previous close yet">—</em>
+                ) : (
+                  <em className={row.change >= 0 ? 'up' : 'down'}>{signedPct(row.change)}</em>
+                )}
               </span>
 
               <span className="scan__bias-wrap">
@@ -177,10 +183,12 @@ export default function ScanPanel({ instruments, bot, onOpen }: Props) {
 
       <p className="scan__legend">
         Score is the share of the strategies in scope pointing the same way, from 0 (all bearish) to
-        100 (all bullish). Strategy fit is a heuristic, not a profitability forecast. Chart history
-        is simulated, so these fits are for paper research only; broker-routed bot entries require
-        verified bars. The pip model only covers FX and crypto. Hover or long-press a vote for the
-        strategy's reason. Tap a row to open it on the trade screen.
+        100 (all bullish). Strategy fit is a heuristic, not a profitability forecast.{' '}
+        {requireVerified
+          ? 'Real-data mode is on, so only markets with verified provider bars are shown.'
+          : 'Markets without verified bars are marked paper only; broker-routed bot entries still require verified bars.'}{' '}
+        The pip model only covers FX and crypto. Hover or long-press a vote for the strategy's
+        reason. Tap a row to open it on the trade screen.
       </p>
     </div>
   )

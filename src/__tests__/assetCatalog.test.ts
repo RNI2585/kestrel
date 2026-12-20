@@ -71,6 +71,7 @@ describe('venue asset catalogs', () => {
               name: 'Berkshire Hathaway',
               lastsale: '$841,489.89',
               netchange: '-3,268.11',
+              lastTradeTimestamp: '2026-12-14T15:00:00Z',
             },
             { symbol: 'ZTR', name: 'Virtus Fund', lastsale: '$6.23', netchange: '0.14' },
             { symbol: 'BAD', name: 'No quote', lastsale: 'NA', netchange: 'NA' },
@@ -86,6 +87,7 @@ describe('venue asset catalogs', () => {
       price: 841489.89,
       prevClose: 844758,
       source: 'NYSE',
+      providerAt: Date.UTC(2026, 11, 14, 15, 0),
     })
   })
 

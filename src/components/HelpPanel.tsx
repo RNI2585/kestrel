@@ -33,6 +33,7 @@ export default function HelpPanel({ profile, feedHealth, equity }: Props) {
     `Equity: ${money(equity)}`,
     `Feed: ${feedHealth.live} live, ${feedHealth.stale} stale, ${feedHealth.failed.length} errors`,
     `Crypto stream: ${feedHealth.stream.state} — ${feedHealth.stream.detail}`,
+    `Stocks & energy stream: ${feedHealth.equities.state} — ${feedHealth.equities.detail}`,
     `Bridge: ${feedHealth.bridgeConfigured ? `${feedHealth.bridge.state} — ${feedHealth.bridge.detail}` : 'not configured'}`,
     ...feedHealth.failed.map((failure) => `Feed error: ${failure}`),
   ].join('\n')

@@ -7,6 +7,7 @@ export interface FeedHealth {
   sources: { name: string; detail: string; at?: number }[]
   failed: string[]
   stream: StreamStatus
+  equities: StreamStatus
   bridge: StreamStatus
   bridgeConfigured: boolean
 }

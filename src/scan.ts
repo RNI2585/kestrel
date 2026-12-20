@@ -22,7 +22,8 @@ export interface Vote {
 
 export interface ScanRow {
   instrument: Instrument
-  change: number
+  /** Null until a provider supplies a real previous close. */
+  change: number | null
   votes: Vote[]
   bulls: number
   bears: number
@@ -44,11 +45,13 @@ export function scanMarkets(
   instruments: Instrument[],
   bot: BotConfig,
   filter: AssetClass | 'All',
+  options: { requireVerified?: boolean } = {},
 ): ScanRow[] {
   const rows: ScanRow[] = []
 
   for (const instrument of instruments) {
     if (filter !== 'All' && instrument.cls !== filter) continue
+    if (options.requireVerified && !instrument.historyVerified) continue
     const pip = pipSize(instrument.price, instrument.cls)
     // The pip model only reads FX and crypto, so it stays out of the vote on
     // markets it cannot trade rather than counting as a flat opinion.
@@ -84,6 +87,6 @@ export function scanMarkets(
     })
   }
 
-  rows.sort((a, b) => b.score - a.score || Math.abs(b.change) - Math.abs(a.change))
+  rows.sort((a, b) => b.score - a.score || Math.abs(b.change ?? 0) - Math.abs(a.change ?? 0))
   return rows
 }

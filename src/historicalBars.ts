@@ -1,3 +1,4 @@
+import { apiUrl } from './apiBase'
 import type { OHLCV } from '@luxalgo/vela'
 import { CHART_RANGES, type ChartRangeId } from './chartPrefs'
 import { cryptoSymbols, providerSymbol } from './market'
@@ -8,6 +9,8 @@ export interface HistoryQuote {
   price: number
   prevClose?: number
   at: number
+  /** Provider print time when it differs from the fetch timestamp. */
+  providerAt?: number
   source: string
   kind: 'snapshot'
 }
@@ -287,6 +290,7 @@ export function parseYahooQuote(raw: unknown): HistoryQuote | null {
     price,
     prevClose: Number.isFinite(prev) && prev > 0 ? prev : undefined,
     at: at * 1000,
+    providerAt: at * 1000,
     source: 'Yahoo Finance',
     kind: 'snapshot',
   }
@@ -326,7 +330,7 @@ export function aggregateBars(bars: OHLCV[], bucketMs: number): OHLCV[] {
 }
 
 function historyProxyBase(): string {
-  return import.meta.env.VITE_HISTORY_PROXY?.trim() || PROXY_PATH
+  return import.meta.env.VITE_HISTORY_PROXY?.trim() || apiUrl(PROXY_PATH)
 }
 
 function yahooUrl(symbol: string, range: ChartRangeId): string | null {

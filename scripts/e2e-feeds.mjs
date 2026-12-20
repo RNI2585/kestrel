@@ -176,8 +176,7 @@ async function fulfillJson(route, payload, status = 200) {
   })
 }
 
-export async function installMockFeeds(page, base = 'http://127.0.0.1') {
-  const now = Date.now()
+export async function installMockFeeds(page, base = 'http://127.0.0.1', now = Date.now()) {
   const baseOrigin = new URL(base).origin
 
   await page.route('**/*', async (route) => {

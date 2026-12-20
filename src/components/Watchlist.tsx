@@ -276,12 +276,22 @@ export default function Watchlist({
                   <span className="row__sym">{ins.symbol}</span>
                   <span className="row__name">{ins.name}</span>
                 </span>
-                <Sparkline data={ins.history.slice(-40)} color={chg >= 0 ? '#00c46a' : '#ff4d5e'} />
+                <Sparkline
+                  data={ins.history.slice(-40)}
+                  color={chg === null ? '#8ea09a' : chg >= 0 ? '#00c46a' : '#ff4d5e'}
+                  synthetic={!ins.historyVerified}
+                />
                 <span className="row__nums">
                   <span className="row__price">{price(ins.price, ins.dp)}</span>
-                  <span className={chg >= 0 ? 'row__chg up' : 'row__chg down'}>
-                    {chg >= 0 ? '▲' : '▼'} {signedPct(chg)}
-                  </span>
+                  {chg === null ? (
+                    <span className="row__chg" title="No provider previous close yet">
+                      —
+                    </span>
+                  ) : (
+                    <span className={chg >= 0 ? 'row__chg up' : 'row__chg down'}>
+                      {chg >= 0 ? '▲' : '▼'} {signedPct(chg)}
+                    </span>
+                  )}
                 </span>
               </button>
               <button

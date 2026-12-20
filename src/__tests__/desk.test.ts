@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { MarketEngine } from '../market'
-import { closedNote, marketState, quoteAgeLabel, quoteStale } from '../session'
+import { MarketEngine, changePct } from '../market'
+import { closedNote, marketState, quoteAgeLabel, quoteStale, quoteTimestamp } from '../session'
 import { AUDIT_DEDUPE_MS, AUDIT_LIMIT, noteOnce, pushAudit } from '../audit'
 import { timeTicks, positionOf } from '../timeline'
 import { strategyRecords } from '../match'
@@ -26,6 +26,51 @@ describe('market sessions', () => {
       engine.tick()
 
       expect(engine.get('BTC')?.price).toBe(64_000)
+    })
+
+    it('hides a synthetic change until a provider supplies a previous close', () => {
+      const engine = new MarketEngine()
+      const synthetic = engine.get('BTC')!
+      expect(changePct(synthetic)).toBeNull()
+
+      engine.applyLive({
+        BTC: { price: 64_000, prevClose: 63_000, source: 'test feed', at: Date.now() },
+      })
+
+      expect(changePct(engine.get('BTC')!)).toBeCloseTo(((64_000 - 63_000) / 63_000) * 100, 6)
+    })
+
+    it('does not rescale a verified provider series when the first quote arrives', () => {
+      const engine = new MarketEngine()
+      const btc = engine.get('BTC')!
+      btc.history = [100, 101]
+      btc.price = 101
+      btc.prevClose = 100
+      btc.prevCloseKnown = true
+      btc.historyVerified = true
+
+      engine.applyLive({
+        BTC: { price: 110, source: 'test feed', at: Date.now() },
+      })
+
+      expect(btc.history[0]).toBe(100)
+      expect(btc.history[btc.history.length - 1]).toBe(110)
+      expect(changePct(btc)).toBeCloseTo(10, 6)
+    })
+
+    it('keeps a provider print time separate from the fetch time', () => {
+      const engine = new MarketEngine()
+      const fetchedAt = Date.now()
+      const providerAt = fetchedAt - 600_000
+
+      engine.applyLive({
+        BTC: { price: 64_000, source: 'test feed', at: fetchedAt, providerAt },
+      })
+
+      const btc = engine.get('BTC')!
+      expect(btc.liveAt).toBe(fetchedAt)
+      expect(btc.providerAt).toBe(providerAt)
+      expect(quoteStale(btc, fetchedAt, 180_000)).toBe(true)
     })
 
     it('appends later live quotes instead of rescaling the whole history', () => {
@@ -81,6 +126,36 @@ describe('market sessions', () => {
     expect(closedNote('Stocks', utc('2026-11-27T18:00:00Z'))).toContain('early close')
   })
 
+  it('trades energy futures Sunday evening through Friday afternoon with a daily break', () => {
+    // November is EST (UTC-5): 17:00 ET is 22:00 UTC, 18:00 ET is 23:00 UTC.
+    expect(marketState('Energy', utc('2026-11-29T22:59:00Z'))).toBe('closed')
+    expect(marketState('Energy', utc('2026-11-29T23:00:00Z'))).toBe('open')
+    expect(marketState('Energy', utc('2026-11-30T21:59:00Z'))).toBe('open')
+    expect(marketState('Energy', utc('2026-11-30T22:00:00Z'))).toBe('closed')
+    expect(marketState('Energy', utc('2026-11-30T22:59:00Z'))).toBe('closed')
+    expect(marketState('Energy', utc('2026-11-30T23:00:00Z'))).toBe('open')
+    expect(marketState('Energy', utc('2026-12-04T21:59:00Z'))).toBe('open')
+    expect(marketState('Energy', utc('2026-12-04T22:00:00Z'))).toBe('closed')
+    expect(closedNote('Energy', utc('2026-12-04T22:00:00Z'))).toContain('Sunday 18:00')
+  })
+
+  it('observes NYMEX energy holidays and early closes', () => {
+    // Thanksgiving, Christmas and Independence Day shut the exchange.
+    expect(marketState('Energy', utc('2026-11-26T15:00:00Z'))).toBe('closed')
+    expect(marketState('Energy', utc('2026-12-25T15:00:00Z'))).toBe('closed')
+    expect(marketState('Energy', utc('2026-07-03T15:00:00Z'))).toBe('closed')
+    // MLK Day is a normal energy session.
+    expect(marketState('Energy', utc('2026-01-19T15:00:00Z'))).toBe('open')
+    // Day after Thanksgiving closes at 13:00 ET (18:00 UTC in winter).
+    expect(marketState('Energy', utc('2026-11-27T17:59:00Z'))).toBe('open')
+    expect(marketState('Energy', utc('2026-11-27T18:00:00Z'))).toBe('closed')
+    // Christmas Eve closes at 13:00 ET, then the next session reopens at 18:00 ET.
+    expect(marketState('Energy', utc('2026-12-24T18:00:00Z'))).toBe('closed')
+    expect(marketState('Energy', utc('2026-12-24T23:00:00Z'))).toBe('open')
+    expect(closedNote('Energy', utc('2026-11-26T15:00:00Z'))).toContain('Thanksgiving')
+    expect(closedNote('Energy', utc('2026-11-27T18:00:00Z'))).toContain('early')
+  })
+
   it('trades FX and metals between the Sunday open and the Friday close', () => {
     // Sunday 17:00 ET is 22:00 UTC in winter and 21:00 UTC in summer.
     expect(marketState('Fx', utc('2026-11-29T21:00:00Z'))).toBe('closed')
@@ -102,6 +177,12 @@ describe('quote freshness', () => {
       false,
     )
     expect(quoteStale({ live: true, liveAt: 800_000 } as Instrument, 1_000_000, 180_000)).toBe(true)
+  })
+
+  it('judges freshness from the provider print time when it is older than the fetch', () => {
+    const fetched = { live: true, liveAt: 1_000_000, providerAt: 700_000 } as Instrument
+    expect(quoteTimestamp(fetched)).toBe(700_000)
+    expect(quoteStale(fetched, 1_000_000, 180_000)).toBe(true)
   })
 
   it('labels a quote age without making a snapshot look live', () => {

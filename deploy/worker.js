@@ -99,6 +99,71 @@ async function nyseProxy(request) {
   return new Response(upstream.body, { status: upstream.status, headers })
 }
 
+const OPTIONS_AUTH_TTL = 30 * 60_000
+let optionsAuth = null
+
+async function yahooOptionsAuth(force = false) {
+  if (!force && optionsAuth && Date.now() - optionsAuth.at < OPTIONS_AUTH_TTL) {
+    return optionsAuth
+  }
+  const cookieResponse = await fetch('https://fc.yahoo.com', {
+    headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
+  })
+  const cookie = (cookieResponse.headers.get('set-cookie') ?? '').match(/A3=[^;]+/)?.[0]
+  if (!cookie) throw new Error('Yahoo cookie missing')
+  const crumbResponse = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
+    headers: { accept: 'text/plain', cookie, 'user-agent': 'Mozilla/5.0' },
+  })
+  const crumb = (await crumbResponse.text()).trim()
+  if (!/^[A-Za-z0-9_-]{4,40}$/.test(crumb)) throw new Error('Yahoo crumb missing')
+  optionsAuth = { cookie, crumb, at: Date.now() }
+  return optionsAuth
+}
+
+async function fetchYahooOptions(symbol, expiry) {
+  const auth = await yahooOptionsAuth()
+  const target = new URL(`https://query2.finance.yahoo.com/v7/finance/options/${symbol}`)
+  target.searchParams.set('crumb', auth.crumb)
+  if (expiry) target.searchParams.set('date', expiry)
+  return fetch(target, {
+    headers: { accept: 'application/json', cookie: auth.cookie, 'user-agent': 'Mozilla/5.0' },
+    cf: { cacheTtl: 30, cacheEverything: true },
+  })
+}
+
+async function optionsProxy(request) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return Response.json({ error: 'Method not allowed' }, { status: 405 })
+  }
+  const requestUrl = new URL(request.url)
+  const symbol = (requestUrl.searchParams.get('symbol') || '').trim().toUpperCase()
+  const expiry = (requestUrl.searchParams.get('expiry') || '').trim()
+  if (!/^[A-Z][A-Z0-9.-]{0,9}$/.test(symbol)) {
+    return Response.json({ error: 'Unsupported options symbol' }, { status: 400 })
+  }
+  if (expiry && !/^\d{9,12}$/.test(expiry)) {
+    return Response.json({ error: 'Unsupported options expiry' }, { status: 400 })
+  }
+  let upstream
+  try {
+    upstream = await fetchYahooOptions(symbol, expiry)
+    if (upstream.status === 401) {
+      optionsAuth = null
+      upstream = await fetchYahooOptions(symbol, expiry)
+    }
+  } catch {
+    return Response.json({ error: 'Options provider unavailable' }, { status: 502 })
+  }
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: {
+      'content-type': upstream.headers.get('content-type') ?? 'application/json',
+      'cache-control': 'public, max-age=30',
+      'access-control-allow-origin': '*',
+    },
+  })
+}
+
 async function newsProxy(request) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return Response.json({ error: 'Method not allowed' }, { status: 405 })
@@ -187,6 +252,9 @@ export default {
     }
     if (url.pathname === '/api/nyse') {
       return nyseProxy(request)
+    }
+    if (url.pathname === '/api/options') {
+      return optionsProxy(request)
     }
     if (url.pathname === '/api/health' || url.pathname === '/health') {
       return new Response(JSON.stringify({ status: 'ok', service: 'kestrel' }), {

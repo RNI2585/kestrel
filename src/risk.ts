@@ -70,7 +70,10 @@ export interface BotEntryCheckInput {
   riskBlocks: RiskBlock[]
   now: number
   requiresVerifiedHistory: boolean
+  /** A streaming quote, required for external routing. */
   requiresLiveQuote: boolean
+  /** Any provider quote, including a delayed snapshot; used by strict paper mode. */
+  requiresRealQuote?: boolean
   /** Paper orders can be simulated after the venue closes; venue orders cannot. */
   allowClosedSession?: boolean
   /** Paper manual orders can mark from the last quote; bot and venue orders cannot. */
@@ -174,14 +177,27 @@ export function checkBotEntry(input: BotEntryCheckInput): BotEntryBlock | null {
     return { kind: 'session', reason: closedNote(instrument.cls) }
   }
 
-  if (input.requiresVerifiedHistory && !instrument.historyVerified) {
+  // Real-data gates protect new risk. They must never trap an operator in a
+  // position they can no longer close.
+  if (input.opensPosition && input.requiresVerifiedHistory && !instrument.historyVerified) {
     return {
       kind: 'stale',
-      reason: `${instrument.symbol} has no verified historical bars; broker-routed bot signals are paused`,
+      reason: `${instrument.symbol} has no verified historical bars; new entries are paused until the provider series is verified`,
     }
   }
 
-  if (input.requiresLiveQuote && (!instrument.live || instrument.quoteKind === 'snapshot')) {
+  if (input.opensPosition && input.requiresRealQuote && !instrument.live) {
+    return {
+      kind: 'stale',
+      reason: `${instrument.symbol} has only a simulated quote; a provider quote is required`,
+    }
+  }
+
+  if (
+    input.opensPosition &&
+    input.requiresLiveQuote &&
+    (!instrument.live || instrument.quoteKind === 'snapshot')
+  ) {
     return {
       kind: 'stale',
       reason: `${instrument.symbol} has only a snapshot quote; external orders require a live feed`,

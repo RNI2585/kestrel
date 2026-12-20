@@ -2,6 +2,7 @@ import type { OHLCV } from '@luxalgo/vela'
 import type { ChartRangeId } from './chartPrefs'
 import type { HistoryQuote, HistoryResult } from './historicalBars'
 import { deskSymbol, isStockSymbol, providerSymbol, stockSymbols, type QuoteUpdate } from './market'
+import { apiUrl } from './apiBase'
 import { parseNyseCatalog } from './assetCatalog'
 
 /**
@@ -98,7 +99,7 @@ function cachedQuotes(
 }
 
 function nyseProxyBase(): string {
-  return import.meta.env.VITE_NYSE_PROXY?.trim() || PROXY_PATH
+  return import.meta.env.VITE_NYSE_PROXY?.trim() || apiUrl(PROXY_PATH)
 }
 
 function finite(value: unknown): number | null {
@@ -142,6 +143,21 @@ export function parseNyseHistory(raw: unknown): OHLCV[] {
   return bars.sort((a, b) => a.time - b.time)
 }
 
+function quoteTimestamp(quote: Record<string, unknown>): number | undefined {
+  for (const key of ['time', 'lastTradeTime', 'utcTime', 'timestamp']) {
+    const value = quote[key]
+    const numeric = typeof value === 'number' ? value : Number(value)
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric < 1e12 ? numeric * 1000 : numeric
+    }
+    if (typeof value === 'string') {
+      const parsed = Date.parse(value)
+      if (Number.isFinite(parsed) && parsed > 0) return parsed
+    }
+  }
+  return undefined
+}
+
 /** The endpoint's quote block carries the latest consolidated last price. */
 export function parseNyseQuote(raw: unknown, at = Date.now()): HistoryQuote | null {
   const quote = (raw as { quote?: Record<string, unknown> } | null)?.quote
@@ -161,10 +177,12 @@ export function parseNyseQuote(raw: unknown, at = Date.now()): HistoryQuote | nu
     else if (previousBar) prevClose = previousBar.close
   }
 
+  const providerAt = quoteTimestamp(quote)
   return {
     price,
     prevClose,
     at,
+    providerAt,
     source: exchange ? `NYSE (${exchange})` : 'NYSE',
     kind: 'snapshot',
   }
@@ -242,7 +260,7 @@ export async function fetchNyseQuotes(
       const fallback = cachedQuotes(symbols, at)
       return fallback ?? { quotes: {}, missed: symbols.length }
     }
-    const base = import.meta.env.VITE_FEED_PROXY?.trim() || '/api/feed'
+    const base = import.meta.env.VITE_FEED_PROXY?.trim() || apiUrl('/api/feed')
     const separator = base.includes('?') ? '&' : '?'
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), NYSE_BULK_TIMEOUT_MS)
@@ -265,6 +283,7 @@ export async function fetchNyseQuotes(
               prevClose: asset.prevClose,
               source: 'NYSE',
               at,
+              providerAt: asset.providerAt,
               kind: 'snapshot',
             }
           }
@@ -298,6 +317,7 @@ export async function fetchNyseQuotes(
         prevClose: quote.prevClose,
         source: quote.source,
         at: quote.at,
+        providerAt: quote.providerAt,
         kind: 'snapshot',
       }
     }),

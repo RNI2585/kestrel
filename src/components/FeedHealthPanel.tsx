@@ -69,6 +69,13 @@ export default function FeedHealthPanel({
           </span>
           <span className="feedhealth__detail">{health.stream.detail}</span>
         </div>
+        <div className="feedhealth__row">
+          <span className="feedhealth__name">Stocks & energy</span>
+          <span className={`feedhealth__state ${stateClass(health.equities.state)}`}>
+            {STATE_LABEL[health.equities.state]}
+          </span>
+          <span className="feedhealth__detail">{health.equities.detail}</span>
+        </div>
         {health.bridgeConfigured && (
           <div className="feedhealth__row">
             <span className="feedhealth__name">Your bridge</span>
@@ -104,9 +111,12 @@ export default function FeedHealthPanel({
       )}
 
       <p className="hint">
-        US stocks use the NYSE directory and Nasdaq's public snapshot screener; Coinbase and Kraken
-        cover USD crypto pairs. Energy and any market without a provider stay simulated until your
-        bridge publishes them. The badge in the top bar reflects the same state.
+        US stocks use the NYSE directory and Nasdaq's public snapshot screener, with the Yahoo
+        pricing socket pushing stock and energy prints; Coinbase and Kraken cover USD crypto pairs.
+        Yahoo covers FX snapshots. Stale quotes use the provider's print time when it is available,
+        so a delayed snapshot is counted even when the browser fetched it just now. Any market
+        without a provider stays simulated until your bridge publishes it. The badge in the top bar
+        reflects the same state.
       </p>
     </section>
   )

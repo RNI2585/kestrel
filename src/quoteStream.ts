@@ -5,11 +5,11 @@ import { httpUrlError } from './urlPolicy'
  * Streaming quotes.
  *
  * Coinbase's public ticker socket is key-less and open to browsers, so crypto
- * arrives as it trades instead of being polled once a minute. Everything else
- * on this desk either has a slow public feed (metals, the daily FX fix) or no
- * key-less feed at all (stocks, energy) — those can be streamed from a bridge
- * you run yourself, pointed at with an SSE URL in Settings. Both paths degrade
- * to the poller when they are unavailable.
+ * arrives as it trades instead of being polled once a minute. Yahoo's public
+ * pricing socket does the same for stocks and energy. Metals and the daily FX
+ * fix stay on slower public feeds; a bridge you run yourself can still push
+ * anything through the SSE URL in Settings. Every path degrades to the poller
+ * when it is unavailable.
  */
 
 export type StreamState = 'idle' | 'connecting' | 'live' | 'closed' | 'error'

@@ -31,4 +31,10 @@ describe('agent mandates', () => {
     expect(settings.mandates.deltaMaxRiskPct).toBe(DEFAULT_AGENT_MANDATES.deltaMaxRiskPct)
     expect(DEFAULT_SETTINGS.mandates).toEqual(DEFAULT_AGENT_MANDATES)
   })
+
+  it('defaults real-data mode on and preserves an explicit opt-out', () => {
+    expect(DEFAULT_SETTINGS.requireRealData).toBe(true)
+    expect(parseSettings({}).requireRealData).toBe(true)
+    expect(parseSettings({ requireRealData: false }).requireRealData).toBe(false)
+  })
 })

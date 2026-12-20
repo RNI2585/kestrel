@@ -7,6 +7,34 @@ const extraHosts = (process.env.VITE_ALLOWED_HOSTS ?? '')
   .map((host) => host.trim())
   .filter(Boolean)
 
+let devOptionsAuth: { cookie: string; crumb: string; at: number } | null = null
+
+async function fetchDevYahooOptions(symbol: string, expiry: string): Promise<Response> {
+  if (!devOptionsAuth || Date.now() - devOptionsAuth.at > 30 * 60_000) {
+    const cookieResponse = await fetch('https://fc.yahoo.com', {
+      headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
+    })
+    const cookie = (cookieResponse.headers.get('set-cookie') ?? '').match(/A3=[^;]+/)?.[0]
+    if (!cookie) throw new Error('Yahoo cookie missing')
+    const crumbResponse = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
+      headers: { accept: 'text/plain', cookie, 'user-agent': 'Mozilla/5.0' },
+    })
+    const crumb = (await crumbResponse.text()).trim()
+    if (!/^[A-Za-z0-9_-]{4,40}$/.test(crumb)) throw new Error('Yahoo crumb missing')
+    devOptionsAuth = { cookie, crumb, at: Date.now() }
+  }
+  const target = new URL(`https://query2.finance.yahoo.com/v7/finance/options/${symbol}`)
+  target.searchParams.set('crumb', devOptionsAuth.crumb)
+  if (expiry) target.searchParams.set('date', expiry)
+  return fetch(target, {
+    headers: {
+      accept: 'application/json',
+      cookie: devOptionsAuth.cookie,
+      'user-agent': 'Mozilla/5.0',
+    },
+  })
+}
+
 const HISTORY_HOSTS = new Set(['query1.finance.yahoo.com', 'query2.finance.yahoo.com'])
 
 /**
@@ -16,6 +44,33 @@ const HISTORY_HOSTS = new Set(['query1.finance.yahoo.com', 'query2.finance.yahoo
 function historyProxy(): Plugin {
   const middleware = async (req: any, res: any, next: () => void) => {
     const requestUrl = new URL(req.url ?? '', 'http://localhost')
+    if (requestUrl.pathname === '/api/options') {
+      const symbol = requestUrl.searchParams.get('symbol')?.trim().toUpperCase() ?? ''
+      const expiry = requestUrl.searchParams.get('expiry')?.trim() ?? ''
+      if (!/^[A-Z][A-Z0-9.-]{0,9}$/.test(symbol) || (expiry && !/^\d{9,12}$/.test(expiry))) {
+        res.statusCode = 400
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ error: 'Unsupported options request' }))
+        return
+      }
+      try {
+        let upstream = await fetchDevYahooOptions(symbol, expiry)
+        if (upstream.status === 401) {
+          devOptionsAuth = null
+          upstream = await fetchDevYahooOptions(symbol, expiry)
+        }
+        const body = Buffer.from(await upstream.arrayBuffer())
+        res.statusCode = upstream.status
+        res.setHeader('content-type', upstream.headers.get('content-type') ?? 'application/json')
+        res.setHeader('cache-control', 'public, max-age=30')
+        res.end(body)
+      } catch {
+        res.statusCode = 502
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ error: 'Options provider unavailable' }))
+      }
+      return
+    }
     if (requestUrl.pathname === '/api/nyse') {
       const symbol = requestUrl.searchParams.get('symbol')?.trim().toUpperCase() ?? ''
       if (!/^[A-Z][A-Z0-9.-]{0,9}$/.test(symbol)) {

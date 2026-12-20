@@ -24,6 +24,7 @@ const health: FeedHealth = {
   sources: [],
   failed: ['Kraken timeout'],
   stream: { state: 'live', detail: 'Coinbase connected', at: Date.now() },
+  equities: { state: 'live', detail: 'Yahoo connected', at: Date.now() },
   bridge: { state: 'idle', detail: 'No bridge configured', at: 0 },
   bridgeConfigured: false,
 }

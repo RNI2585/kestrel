@@ -80,7 +80,24 @@ try {
   browser = await chromium.launch({ executablePath, headless: true })
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
   page.setDefaultTimeout(12_000)
-  if (process.env.E2E_LIVE !== '1') await installMockFeeds(page, BASE)
+  // Mock fixtures freeze the clock on a Wednesday US session so the smoke test
+  // exercises the trading paths regardless of the wall-clock day it runs on.
+  const fixedNow = Date.parse('2026-12-16T15:00:00Z')
+  if (process.env.E2E_LIVE !== '1') {
+    await page.addInitScript((now) => {
+      const RealDate = Date
+      class FrozenDate extends RealDate {
+        constructor(...args) {
+          super(...(args.length ? args : [now]))
+        }
+        static now() {
+          return now
+        }
+      }
+      globalThis.Date = FrozenDate
+    }, fixedNow)
+    await installMockFeeds(page, BASE, fixedNow)
+  }
   // The optional PyneCore sidecar is intentionally absent in CI. Return a
   // deterministic offline response instead of letting a refused socket pollute
   // the console-error gate.
@@ -209,7 +226,7 @@ try {
       const match = (document.body.textContent ?? '').match(
         /(?:Loading verified history|Verified history) (\d+)\/(\d+) markets/,
       )
-      return Boolean(match && Number(match[1]) >= 20)
+      return Boolean(match && Number(match[1]) >= 60)
     },
     undefined,
     { timeout: 90_000 },
@@ -228,7 +245,7 @@ try {
       return 0
     }
   })
-  assert(storedHistory >= 20, `verified history was not persisted (${storedHistory} entries)`)
+  assert(storedHistory >= 30, `verified history was not persisted (${storedHistory} entries)`)
   await page.getByRole('button', { name: 'Stop the bot' }).click()
   console.log(`9/11 verified history hydrated and persisted: ${hydration}`)
 
@@ -239,6 +256,12 @@ try {
   await page.getByRole('button', { name: 'Walk forward' }).click()
   await page.getByText(/first 70% of the real bars/).waitFor({ timeout: 20_000 })
   console.log('10/11 real-bar backtest and walk-forward ran')
+
+  await openView(page, 'Setup')
+  const realData = page.getByLabel('Only trade markets with verified provider data')
+  assert(await realData.isChecked(), 'real-data mode should be on by default')
+  await realData.uncheck()
+  console.log('10a/11 real-data mode default checked; disabled for the deterministic desk fill')
 
   await openView(page, 'Agents')
   await page

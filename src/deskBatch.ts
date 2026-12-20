@@ -12,6 +12,7 @@ import type { BotConfig } from './bot'
 import type { Instrument } from './market'
 import { checkBotEntry, entriesToday, type RiskBlock, type RiskLimits } from './risk'
 import { scanMarkets } from './scan'
+import { marketState } from './session'
 import type { Proposal } from './settings'
 import { applyOrder, portfolioEquity, type Fill, type Portfolio } from './trade'
 import { optionIntrinsic } from './options'
@@ -30,6 +31,8 @@ export interface PrepareDeskBatchInput {
   now?: number
   /** Broker routing requires validated bars and a live quote. */
   requiresVerifiedHistory?: boolean
+  /** Paper real-data mode accepts a provider snapshot but not a simulated quote. */
+  requiresRealQuote?: boolean
   requiresLiveQuote?: boolean
   /** Full instrument list used to value existing holdings; defaults to `instruments`. */
   valuationInstruments?: Instrument[]
@@ -156,14 +159,25 @@ export async function prepareDeskBatch(
     (instrument) =>
       input.cfg.classes.includes(instrument.cls) &&
       instrument.price > 0 &&
+      marketState(instrument.cls, new Date(now)) === 'open' &&
       (!symbol || instrument.symbol === symbol),
   )
   if (eligible.length === 0) {
+    const closed = input.cfg.classes.filter((cls) => marketState(cls, new Date(now)) !== 'open')
     return {
       ok: false,
       error: symbol
-        ? `No verified long setup on ${symbol} right now.`
-        : 'No verified long setup across the enabled markets right now.',
+        ? `${symbol} is not open or has no valid price right now.`
+        : closed.length === input.cfg.classes.length
+          ? `Every enabled asset class is closed right now (${closed.join(', ')}).`
+          : 'No open enabled market has a valid price right now.',
+    }
+  }
+  const verifiedEligible = eligible.filter((instrument) => instrument.historyVerified).length
+  if (input.requiresVerifiedHistory && verifiedEligible === 0) {
+    return {
+      ok: false,
+      error: `No open enabled market has verified provider bars yet. Let verified-history hydration finish, or turn off real-data mode for research.`,
     }
   }
 
@@ -189,7 +203,7 @@ export async function prepareDeskBatch(
   const ranked = rankUniverseSetups(eligible, input.cfg, {
     symbol: symbol || undefined,
     limit: Math.min(300, Math.max(scanLimit * 2, 120)),
-    requireVerified: Boolean(symbol),
+    requireVerified: Boolean(symbol) || Boolean(input.requiresVerifiedHistory),
     preferVerified: !symbol,
     rows,
   })
@@ -197,8 +211,10 @@ export async function prepareDeskBatch(
     return {
       ok: false,
       error: symbol
-        ? `No verified long setup on ${symbol} right now.`
-        : 'No verified long setup across the enabled markets right now.',
+        ? `No long setup passed the desk filters on ${symbol} right now.`
+        : input.requiresVerifiedHistory
+          ? `No long setup passed the desk filters across ${verifiedEligible} verified open market${verifiedEligible === 1 ? '' : 's'} right now.`
+          : 'No long setup passed the desk filters across the enabled markets right now.',
     }
   }
 
@@ -282,6 +298,7 @@ export async function prepareDeskBatch(
       riskBlocks: (input.riskBlocks ?? []).filter((block) => block.code !== 'graduation'),
       now,
       requiresVerifiedHistory: input.requiresVerifiedHistory ?? false,
+      requiresRealQuote: input.requiresRealQuote ?? false,
       requiresLiveQuote: input.requiresLiveQuote ?? false,
     })
     if (gate) {

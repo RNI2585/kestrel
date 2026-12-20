@@ -63,6 +63,15 @@ describe('agent market questions', () => {
     expect(answer.answer).toContain('JPM')
   })
 
+  it('does not quote a day move without a verified prior close', () => {
+    const noPrev = { ...instrument(), prevCloseKnown: false }
+    const answer = answerAgentQuestion('atlas', 'What do you see?', context({ instrument: noPrev }))
+
+    expect(answer.answer).toMatch(/cannot quote a day move/i)
+    expect(answer.answer).not.toMatch(/0\.0% today/)
+    expect(answer.facts.find((fact) => fact.label === 'Day')?.value).toBe('Unavailable')
+  })
+
   it('rejects a strategy that does not cover the instrument class', () => {
     const answer = answerAgentQuestion(
       'atlas',

@@ -172,6 +172,47 @@ function earlyCloseFor(clock: NewYorkClock): boolean {
   return false
 }
 
+function energyHolidayFor(clock: NewYorkClock): Holiday | undefined {
+  const key = dayKey(clock.year, clock.month, clock.day)
+  // NYMEX energy closes on the full US holidays that shut the exchange. It
+  // trades on the other federal holidays and observes the same early closes as
+  // equities for Thanksgiving Friday, Christmas Eve and July 3.
+  return [
+    fixedHoliday(clock.year, 1, 1, 'New Year’s Day'),
+    fixedHoliday(clock.year, 7, 4, 'Independence Day'),
+    nthHoliday(clock.year, 11, 4, 4, 'Thanksgiving Day'),
+    fixedHoliday(clock.year, 12, 25, 'Christmas Day'),
+  ].find((holiday) => holiday.key === key)
+}
+
+interface EnergySession {
+  open: boolean
+  reason: 'open' | 'weekend' | 'holiday' | 'early-close' | 'break' | 'outside-session'
+  holiday?: string
+}
+
+function energySession(at: Date): EnergySession {
+  const clock = newYorkClock(at)
+  if (clock.weekday === 'Sat') return { open: false, reason: 'weekend' }
+  if (clock.weekday === 'Sun') {
+    return { open: clock.minutes >= 18 * 60, reason: 'outside-session' }
+  }
+  const holiday = energyHolidayFor(clock)
+  if (holiday) return { open: false, reason: 'holiday', holiday: holiday.name }
+  const earlyClose = earlyCloseFor(clock)
+  if (clock.weekday === 'Fri') {
+    const close = earlyClose ? 13 * 60 : 17 * 60
+    return { open: clock.minutes < close, reason: earlyClose ? 'early-close' : 'outside-session' }
+  }
+  if (earlyClose && clock.minutes >= 13 * 60 && clock.minutes < 18 * 60) {
+    return { open: false, reason: 'early-close' }
+  }
+  if (clock.minutes >= 17 * 60 && clock.minutes < 18 * 60) {
+    return { open: false, reason: 'break' }
+  }
+  return { open: true, reason: 'open' }
+}
+
 type StockReason = 'open' | 'weekend' | 'holiday' | 'early-close' | 'outside-session'
 
 interface StockSession {
@@ -198,9 +239,7 @@ export function marketState(cls: AssetClass, at: Date = new Date()): MarketState
   const { weekday, minutes } = newYorkClock(at)
 
   if (cls === 'Stocks') return stockSession(at).open ? 'open' : 'closed'
-  if (cls === 'Energy') {
-    return isWeekday(weekday) && minutes >= 9 * 60 && minutes < 17 * 60 ? 'open' : 'closed'
-  }
+  if (cls === 'Energy') return energySession(at).open ? 'open' : 'closed'
 
   // FX and metals run from Sunday 17:00 ET to Friday 17:00 ET.
   if (weekday === 'Sat') return 'closed'
@@ -220,7 +259,14 @@ export function closedNote(cls: AssetClass, at: Date = new Date()): string {
     }
     return 'US equities are outside the 09:30–16:00 ET cash session'
   }
-  if (cls === 'Energy') return 'Energy is outside the 09:00–17:00 ET session'
+  if (cls === 'Energy') {
+    const session = energySession(at)
+    if (session.reason === 'holiday') return `Energy futures are closed for ${session.holiday}`
+    if (session.reason === 'early-close') return 'Energy futures close early at 13:00 ET today'
+    if (session.reason === 'break')
+      return 'Energy futures are in the 17:00–18:00 ET maintenance break'
+    return 'Energy futures trade Sunday 18:00 through Friday 17:00 ET'
+  }
   return 'FX and metals are closed between Friday 17:00 and Sunday 17:00 ET'
 }
 
@@ -231,8 +277,14 @@ export function closedNote(cls: AssetClass, at: Date = new Date()): string {
  */
 export function quoteStale(ins: Instrument, now: number, maxAgeMs: number): boolean {
   if (!ins.live) return false
-  if (!ins.liveAt) return true
-  return now - ins.liveAt > maxAgeMs
+  const at = quoteTimestamp(ins)
+  if (!at) return true
+  return now - at > maxAgeMs
+}
+
+/** Provider print time when known, otherwise the time the quote was fetched. */
+export function quoteTimestamp(ins: Instrument): number | undefined {
+  return ins.providerAt ?? ins.liveAt
 }
 
 export function minutesAgo(ts: number, now: number): number {

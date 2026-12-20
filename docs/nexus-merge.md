@@ -71,11 +71,13 @@ market; set **Trades** to the requested batch size. `prepareDeskBatch` runs one
 broad scan over the universe, reuses those rows for ranking, then backtests the
 strongest rows and keeps the best long setup per market. Verified histories are
 tried first; when live bars are not ready, the scan falls back to the simulated
-tape so a paper desk can still prepare trades. Each setup card labels the tape it
-used as **Verified bars** or **Simulated bars**. `buildDeskProposal` sizes each
-leg from the strategy risk profile, divides the allocation budget across the
-configured position slots, and gives every setup agent stop/target levels and
-all five reviews.
+tape so a paper desk can still prepare trades. With real-data mode on, that
+fallback is disabled: the desk requires verified bars, an open session and a
+provider quote, and it never prepares an entry in a closed asset class. Each
+setup card labels the tape it used as **Verified bars** or **Simulated bars**.
+`buildDeskProposal` sizes each leg from the strategy risk profile, divides the
+allocation budget across the configured position slots, and gives every setup
+agent stop/target levels and all five reviews.
 
 While the batch is being prepared the launch panel shows a live desk wire: the scan and ranking
 phases, then all five agent cards with their verdicts and comments as each candidate is reviewed.
@@ -190,6 +192,7 @@ the answer switches to that instrument while keeping the current model context.
 - Written options reserve margin against the higher of strike and underlying
   spot, and short spot/option maintenance margin is marked live in the Account
   panel. A margin call or negative cash is flagged there.
+- The ticket and portfolio prefer a listed Yahoo option-chain mark (bid/ask midpoint, then last) when the contract matches the selected expiry; Black-Scholes remains the fallback when the chain is unavailable. The chain is proxied by the Worker because Yahoo blocks browser CORS.
 - The ticket shows model delta, gamma, theta and vega. Long paper options can be
   exercised early at intrinsic value; deep out-of-the-money exercise is refused.
 - Position cards offer close-half actions for long spot, short spot and option
@@ -240,7 +243,11 @@ The first three gaps from the original review are now closed:
    stock ranges still fall back to Yahoo because the public NYSE endpoint has no
    intraday series. A licensed intraday feed or a user-supplied bridge is still
    required for exchange-native intraday bars. FX and energy also use delayed
-   snapshots.
+   snapshots. Quote freshness now prefers a provider print timestamp when the
+   feed reports one, and energy follows the NYMEX Sunday 18:00–Friday 17:00 ET
+   futures calendar with a daily 17:00–18:00 break, exchange holidays and
+   13:00 ET early closes. A key-less Yahoo pricing WebSocket now streams stock,
+   energy and FX prints in front of the one-minute snapshot poller.
 3. **Broker reconciliation.** Accepted and partial broker orders are logged but
    not polled or cancelled. A reconciliation pass would close that operational
    gap.

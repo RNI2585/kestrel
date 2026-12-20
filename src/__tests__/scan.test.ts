@@ -24,4 +24,14 @@ describe('market scan', () => {
     expect(row.recommendation).toEqual(matchStrategyToMarket(market, DEFAULT_BOT))
     expect(row.votes.length).toBeGreaterThan(0)
   })
+
+  it('can restrict the scan to verified provider history', () => {
+    const simulated = instrument()
+    const verified = { ...instrument(), symbol: 'REAL', historyVerified: true }
+
+    expect(scanMarkets([simulated], DEFAULT_BOT, 'All', { requireVerified: true })).toHaveLength(0)
+    expect(
+      scanMarkets([simulated, verified], DEFAULT_BOT, 'All', { requireVerified: true }),
+    ).toHaveLength(1)
+  })
 })

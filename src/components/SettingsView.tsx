@@ -555,11 +555,20 @@ export default function SettingsView({
               onChange={(e) => onChangeSettings({ streamUrl: e.target.value })}
             />
           </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={settings.requireRealData}
+              onChange={(e) => onChangeSettings({ requireRealData: e.target.checked })}
+            />
+            <span>Only trade markets with verified provider data</span>
+          </label>
           <p className="hint">
-            Crypto already streams from Coinbase’s public ticker socket. Stocks and energy have no
-            key-less feed, so they stay simulated until an SSE bridge you run emits{' '}
-            {'{"symbol":"AAPL","price":228.4}'} events on this URL. Keep any provider key inside
-            that bridge — never in this field.
+            Crypto streams from Coinbase’s public ticker socket. Stocks, energy, metals and FX use
+            delayed provider snapshots. With real-data mode on, a new entry needs validated provider
+            bars and a provider quote; simulated markets stay visible for research but cannot be
+            traded. An SSE bridge on this URL can replace snapshots with streaming quotes; keep any
+            provider key inside that bridge — never in this field.
           </p>
         </section>
 

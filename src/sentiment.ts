@@ -1,3 +1,4 @@
+import { apiUrl } from './apiBase'
 import { cryptoSymbols, providerSymbol } from './market'
 
 export interface SentimentHeadline {
@@ -206,7 +207,7 @@ export async function fetchSentiment(
   options.signal?.addEventListener('abort', abort)
   let response: Response
   try {
-    response = await fetch(`/api/news?symbol=${encodeURIComponent(provider)}`, {
+    response = await fetch(apiUrl(`/api/news?symbol=${encodeURIComponent(provider)}`), {
       headers: { accept: 'application/json' },
       signal: controller.signal,
     })

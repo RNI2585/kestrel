@@ -96,6 +96,22 @@ describe('auto-desk batch preparation', () => {
     expect(sentimentLoader).toHaveBeenCalled()
   })
 
+  it('does not prepare a batch in a closed asset class', async () => {
+    const stock = instrument('Stocks', 'AAPL')
+    const result = await prepareDeskBatch({
+      instruments: [stock],
+      cfg: { ...DEFAULT_BOT, classes: ['Stocks'] },
+      portfolio: startingPortfolio(),
+      limits: DEFAULT_RISK_LIMITS,
+      requested: 1,
+      now: 1_700_000_000_000,
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toMatch(/Every enabled asset class is closed/i)
+  })
+
   it('caps the batch at the remaining position slots', async () => {
     const btc = instrument('Crypto', 'BTC')
     const eth = instrument('Crypto', 'ETH')
@@ -201,7 +217,7 @@ describe('auto-desk batch preparation', () => {
 
     expect(result.ok).toBe(false)
     if (result.ok) return
-    expect(result.error).toMatch(/No verified long setup/)
+    expect(result.error).toMatch(/No open enabled market has verified provider bars/i)
   })
 
   it('prefers verified bars and can reuse a cached broad scan', async () => {

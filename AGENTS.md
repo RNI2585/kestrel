@@ -47,9 +47,22 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
   consolidated snapshot for the header. The public endpoint has no intraday bars,
   so 5m–1D stocks use the Yahoo fallback. Do not describe that fallback as NYSE.
 - The bot hydrates verified 1D closes in a prioritized batch (up to 80 stocks and
-  80 crypto markets per pass). Keep the hydration pass sequential; a burst of
-  provider requests trips rate limits. Scans run on each market as it verifies,
-  and fresh daily series are persisted for 12 hours.
+  80 crypto markets per pass), preferring open sessions so a weekend desk still
+  has tradable crypto. Keep the hydration pass sequential; a burst of provider
+  requests trips rate limits. Scans run on each market as it verifies, and fresh
+  daily series are persisted for 12 hours.
+- `requireRealData` is on by default. It requires a provider quote and verified
+  bars for new paper entries; exits and covers are never blocked by that gate.
+  Broker-routed entries additionally require a streaming live quote.
+- Quote freshness uses the provider's print time when the feed reports it
+  (`providerAt`), falling back to the fetch time. Keep provider timestamps on
+  `QuoteUpdate`, `HistoryQuote` and `Instrument` so a delayed snapshot cannot
+  look fresh just because the browser just fetched it.
+- Energy follows the NYMEX futures calendar: Sunday 18:00 ET through Friday
+  17:00 ET with a daily 17:00–18:00 ET maintenance break, full closures for
+  New Year’s, Independence Day, Thanksgiving and Christmas, and 13:00 ET early
+  closes for the same days as equities. Do not use the cash-equity 09:30–16:00
+  window for WTI or natural gas.
 - Tests live in `src/__tests__/`. Prefer real code paths over mocks; the bridge
   smoke test and broker endpoint tests fake HTTP at the boundary.
 - Keep the five-agent review deterministic and independent of the bot's own
@@ -101,7 +114,8 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/catalogStore.ts` — six-hour local-storage cache of the venue directories and the Kraken pair registry, with validation and stale-cache startup; partial directories are kept but marked stale so failed venues retry on the next load; legacy caches without the pair registry are discarded.
 - `src/liveQuotes.ts` — one Nasdaq screener request quotes the full NYSE list, one Coinbase stats request quotes its USD products, and Kraken tickers are batched. Later sources override earlier ones, so Coinbase stays authoritative; the socket stream is filtered to Coinbase-listed products when the catalog is known.
 - `src/bot.ts` / `src/risk.ts` — strategies, sizing and the entry governor. Manual entries, shorts and written options pass through the same governor before placement.
-- `src/options.ts` — Black-Scholes paper marks, Greeks, intrinsic value, contract keys and full expiry labels. The option ledger, margin checks, early exercise and expiry settlement live in `src/trade.ts` and `App.tsx`.
+- `src/options.ts` — Black-Scholes fallback marks, Greeks, intrinsic value, contract keys and full expiry labels. The option ledger, margin checks, early exercise and expiry settlement live in `src/trade.ts` and `App.tsx`.
+- `src/optionChain.ts` — Yahoo option-chain client and short-lived mark cache. The ticket and portfolio use a listed bid/ask midpoint when the contract matches; Black-Scholes remains the fallback.
 - `src/exits.ts` — stops, targets and trailing stops attached to positions. `exitForFill` builds levels from the actual fill, keeping reviewed levels and the opening proposal id; `exitHit` and `trailExit` are side-aware for short books; `syncExits` in `App.tsx` applies both and keeps exits through partial closes.
 - `src/deskSync.ts` + `src/components/DeskSyncPanel.tsx` — optional, opt-in server snapshot sync. The browser holds the sync key; the Worker stores only its SHA-256 hash. Snapshots reuse `withoutSecrets`, are trimmed to export-sized arrays, and are pushed manually or on a 30-second timer.
 - `src/brokers.ts` — paper ledger and venue bridge client. An accepted venue order is reserved against the risk limits and a pending exit blocks a duplicate sell until the venue is reconciled. A missing or invalid broker configuration is a rejected order, not an unknown outcome, so it never creates a pending reconciliation.
@@ -112,7 +126,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/nyse.ts` — NYSE quote/history parser, daily fetch and stock snapshot poller; the bulk screener keeps a fifteen-minute last-good cache and backs off after failures.
 - `src/components` — Nexus-style horizontal tabs are rendered in `App.tsx`; the dock is the phone-only shortcut. `src/nexus-theme.css` is the current skin and loads after `src/styles.css`; `src/auth.css` loads last for the sign-in page; `OverviewPanel.tsx` is the default dashboard.
 - `src/verifiedHistory.ts` — validates provider bars, copies the close series onto an instrument, and keeps the OHLCV bars for OHLC-aware tools; this is what sets `historyVerified`.
-- `src/verifiedHistoryStore.ts` — bounded 12-hour local-storage persistence for verified daily series, keeping the newest 80 series and restoring them on reload.
+- `src/verifiedHistoryStore.ts` — IndexedDB-backed, 12-hour persistence for verified daily series. localStorage keeps a synchronous 80-series mirror for first paint, while IndexedDB keeps up to 500 series and is restored asynchronously. Both paths validate bars before applying them.
 - `src/chartDrawings.ts` — per-symbol drawing documents in local storage.
 - `src/chartViewportStore.ts` — per-symbol/range visible time window in local storage.
 - `src/components/VelaPriceChart.tsx` — Vela chart, studies, zoom, PNG, click-to-price, alerts at the picked level, drawing groups, toolbar state, viewport restore and the live position entry/stop/target levels plus P&L badge.
@@ -128,8 +142,10 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/components/VelaPriceChart.tsx` — lazy-loads `@luxalgo/vela`, wires the terminal feed, native SMA/EMA studies, plan and live-position lines, the current-trade P&L badge and the accessible price table. Keep the Vela attribution visible.
 - `src/velaBars.ts` / `src/velaFeed.ts` — convert tick history to OHLCV and stream forming bars into Vela without reloading the chart.
 - `src/csv.ts` — CSV escaping and browser download helper for desk exports.
+- `src/apiBase.ts` — resolves `/api/*` to the deployed Worker in native builds, because the APK WebView's local origin cannot serve same-origin proxies. Web builds keep relative paths; `VITE_APP_ORIGIN` overrides both.
+- `src/yahooStream.ts` — key-less Yahoo pricing WebSocket for stock, energy and FX prints. It decodes Yahoo's protobuf pricing frames, maps Yahoo tickers back to desk symbols, and falls back to the normal poller outside the session.
 - `src/feedHealth.ts` — shared feed-health shape used by Settings and the top bar.
-- `src/session.ts` — DST-aware US market sessions evaluated in America/New_York, with NYSE holidays and 13:00 ET half-days; unscheduled closures still need a provider notice. `quoteStale` gates external fills and `quoteAgeLabel` keeps the market badge honest about how old a snapshot is.
+- `src/session.ts` — DST-aware US market sessions evaluated in America/New_York, with NYSE holidays and 13:00 ET half-days; unscheduled closures still need a provider notice. `quoteStale` gates external fills and `quoteAgeLabel` keeps the market badge honest about how old a snapshot is; both prefer the provider print time when the feed supplies one. Energy follows the NYMEX Sunday 18:00–Friday 17:00 ET calendar with a daily 17:00–18:00 break, exchange holidays and early closes.
 - `src/watchlistStore.ts` + `MarketEngine.addStock` — user-added US tickers and pinned favourites persist locally, scoped to the active profile; added stocks register with the NYSE quote/history path. The watchlist lives in the Markets view, not the trading sidebar. `parseExtraStocks`/`parseFavorites` also validate backup entries.
 - `src/plans.ts` — public paid tiers; every tier is free during the beta.
 - `src/billing.ts` — provider-agnostic checkout state, Paddle/Paystack adapters and env guards. Provider return parameters are read with `readBillingReturn` but never grant entitlement; the claim endpoint verifies the reference. Only the mock provider can be canceled locally.
@@ -142,7 +158,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/components/Positions.tsx` / `WorkingOrders.tsx` — per-row actions plus explicit Close all / Cancel all controls; bulk actions still confirm before changing the ledger.
 - `src/components/InstrumentPicker.tsx` — searchable chart/alert/script market picker; renders at most 60 rows so the full catalog never becomes thousands of native options. `MarketEngine` replaces its `instruments` array after catalog additions so React sees the change.
 - `src/components/ScanPanel.tsx` — ranks the full catalog, supports symbol/name search, and renders the top 250 rows; the expensive full scan refreshes on a five-second clock rather than on every quote tick. `scanMarkets` reuses its strategy signals for the vote column and the recommendation.
-- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host, `/api/history`, `/api/nyse`, `/api/feed`, `/api/news` (Yahoo headline proxy), `/api/health`, `/api/billing/*` proxied through the `BILLING` service binding, and security headers. Deploy `kestrel-billing` before `kestrel` so the binding resolves.
+- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host, `/api/history`, `/api/nyse`, `/api/feed`, `/api/news` (Yahoo headline proxy), `/api/options` (Yahoo option chain with a cached cookie/crumb), `/api/health`, `/api/billing/*` proxied through the `BILLING` service binding, and security headers. Deploy `kestrel-billing` before `kestrel` so the binding resolves.
 - `public/landing/` — static marketing, pricing and legal pages served at `/landing/` for Paddle review.
 
 ## Billing backend

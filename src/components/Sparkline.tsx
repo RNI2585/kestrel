@@ -1,6 +1,14 @@
 import { useId } from 'react'
 
-export default function Sparkline({ data, color }: { data: number[]; color: string }) {
+export default function Sparkline({
+  data,
+  color,
+  synthetic = false,
+}: {
+  data: number[]
+  color: string
+  synthetic?: boolean
+}) {
   const gradientId = useId().replace(/:/g, '')
   const width = 64
   const height = 22
@@ -25,8 +33,9 @@ export default function Sparkline({ data, color }: { data: number[]; color: stri
       height={height}
       viewBox={`0 0 ${width} ${height}`}
       aria-hidden="true"
-      className="spark"
+      className={`spark${synthetic ? ' spark--synthetic' : ''}`}
     >
+      <title>{synthetic ? 'Simulated history' : 'Verified provider history'}</title>
       <defs>
         <linearGradient id={`spark-fill-${gradientId}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={color} stopOpacity="0.28" />

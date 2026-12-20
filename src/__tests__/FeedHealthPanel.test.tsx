@@ -15,6 +15,7 @@ function health(overrides: Partial<FeedHealth> = {}): FeedHealth {
     sources: [{ name: 'Coinbase', detail: '7 crypto pairs', at: 1_700_000_060_000 }],
     failed: [],
     stream: { state: 'live', detail: 'Streaming 7 crypto pairs', at: 1_700_000_000_000 },
+    equities: { state: 'live', detail: 'Streaming 20 stock symbols', at: 1_700_000_000_000 },
     bridge: { state: 'idle', detail: 'No bridge configured', at: 0 },
     bridgeConfigured: false,
     ...overrides,

@@ -85,6 +85,45 @@ describe('deploy worker', () => {
     expect(upstream).not.toHaveBeenCalled()
   })
 
+  it('proxies a Yahoo option chain with a cached cookie and crumb', async () => {
+    const upstream = vi.fn(async (url: RequestInfo | URL) => {
+      const href = String(url)
+      if (href.startsWith('https://fc.yahoo.com')) {
+        return new Response('', {
+          status: 404,
+          headers: { 'set-cookie': 'A3=test-cookie; Path=/; Domain=.yahoo.com' },
+        })
+      }
+      if (href.includes('/v1/test/getcrumb')) return new Response('testcrumb')
+      return Response.json({ optionChain: { result: [{ expirationDates: [1_797_984_000] }] } })
+    })
+    vi.stubGlobal('fetch', upstream)
+    const response = await worker.fetch(
+      new Request('https://app.test/api/options?symbol=AAPL&expiry=1797984000'),
+      env,
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers.get('access-control-allow-origin')).toBe('*')
+    await expect(response.json()).resolves.toEqual({
+      optionChain: { result: [{ expirationDates: [1_797_984_000] }] },
+    })
+    const optionsCall = String(upstream.mock.calls[upstream.mock.calls.length - 1]?.[0])
+    expect(optionsCall).toContain('query2.finance.yahoo.com/v7/finance/options/AAPL')
+    expect(optionsCall).toContain('crumb=testcrumb')
+    expect(optionsCall).toContain('date=1797984000')
+  })
+
+  it('rejects an invalid options symbol before calling upstream', async () => {
+    const upstream = vi.fn()
+    vi.stubGlobal('fetch', upstream)
+    const response = await worker.fetch(
+      new Request('https://app.test/api/options?symbol=<script>'),
+      env,
+    )
+    expect(response.status).toBe(400)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
   it('proxies the billing paths through the service binding', async () => {
     const billing = {
       fetch: vi.fn(async (request: Request) => {

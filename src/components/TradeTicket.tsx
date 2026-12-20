@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   FEE,
   OPTION_MULTIPLIER,
@@ -22,6 +22,7 @@ import type { StrategyId } from '../bot'
 import { reviewSummary, type ProposalReview } from '../agents'
 import type { IndicatorReading } from '../trade'
 import { optionContractLabel, optionGreeksFor, optionKey, optionMark } from '../options'
+import { fetchOptionChain, providerMark, rememberChain, type OptionChain } from '../optionChain'
 
 type TradeMethod = 'spot' | 'call' | 'put'
 
@@ -36,6 +37,8 @@ interface Props {
   maxQuoteAgeSec: number
   /** The routed venue is the one saved for this instrument's asset class. */
   remembered: boolean
+  /** Real-data mode blocks new paper entries without verified bars and a provider quote. */
+  requireRealData?: boolean
   /** A price clicked on the chart; each pick opens a limit order at that level. */
   pickedPrice?: { price: number; at: number } | null
   recommendation: {
@@ -86,6 +89,7 @@ export default function TradeTicket({
   activeBrokerId,
   maxQuoteAgeSec,
   remembered,
+  requireRealData = false,
   pickedPrice,
   recommendation,
   onRoute,
@@ -101,6 +105,8 @@ export default function TradeTicket({
   const [limitText, setLimitText] = useState(() => instrument.price.toFixed(instrument.dp))
   const [strikeText, setStrikeText] = useState(() => instrument.price.toFixed(instrument.dp))
   const [expiryDays, setExpiryDays] = useState(7)
+  const [chain, setChain] = useState<OptionChain | null>(null)
+  const [chainStatus, setChainStatus] = useState<'idle' | 'loading' | 'live' | 'model'>('idle')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
@@ -110,6 +116,12 @@ export default function TradeTicket({
     takeProfit: number
     rr: number
   } | null>(null)
+
+  const markOption = useCallback(
+    (next: OptionContract): number =>
+      providerMark(chain, next) ?? optionMark(next, instrument.price, instrument.vol),
+    [chain, instrument.price, instrument.vol],
+  )
 
   useEffect(() => {
     setError('')
@@ -144,16 +156,26 @@ export default function TradeTicket({
         Math.floor(Date.now() / dayMs) * dayMs + Math.max(1, Math.round(expiryDays)) * dayMs
       setStrikeText(pickedPrice.price.toFixed(instrument.dp))
       setLimitText(
-        optionMark(
-          { type: method === 'put' ? 'put' : 'call', strike: pickedPrice.price, expiry },
-          instrument.price,
-          instrument.vol,
-        ).toFixed(4),
+        markOption({
+          underlying: instrument.symbol,
+          type: method === 'put' ? 'put' : 'call',
+          strike: pickedPrice.price,
+          expiry,
+        }).toFixed(4),
       )
     }
     setError('')
     setNotice('')
-  }, [pickedPrice, instrument.dp, instrument.price, instrument.vol, method, expiryDays])
+  }, [
+    pickedPrice,
+    instrument.dp,
+    instrument.price,
+    instrument.symbol,
+    instrument.vol,
+    markOption,
+    method,
+    expiryDays,
+  ])
 
   const lastSymbolRef = useRef(instrument.symbol)
   useEffect(() => {
@@ -168,22 +190,27 @@ export default function TradeTicket({
     setLimitText(
       method === 'spot'
         ? nextStrike.toFixed(instrument.dp)
-        : optionMark(
-            {
-              type: method === 'put' ? 'put' : 'call',
-              strike: nextStrike,
-              expiry: nextExpiry,
-            },
-            instrument.price,
-            instrument.vol,
-          ).toFixed(4),
+        : markOption({
+            underlying: instrument.symbol,
+            type: method === 'put' ? 'put' : 'call',
+            strike: nextStrike,
+            expiry: nextExpiry,
+          }).toFixed(4),
     )
     setStrikeText(nextStrike.toFixed(instrument.dp))
     setError('')
     setNotice('')
     setReviews(null)
     setLevels(null)
-  }, [instrument.symbol, instrument.price, instrument.dp, instrument.vol, method, expiryDays])
+  }, [
+    instrument.symbol,
+    instrument.price,
+    instrument.dp,
+    instrument.vol,
+    markOption,
+    method,
+    expiryDays,
+  ])
 
   const activeConn =
     connections.find((c) => c.id === activeBrokerId) ?? connections[0] ?? paperConnection()
@@ -193,8 +220,10 @@ export default function TradeTicket({
       ? instrument.symbol
       : venueSymbol(activeConn.kind, instrument.symbol)
   const blocked = Boolean(activeConn.kind !== 'paper' && !activePair)
-  const quoteCurrent = instrument.live && !quoteStale(instrument, Date.now(), maxQuoteAgeSec * 1000)
-  const quoteBlocked = type === 'market' && activeConn.kind !== 'paper' && !quoteCurrent
+  const quoteFresh = instrument.live && !quoteStale(instrument, Date.now(), maxQuoteAgeSec * 1000)
+  const quoteLive = quoteFresh && instrument.quoteKind !== 'snapshot'
+  const quoteCurrent = quoteLive
+  const quoteBlocked = type === 'market' && activeConn.kind !== 'paper' && !quoteLive
 
   const qty = Number(qtyText)
   const validQty = Number.isFinite(qty) && qty > 0 ? qty : 0
@@ -213,12 +242,77 @@ export default function TradeTicket({
     strike: validStrike || instrument.price,
     expiry,
   }
-  const premium =
-    isOption && validStrike ? optionMark(contract, instrument.price, instrument.vol) : 0
+
+  useEffect(() => {
+    if (!isOption) {
+      setChain(null)
+      setChainStatus('idle')
+      return
+    }
+    const controller = new AbortController()
+    const load = async () => {
+      setChainStatus('loading')
+      try {
+        let next = await fetchOptionChain(instrument.symbol, expiry, controller.signal)
+        if (!next && !controller.signal.aborted) {
+          next = await fetchOptionChain(instrument.symbol, undefined, controller.signal)
+        }
+        if (controller.signal.aborted) return
+        if (next) {
+          rememberChain(next)
+          setChain(next)
+          setChainStatus('live')
+        } else {
+          setChain(null)
+          setChainStatus('model')
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setChain(null)
+          setChainStatus('model')
+        }
+      }
+    }
+    void load()
+    const id = window.setInterval(() => void load(), 60_000)
+    return () => {
+      controller.abort()
+      window.clearInterval(id)
+    }
+  }, [isOption, instrument.symbol, expiry])
+
+  const expiryAdjustedRef = useRef('')
+  useEffect(() => {
+    if (!isOption || !chain || chain.expiries.length === 0) return
+    const key = `${instrument.symbol}:${method}`
+    if (expiryAdjustedRef.current === key) return
+    if (chain.expiries.some((value) => Math.abs(value - expiry) < dayMs / 2)) {
+      expiryAdjustedRef.current = key
+      return
+    }
+    const next = chain.expiries.find((value) => value >= Date.now() - dayMs) ?? chain.expiries[0]
+    if (!next) return
+    expiryAdjustedRef.current = key
+    const days = Math.max(1, Math.round((next - Math.floor(Date.now() / dayMs) * dayMs) / dayMs))
+    if (days !== expiryDays) setExpiryDays(days)
+  }, [chain, isOption, instrument.symbol, method, expiry, expiryDays, dayMs])
+  const premium = isOption && validStrike ? markOption(contract) : 0
   const optionHolding = isOption ? options[optionKey(contract)] : undefined
   const greeks =
     isOption && validStrike ? optionGreeksFor(contract, instrument.price, instrument.vol) : null
   const isSpotShort = method === 'spot' && direction === 'short'
+  const openingEntry = isOption
+    ? side === 'buy'
+      ? optionHolding?.side !== 'short'
+      : optionHolding?.side !== 'long'
+    : isSpotShort
+      ? side === 'sell'
+      : side === 'buy'
+  const dataBlocked =
+    requireRealData &&
+    activeConn.kind === 'paper' &&
+    openingEntry &&
+    (!instrument.live || !recommendation.verifiedHistory)
   const fillPrice = isOption
     ? type === 'limit' && validLimit
       ? validLimit
@@ -295,11 +389,9 @@ export default function TradeTicket({
     const nextExpiry =
       Math.floor(Date.now() / dayMs) * dayMs + Math.max(1, Math.round(nextExpiryDays)) * dayMs
     setLimitText(
-      optionMark(
-        { ...contract, type: nextType, strike: nextStrike, expiry: nextExpiry },
-        instrument.price,
-        instrument.vol,
-      ).toFixed(4),
+      markOption({ ...contract, type: nextType, strike: nextStrike, expiry: nextExpiry }).toFixed(
+        4,
+      ),
     )
   }
 
@@ -313,6 +405,12 @@ export default function TradeTicket({
     if (pending) return
     if (blocked) {
       setError(`${activeConn.label} does not list ${instrument.symbol}. Pick another venue.`)
+      return
+    }
+    if (dataBlocked) {
+      setError(
+        'Real-data mode needs verified provider bars and a provider quote before opening this position.',
+      )
       return
     }
     if (!validQty) {
@@ -399,9 +497,7 @@ export default function TradeTicket({
                     ...contract,
                     type: item === 'put' ? 'put' : 'call',
                   }
-                  setLimitText(
-                    optionMark(nextContract, instrument.price, instrument.vol).toFixed(4),
-                  )
+                  setLimitText(markOption(nextContract).toFixed(4))
                 }
               }
             }}
@@ -568,8 +664,13 @@ export default function TradeTicket({
             </div>
           </label>
           <p className="ticket__option-note">
-            Model-priced paper {optionType}. Premium {price(premium, 4)} per unit ·{' '}
-            {OPTION_MULTIPLIER}× multiplier.{' '}
+            {chainStatus === 'live'
+              ? `Yahoo Finance chain · ${chain?.quotes.length ?? 0} contracts.`
+              : chainStatus === 'loading'
+                ? 'Loading the Yahoo option chain…'
+                : 'Yahoo chain unavailable — using Black-Scholes.'}{' '}
+            Paper {optionType} premium {price(premium, 4)} per unit · {OPTION_MULTIPLIER}×
+            multiplier.{' '}
             {side === 'buy'
               ? optionHolding?.side === 'short'
                 ? 'Covering a written contract closes the assignment risk.'
@@ -596,16 +697,8 @@ export default function TradeTicket({
           </div>
           {[-2, -1, 0, 1, 2].map((offset) => {
             const strike = Number((instrument.price * (1 + offset * 0.01)).toFixed(instrument.dp))
-            const call = optionMark(
-              { ...contract, type: 'call', strike },
-              instrument.price,
-              instrument.vol,
-            )
-            const put = optionMark(
-              { ...contract, type: 'put', strike },
-              instrument.price,
-              instrument.vol,
-            )
+            const call = markOption({ ...contract, type: 'call', strike })
+            const put = markOption({ ...contract, type: 'put', strike })
             return (
               <div className="option-chain__row" key={offset}>
                 <button
@@ -766,7 +859,7 @@ export default function TradeTicket({
 
       <p className="ticket__hint">
         {isOption
-          ? `Paper ${optionType} · ${optionContractLabel(contract)} · marked from ${instrument.symbol} at ${price(instrument.price, instrument.dp)} · 2 bps commission`
+          ? `Model-priced paper ${optionType} · ${optionContractLabel(contract)} · model mark from ${instrument.symbol} at ${price(instrument.price, instrument.dp)} · 2 bps commission`
           : isSpotShort
             ? `Short ${side === 'sell' ? 'sale' : 'cover'} at ${price(instrument.price, instrument.dp)} · 2 bps commission · paper ledger`
             : type === 'limit'
@@ -776,9 +869,11 @@ export default function TradeTicket({
               : `Fill at ${price(instrument.price, instrument.dp)} · 2 basis points commission · ${
                   quoteCurrent
                     ? `Live · ${instrument.source ?? 'provider'}`
-                    : instrument.live
-                      ? `Stale · ${instrument.source ?? 'provider'}`
-                      : 'Simulated quote'
+                    : instrument.quoteKind === 'snapshot'
+                      ? `Snapshot · ${instrument.source ?? 'provider'} (not streaming)`
+                      : instrument.live
+                        ? `Stale · ${instrument.source ?? 'provider'}`
+                        : 'Simulated quote'
                 }`}
       </p>
 
@@ -816,6 +911,13 @@ export default function TradeTicket({
         <p className="ticket__route ticket__route--warn">
           {activeConn.label} does not list {instrument.symbol}. It trades{' '}
           {activeDef.coverage.replace(/\.$/, '')}. Pick the paper ledger or another venue above.
+        </p>
+      )}
+      {dataBlocked && (
+        <p className="ticket__route ticket__route--warn">
+          Real-data mode is on. This market has{' '}
+          {!instrument.live ? 'only a simulated quote' : 'no verified provider bars'}, so new
+          entries are disabled. Turn it off in Settings to research simulated markets.
         </p>
       )}
 
@@ -868,6 +970,7 @@ export default function TradeTicket({
           pending ||
           blocked ||
           quoteBlocked ||
+          dataBlocked ||
           ((isOption || isSpotShort) && activeConn.kind !== 'paper')
         }
       >

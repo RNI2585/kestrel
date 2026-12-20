@@ -53,7 +53,8 @@ import {
   type WorkingOrder,
   validExitLevels,
 } from './trade'
-import { optionContractLabel, optionIntrinsic, optionKey, optionMark } from './options'
+import { optionContractLabel, optionIntrinsic, optionKey } from './options'
+import { fetchOptionChain, optionMarkWithProvider, rememberChain } from './optionChain'
 import { roundTrips, tradeStats } from './analytics'
 import {
   PAPER_BROKER_ID,
@@ -85,7 +86,11 @@ import {
 import { loadCatalogCache, saveCatalogCache } from './catalogStore'
 import { fetchHistoricalCandles, isHistorySymbol, previousSessionClose } from './historicalBars'
 import { MIN_VERIFIED_BARS, applyVerifiedHistory } from './verifiedHistory'
-import { restoreVerifiedHistory, saveVerifiedHistory } from './verifiedHistoryStore'
+import {
+  restoreVerifiedHistory,
+  restoreVerifiedHistoryAsync,
+  saveVerifiedHistory,
+} from './verifiedHistoryStore'
 import type { FeedHealth } from './feedHealth'
 import {
   activateMockPlan,
@@ -119,7 +124,7 @@ import {
   type DayAnchor,
   type RiskBlock,
 } from './risk'
-import { closedNote, marketState, quoteAgeLabel, quoteStale } from './session'
+import { closedNote, marketState, quoteAgeLabel, quoteStale, quoteTimestamp } from './session'
 import { noteOnce, type AuditEvent, type AuditKind } from './audit'
 import type { EquityPoint } from './timeline'
 import {
@@ -228,6 +233,7 @@ import {
 import { catchUp, humanSpan, requestWakeLock, TICK_MS } from './scheduler'
 import { loadDeskSync, pushDeskSync, saveDeskSync } from './deskSync'
 import { startBridgeStream, startCoinbaseStream, type StreamStatus } from './quoteStream'
+import { startYahooStream } from './yahooStream'
 import {
   loadBrokerReconciliation,
   saveBrokerReconciliation,
@@ -557,6 +563,13 @@ export default function App() {
   useEffect(() => {
     if (instrumentCount === 0) return
     if (restoreVerifiedHistory(engine) > 0) setNow(Date.now())
+    let cancelled = false
+    void restoreVerifiedHistoryAsync(engine).then((restored) => {
+      if (!cancelled && restored > 0) setNow(Date.now())
+    })
+    return () => {
+      cancelled = true
+    }
   }, [engine, instrumentCount])
 
   // Watchlist stock sparklines should show NYSE daily bars, not the simulated tape.
@@ -636,6 +649,7 @@ export default function App() {
           // the real last close so the header and chart cannot quote two prices.
           instrument.price = last.close
           instrument.prevClose = previousSessionClose(result.bars) ?? previous?.close ?? last.open
+          instrument.prevCloseKnown = true
           instrument.base = last.close
         }
         if (
@@ -647,8 +661,8 @@ export default function App() {
           engine.applyLive({ [selected]: result.quote })
         }
         if (
-          range === '1M' &&
           instrument &&
+          result.timeframe === '1D' &&
           result.bars.length >= MIN_VERIFIED_BARS &&
           applyVerifiedHistory(instrument, result)
         ) {
@@ -701,9 +715,11 @@ export default function App() {
             ? 0
             : ins.symbol === selectedRef.current
               ? 1
-              : ins.catalogRank === undefined
+              : marketState(ins.cls) === 'open'
                 ? 2
-                : 3
+                : ins.catalogRank === undefined
+                  ? 3
+                  : 4
         return priority(a) - priority(b) || (a.catalogRank ?? 10_000) - (b.catalogRank ?? 10_000)
       })
     const quota: Record<AssetClass, number> = {
@@ -901,9 +917,9 @@ export default function App() {
     }
   }, [engine, catalogRefresh])
 
-  // Live quotes: crypto from Coinbase, spot metals from gold-api and the daily
-  // FX fix from open.er-api, all key-less and open to the browser. Stocks and
-  // energy have no such feed, so they keep the simulated tape.
+  // Live quotes: crypto from Coinbase, spot metals from gold-api, the daily FX
+  // fix from open.er-api, stocks from NYSE and energy from Yahoo. Markets with
+  // no provider quote keep the simulated tape and are labelled as such.
   useEffect(() => {
     let cancelled = false
     const pull = async () => {
@@ -927,8 +943,8 @@ export default function App() {
   }, [engine, feedNonce])
 
   // A real stream sits in front of that poll: Coinbase's public ticker socket
-  // pushes crypto as it trades, and an SSE bridge you run yourself can cover
-  // stocks and energy, which have no key-less feed the browser may call.
+  // pushes crypto as it trades, and an SSE bridge you run yourself can replace
+  // the delayed provider snapshots with streaming quotes.
   const [streamStatus, setStreamStatus] = useState<StreamStatus>({
     state: 'idle',
     detail: 'Not connected yet',
@@ -937,6 +953,11 @@ export default function App() {
   const [bridgeStatus, setBridgeStatus] = useState<StreamStatus>({
     state: 'idle',
     detail: 'No bridge configured',
+    at: 0,
+  })
+  const [equityStatus, setEquityStatus] = useState<StreamStatus>({
+    state: 'idle',
+    detail: 'Not connected yet',
     at: 0,
   })
   /** Quotes that arrived between two flushes, applied in one batch. */
@@ -973,11 +994,56 @@ export default function App() {
           onStatus: setBridgeStatus,
         })
       : () => {}
+    const preferredDesk = [selected, ...heldSymbols]
+    const equitySymbols = [
+      ...new Set([
+        ...preferredDesk,
+        ...engine.instruments
+          .filter((instrument) => instrument.cls === 'Stocks' || instrument.cls === 'Energy')
+          .sort((a, b) => (a.catalogRank ?? -1) - (b.catalogRank ?? -1))
+          .map((instrument) => instrument.symbol),
+      ]),
+    ].slice(0, 200)
+    const stopEquity = startYahooStream(equitySymbols, {
+      onQuotes: push,
+      onStatus: setEquityStatus,
+    })
     return () => {
       stopSocket()
       stopBridge()
+      stopEquity()
     }
   }, [settings.streamUrl, feedNonce, engine.instruments, selected, heldSymbolsKey])
+
+  // Held option marks use the same provider chain as the ticket. Fetching the
+  // exact expiry keeps portfolio equity from drifting onto the model.
+  const optionHoldingsKey = Object.values(optionsOf(portfolio))
+    .filter((holding) => holding.expiry > Date.now())
+    .map((holding) => `${holding.underlying}|${holding.expiry}`)
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .sort()
+    .slice(0, 6)
+    .join(',')
+  useEffect(() => {
+    if (!optionHoldingsKey) return
+    const controller = new AbortController()
+    const pull = () => {
+      for (const key of optionHoldingsKey.split(',')) {
+        const [underlying, expiry] = key.split('|')
+        void fetchOptionChain(underlying, Number(expiry), controller.signal)
+          .then((chain) => {
+            if (chain) rememberChain(chain)
+          })
+          .catch(() => {})
+      }
+    }
+    pull()
+    const id = window.setInterval(pull, 4 * 60_000)
+    return () => {
+      controller.abort()
+      window.clearInterval(id)
+    }
+  }, [optionHoldingsKey])
 
   // Applied on a short clock rather than per frame, so a busy tape cannot
   // cause a render per trade.
@@ -1073,7 +1139,7 @@ export default function App() {
         (symbol) => engine.get(symbol)?.price,
         (contract) => {
           const underlying = engine.get(contract.underlying)
-          return underlying ? optionMark(contract, underlying.price, underlying.vol) : 0
+          return underlying ? optionMarkWithProvider(contract, underlying.price, underlying.vol) : 0
         },
       )
       const riskBudget = (equity * risk.riskPct) / 100
@@ -1185,7 +1251,7 @@ export default function App() {
         (symbol) => engine.get(symbol)?.price,
         (contract) => {
           const underlying = engine.get(contract.underlying)
-          return underlying ? optionMark(contract, underlying.price, underlying.vol) : 0
+          return underlying ? optionMarkWithProvider(contract, underlying.price, underlying.vol) : 0
         },
       ),
     [engine],
@@ -1214,7 +1280,7 @@ export default function App() {
       for (const holding of Object.values(optionsOf(pf))) {
         const underlying = engine.get(holding.underlying)
         const mark = underlying
-          ? optionMark(holding, underlying.price, underlying.vol)
+          ? optionMarkWithProvider(holding, underlying.price, underlying.vol)
           : holding.avgPremium
         add(underlying?.cls ?? 'unknown', holding.qty * Math.max(0, mark) * OPTION_MULTIPLIER)
         positions += 1
@@ -1271,7 +1337,7 @@ export default function App() {
       const entry = contract
         ? type === 'limit' && limit > 0
           ? limit
-          : optionMark(contract, ins.price, ins.vol)
+          : optionMarkWithProvider(contract, ins.price, ins.vol)
         : type === 'limit' && limit > 0
           ? limit
           : ins.price
@@ -1362,6 +1428,7 @@ export default function App() {
       const proposedNotional = reviewed.qty * reviewed.price * (reviewed.multiplier ?? 1)
       const venue = brokersRef.current.find((broker) => broker.id === activeBrokerRef.current)
       const routedToVenue = Boolean(venue && venue.kind !== 'paper')
+      const requireReal = settingsRef.current.requireRealData
       return checkBotEntry({
         instrument: ins,
         proposedNotional,
@@ -1374,7 +1441,8 @@ export default function App() {
         limits: settingsRef.current.limits,
         riskBlocks: riskBlocksRef.current.filter((block) => block.code !== 'graduation'),
         now: Date.now(),
-        requiresVerifiedHistory: routedToVenue,
+        requiresVerifiedHistory: routedToVenue || requireReal,
+        requiresRealQuote: requireReal,
         requiresLiveQuote: routedToVenue,
         allowClosedSession: !routedToVenue,
         allowStaleQuote: !routedToVenue,
@@ -1437,7 +1505,8 @@ export default function App() {
           requested,
           symbol: rawSymbol,
           now,
-          requiresVerifiedHistory: routedToVenue,
+          requiresVerifiedHistory: routedToVenue || settingsRef.current.requireRealData,
+          requiresRealQuote: settingsRef.current.requireRealData,
           requiresLiveQuote: routedToVenue,
           paperExecution: !routedToVenue,
           mandates: settingsRef.current.mandates,
@@ -2101,7 +2170,7 @@ export default function App() {
       }
       if (marketState(ins.cls) !== 'open') continue
       if (quoteStale(ins, Date.now(), settingsRef.current.limits.maxQuoteAgeSec * 1000)) continue
-      const market = option ? optionMark(option, ins.price, ins.vol) : ins.price
+      const market = option ? optionMarkWithProvider(option, ins.price, ins.vol) : ins.price
       if (!(market > 0)) continue
       const dp = option ? 4 : ins.dp
       let exit = armed
@@ -2349,7 +2418,9 @@ export default function App() {
         limits: settingsRef.current.limits,
         riskBlocks: blocks,
         now: scannedAt,
-        requiresVerifiedHistory: Boolean(venue && venue.kind !== 'paper'),
+        requiresVerifiedHistory:
+          Boolean(venue && venue.kind !== 'paper') || settingsRef.current.requireRealData,
+        requiresRealQuote: settingsRef.current.requireRealData,
         requiresLiveQuote: Boolean(venue && venue.kind !== 'paper'),
       })
       if (gate) {
@@ -2471,7 +2542,9 @@ export default function App() {
           if (order.proposalId) settleAgentOpinion(order.proposalId, 'expired')
           return { ...order, status: 'cancelled', note: 'Contract expired before the limit filled' }
         }
-        const market = order.option ? optionMark(order.option, ins.price, ins.vol) : ins.price
+        const market = order.option
+          ? optionMarkWithProvider(order.option, ins.price, ins.vol)
+          : ins.price
         const dp = order.option ? 4 : ins.dp
         if (!limitReached(order, market)) return order
         if (!validExitLevels(order.side, market, order.stopLoss, order.takeProfit)) {
@@ -2710,7 +2783,7 @@ export default function App() {
 
   const markOptionContract = (contract: OptionContract): number => {
     const underlying = engine.get(contract.underlying)
-    return underlying ? optionMark(contract, underlying.price, underlying.vol) : 0
+    return underlying ? optionMarkWithProvider(contract, underlying.price, underlying.vol) : 0
   }
 
   const holdingRows: { instrument: Instrument; holding: Holding; value: number }[] = []
@@ -2881,14 +2954,19 @@ export default function App() {
       `Coverage — ${streams} streaming, ${snapshots} snapshots, ${engine.instruments.length - quoted.length} simulated`,
     )
     lines.push(`Crypto stream — ${streamStatus.detail}`)
+    lines.push(`Stocks & energy stream — ${equityStatus.detail}`)
     if (settings.streamUrl.trim()) lines.push(`Your bridge — ${bridgeStatus.detail}`)
     lines.push(
-      'US stocks use NYSE snapshots and daily history; energy stays simulated until your bridge publishes it.',
+      'US stocks use the NYSE directory plus the Yahoo pricing stream; energy uses the Yahoo pricing stream. Metals and FX remain delayed provider fixes, not tick streams.',
     )
     return lines.join('\n')
   })()
-  const feedFailed = quoteFeed.failed.length + (streamStatus.state === 'error' ? 1 : 0)
-  const feedLive = quoteFeed.live > 0 || streamStatus.state === 'live'
+  const feedFailed =
+    quoteFeed.failed.length +
+    (streamStatus.state === 'error' ? 1 : 0) +
+    (equityStatus.state === 'error' ? 1 : 0)
+  const feedLive =
+    quoteFeed.live > 0 || streamStatus.state === 'live' || equityStatus.state === 'live'
   const feedBadge =
     activeBrokerConn.kind !== 'paper'
       ? `${activeBrokerConn.label} linked`
@@ -2919,6 +2997,7 @@ export default function App() {
     sources: quoteFeed.sources,
     failed: quoteFeed.failed,
     stream: streamStatus,
+    equities: equityStatus,
     bridge: bridgeStatus,
     bridgeConfigured: Boolean(settings.streamUrl.trim()),
   }
@@ -3043,14 +3122,14 @@ export default function App() {
       const routedExternally = activeBrokerConn.kind !== 'paper'
       if (type === 'market' && routedExternally) {
         const maxAge = settingsRef.current.limits.maxQuoteAgeSec * 1000
-        if (!ins.live || quoteStale(ins, Date.now(), maxAge)) {
+        if (!ins.live || ins.quoteKind === 'snapshot' || quoteStale(ins, Date.now(), maxAge)) {
           return {
             ok: false,
-            error: 'A fresh live quote is required before sending an order to this broker.',
+            error:
+              'A fresh streaming live quote is required before sending an order to this broker.',
           }
         }
       }
-
       if (type === 'limit') {
         if (!Number.isFinite(limit) || limit <= 0) {
           return { ok: false, error: 'Enter a limit price above zero.' }
@@ -3110,7 +3189,7 @@ export default function App() {
           strike: intent.strike,
           expiry: intent.expiry,
         }
-        const premium = optionMark(contract, ins.price, ins.vol)
+        const premium = optionMarkWithProvider(contract, ins.price, ins.vol)
         if (!(premium > 0)) {
           return {
             ok: false,
@@ -3571,7 +3650,8 @@ export default function App() {
           limits: settingsRef.current.limits,
           riskBlocks: riskBlocksRef.current.filter((block) => block.code !== 'graduation'),
           now,
-          requiresVerifiedHistory: routedToVenue,
+          requiresVerifiedHistory: routedToVenue || settingsRef.current.requireRealData,
+          requiresRealQuote: settingsRef.current.requireRealData,
           requiresLiveQuote: routedToVenue,
         })
         if (gate) {
@@ -4119,7 +4199,9 @@ export default function App() {
             limits: settingsRef.current.limits,
             riskBlocks: riskBlocksRef.current,
             now,
-            requiresVerifiedHistory: Boolean(venue && venue.kind !== 'paper'),
+            requiresVerifiedHistory:
+              Boolean(venue && venue.kind !== 'paper') || settingsRef.current.requireRealData,
+            requiresRealQuote: settingsRef.current.requireRealData,
             requiresLiveQuote: Boolean(venue && venue.kind !== 'paper'),
           })
           if (gate) {
@@ -5034,6 +5116,7 @@ export default function App() {
   }
 
   const change = changePct(instrument)
+  const changeTone = change === null ? '' : change >= 0 ? 'up' : 'down'
   const sessionStart = equitySeries[0]?.t ?? now
   const rangePoints = CHART_RANGES.find((r) => r.id === range)?.points ?? 288
   const held = portfolio.holdings[instrument.symbol]
@@ -5440,9 +5523,9 @@ export default function App() {
                                 ? `${instrument.source} ${
                                     instrument.quoteKind === 'snapshot' ? 'snapshot' : 'quote'
                                   } · updated ${clockTime(
-                                    instrument.liveAt ?? now,
+                                    quoteTimestamp(instrument) ?? now,
                                   )} (${quoteAgeLabel(
-                                    instrument.liveAt,
+                                    quoteTimestamp(instrument),
                                     now,
                                   )}); chart history is ${chartHistoryVerified ? 'verified' : 'simulated'}`
                                 : chartAnchored
@@ -5453,7 +5536,7 @@ export default function App() {
                             {instrument.live
                               ? `${instrument.quoteKind === 'snapshot' ? 'Snapshot' : 'Live'} · ${
                                   instrument.source
-                                } · ${quoteAgeLabel(instrument.liveAt, now)}`
+                                } · ${quoteAgeLabel(quoteTimestamp(instrument), now)}`
                               : chartAnchored
                                 ? 'Simulated tape · real close'
                                 : 'Simulated'}
@@ -5467,14 +5550,11 @@ export default function App() {
                         <h1>{instrument.symbol}</h1>
                       </div>
                       <div className="market__quote">
-                        <span
-                          className={`market__price ${change >= 0 ? 'up' : 'down'}`}
-                          key={instrument.price}
-                        >
+                        <span className={`market__price ${changeTone}`} key={instrument.price}>
                           {fmtPrice(instrument.price, instrument.dp)}
                         </span>
-                        <span className={`market__chg ${change >= 0 ? 'up' : 'down'}`}>
-                          {signedPct(change)} today
+                        <span className={`market__chg ${changeTone}`}>
+                          {change === null ? '—' : `${signedPct(change)} today`}
                         </span>
                       </div>
                     </div>
@@ -5496,7 +5576,7 @@ export default function App() {
                       </span>
                       <span>
                         C{' '}
-                        <b className={change >= 0 ? 'up' : 'down'}>
+                        <b className={changeTone}>
                           {fmtPrice(lastChartBar?.close ?? instrument.price, instrument.dp)}
                         </b>
                       </span>
@@ -5595,7 +5675,11 @@ export default function App() {
                     <dl className="market__stats">
                       <div>
                         <dt>Prev close</dt>
-                        <dd>{fmtPrice(instrument.prevClose, instrument.dp)}</dd>
+                        <dd>
+                          {instrument.prevCloseKnown === false
+                            ? '—'
+                            : fmtPrice(instrument.prevClose, instrument.dp)}
+                        </dd>
                       </div>
                       <div>
                         <dt>{range} high</dt>
@@ -5626,6 +5710,7 @@ export default function App() {
                       activeBrokerId={activeBrokerConn.id}
                       maxQuoteAgeSec={settings.limits.maxQuoteAgeSec}
                       remembered={routes[instrument.cls] === activeBrokerConn.id}
+                      requireRealData={settings.requireRealData}
                       recommendation={ticketRecommendation}
                       pickedPrice={chartPick}
                       onRoute={routeBroker}
@@ -5688,6 +5773,7 @@ export default function App() {
                 <ScanPanel
                   instruments={engine.instruments}
                   bot={bot}
+                  requireVerified={settings.requireRealData}
                   onOpen={(symbol) => {
                     setSelected(symbol)
                     setView('trade')

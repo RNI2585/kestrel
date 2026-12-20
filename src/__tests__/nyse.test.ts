@@ -70,6 +70,13 @@ describe('NYSE market data', () => {
     })
   })
 
+  it('keeps the provider print time when the quote block reports one', () => {
+    const printed = Date.UTC(2026, 11, 14, 14, 55)
+    const quote = parseNyseQuote({ ...raw, quote: { ...raw.quote, time: printed / 1000 } }, now)
+    expect(quote?.providerAt).toBe(printed)
+    expect(quote?.at).toBe(now)
+  })
+
   it('derives the prior session when NYSE repeats the last close as prev', () => {
     const quote = parseNyseQuote({ ...raw, quote: { ...raw.quote, prev: raw.quote.last } }, now)
     expect(quote?.prevClose).toBe(299.4)

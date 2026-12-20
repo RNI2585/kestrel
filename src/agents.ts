@@ -19,6 +19,7 @@ import {
 } from './bot'
 import { runBacktest } from './backtest'
 import { scanMarkets, type ScanRow } from './scan'
+import { quoteTimestamp } from './session'
 
 export type ReviewVerdict = 'approve' | 'revise' | 'reject'
 
@@ -391,9 +392,19 @@ function instrumentFor(proposal: Proposal, instruments: Instrument[]): Instrumen
   return instruments.find((item) => item.symbol === proposal.symbol)
 }
 
+function dayChangeKnown(instrument: Instrument | undefined): boolean {
+  return Boolean(instrument && instrument.prevCloseKnown !== false && instrument.prevClose > 0)
+}
+
 function dayChangePct(instrument: Instrument | undefined): number {
-  if (!instrument || instrument.prevClose <= 0) return 0
+  if (!dayChangeKnown(instrument) || !instrument) return 0
   return ((instrument.price - instrument.prevClose) / instrument.prevClose) * 100
+}
+
+function dayMoveText(instrument: Instrument | undefined, change: number): string {
+  return dayChangeKnown(instrument)
+    ? `${change >= 0 ? '+' : ''}${change.toFixed(1)}% today`
+    : 'no verified prior close'
 }
 
 function dayRangePosition(instrument: Instrument | undefined): number {
@@ -510,7 +521,11 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
             agent,
             'approve',
             82,
-            `The ${direction} thesis is consistent with the tape: last ${instrument.price.toFixed(2)} vs prior close ${instrument.prevClose.toFixed(2)}${strategy ? ` under ${strategy.name}` : ''}.`,
+            `The ${direction} thesis is consistent with the tape: last ${instrument.price.toFixed(2)}${
+              instrument.prevCloseKnown === false
+                ? ' with no verified prior close'
+                : ` vs prior close ${instrument.prevClose.toFixed(2)}`
+            }${strategy ? ` under ${strategy.name}` : ''}.`,
             now,
           ),
         )
@@ -660,10 +675,12 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
   {
     const agent = AGENTS[3]
     const change = dayChangePct(instrument)
+    const changeKnown = dayChangeKnown(instrument)
     const rangePos = dayRangePosition(instrument)
     const crowding = direction === 'long' ? change : -change
     const trendContinuation =
       trendStrategy &&
+      changeKnown &&
       rangePos > mandates.taurusTrendMinRangePct &&
       change > -1 &&
       change <= mandates.taurusTrendMaxDayMovePct
@@ -673,7 +690,7 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
         : -ctx.sentiment.score
       : 0
     const newsHeadline = ctx.sentiment?.headlines[0]?.title
-    if (Math.abs(change) > mandates.taurusMaxDayMovePct) {
+    if (changeKnown && Math.abs(change) > mandates.taurusMaxDayMovePct) {
       opinions.push(
         review(
           agent,
@@ -737,7 +754,7 @@ export function buildProposalReviews(proposal: Proposal, ctx: ReviewContext): Pr
           agent,
           'approve',
           62,
-          `Crowd positioning is balanced (${rangePos.toFixed(0)}% of range, ${change >= 0 ? '+' : ''}${change.toFixed(1)}% today). Nothing contradicts the ${direction}.`,
+          `Crowd positioning is balanced (${rangePos.toFixed(0)}% of range, ${dayMoveText(instrument, change)}). Nothing contradicts the ${direction}.`,
           now,
         ),
       )
@@ -912,6 +929,7 @@ export function answerAgentQuestion(
   const target = entry * (1 + ctx.risk.takeProfitPct / 100)
   const rr = ctx.risk.stopLossPct > 0 ? ctx.risk.takeProfitPct / ctx.risk.stopLossPct : 0
   const change = dayChangePct(instrument)
+  const changeKnown = dayChangeKnown(instrument)
   const rangePos = dayRangePosition(instrument)
   const recent = instrument.history.slice(-60)
   const rangePct =
@@ -922,7 +940,7 @@ export function answerAgentQuestion(
   const riskDistance = Math.abs(entry - stop)
   const size = riskDistance > 0 ? budget / riskDistance : 0
   const age = instrument.live
-    ? Math.max(0, Math.round((Date.now() - (instrument.liveAt ?? 0)) / 1000))
+    ? Math.max(0, Math.round((Date.now() - (quoteTimestamp(instrument) ?? 0)) / 1000))
     : null
   const fresh = instrument.live && age !== null && age <= ctx.maxQuoteAgeSec
   const price = entry.toFixed(instrument.dp)
@@ -963,19 +981,22 @@ export function answerAgentQuestion(
         [...baseFacts, { label: 'Observations', value: String(instrument.history.length) }],
       )
     }
-    const direction = change >= 0 ? 'up' : 'down'
+    const direction = changeKnown ? (change >= 0 ? 'up' : 'down') : 'flat'
     const tone =
       rangePct > 8
         ? `The ${rangePct.toFixed(1)}% recent range is wide, so this is volatility rather than a clean trend.`
         : `The ${rangePct.toFixed(1)}% recent range is contained enough to read.`
+    const move = changeKnown
+      ? `${instrument.symbol} is ${direction} ${Math.abs(change).toFixed(1)}% today at ${price}.`
+      : `${instrument.symbol} is at ${price}; I cannot quote a day move without a verified prior close.`
     return build(
       rangePct > 8 ? 62 : 82,
-      `${instrument.symbol} is ${direction} ${Math.abs(change).toFixed(1)}% today at ${price}. ${tone} ${strategy.name} covers ${instrument.cls}, and the history is ${instrument.historyVerified ? 'verified' : 'simulated'}.`,
+      `${move} ${tone} ${strategy.name} covers ${instrument.cls}, and the history is ${instrument.historyVerified ? 'verified' : 'simulated'}.`,
       [
         ...baseFacts,
         {
           label: 'Day',
-          value: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`,
+          value: changeKnown ? `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` : 'Unavailable',
         },
         { label: 'Range', value: `${rangePct.toFixed(1)}%` },
         {
@@ -1002,7 +1023,7 @@ export function answerAgentQuestion(
       )
     }
     const stretch =
-      change > mandates.taurusMaxDayMovePct
+      changeKnown && change > mandates.taurusMaxDayMovePct
         ? `The +${change.toFixed(1)}% move is extended; a limit near ${fmt(entry - (entry - stop) * 0.35)} or a pullback is cleaner than chasing.`
         : `A market entry is coherent if you accept the ${ctx.risk.stopLossPct}% stop.`
     return build(
@@ -1057,31 +1078,44 @@ export function answerAgentQuestion(
   }
 
   if (agent.id === 'taurus') {
+    const dayText = changeKnown
+      ? `${change >= 0 ? '+' : ''}${change.toFixed(1)}% day`
+      : 'no verified prior close'
     const stretched =
-      Math.abs(change) > mandates.taurusMaxDayMovePct ||
+      (changeKnown && Math.abs(change) > mandates.taurusMaxDayMovePct) ||
       rangePos > mandates.taurusRangeEdgePct ||
       rangePos < 100 - mandates.taurusRangeEdgePct
     if (ctx.sentiment && Math.abs(ctx.sentiment.score) >= mandates.sentimentThreshold) {
       const headline = ctx.sentiment.headlines[0]?.title
       return build(
         Math.abs(ctx.sentiment.score) >= 0.6 ? 72 : 64,
-        `${ctx.sentiment.source} reads ${ctx.sentiment.label} (${ctx.sentiment.score.toFixed(2)})${headline ? `: “${headline}”` : ''}. Price is at ${rangePos.toFixed(0)}% of its range with a ${change >= 0 ? '+' : ''}${change.toFixed(1)}% day, so the headline tone and the tape ${stretched ? 'are in tension' : 'broadly agree'}.`,
+        `${ctx.sentiment.source} reads ${ctx.sentiment.label} (${ctx.sentiment.score.toFixed(2)})${headline ? `: “${headline}”` : ''}. Price is at ${rangePos.toFixed(0)}% of its range with ${dayText}, so the headline tone and the tape ${stretched ? 'are in tension' : 'broadly agree'}.`,
         [
           ...baseFacts,
-          { label: 'Day', value: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` },
+          {
+            label: 'Day',
+            value: changeKnown ? `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` : 'Unavailable',
+          },
           { label: 'Range position', value: `${rangePos.toFixed(0)}%` },
           { label: 'News tone', value: `${ctx.sentiment.label} ${ctx.sentiment.score.toFixed(2)}` },
         ],
       )
     }
     if (stretched) {
-      const crowd = change > 0 ? 'long' : 'short'
+      const crowd = changeKnown ? (change > 0 ? 'long' : 'short') : 'unknown'
       return build(
         68,
-        `${instrument.symbol} has moved ${change >= 0 ? '+' : ''}${change.toFixed(1)}% today and sits at ${rangePos.toFixed(0)}% of its recent range. The crowd is one-sided ${crowd}; a fresh long is late. No current headline feed is available, so this is a price-only read.`,
+        `${instrument.symbol} sits at ${rangePos.toFixed(0)}% of its recent range with ${dayText}. ${
+          changeKnown
+            ? `The crowd is one-sided ${crowd}; a fresh long is late.`
+            : 'Without a verified prior close I cannot read the day crowd; the range edge alone makes a fresh long late.'
+        } No current headline feed is available, so this is a price-only read.`,
         [
           ...baseFacts,
-          { label: 'Day', value: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` },
+          {
+            label: 'Day',
+            value: changeKnown ? `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` : 'Unavailable',
+          },
           { label: 'Range position', value: `${rangePos.toFixed(0)}%` },
           { label: 'Crowding', value: crowd },
         ],
@@ -1089,10 +1123,13 @@ export function answerAgentQuestion(
     }
     return build(
       62,
-      `${instrument.symbol} is at ${rangePos.toFixed(0)}% of its recent range with a ${change >= 0 ? '+' : ''}${change.toFixed(1)}% day. Crowd positioning is balanced; nothing contradicts a long. No current headline feed is available, so this is a price-only read.`,
+      `${instrument.symbol} is at ${rangePos.toFixed(0)}% of its recent range with ${dayText}. Crowd positioning is balanced; nothing contradicts a long. No current headline feed is available, so this is a price-only read.`,
       [
         ...baseFacts,
-        { label: 'Day', value: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` },
+        {
+          label: 'Day',
+          value: changeKnown ? `${change >= 0 ? '+' : ''}${change.toFixed(2)}%` : 'Unavailable',
+        },
         { label: 'Range position', value: `${rangePos.toFixed(0)}%` },
         { label: 'Crowding', value: 'Balanced' },
       ],

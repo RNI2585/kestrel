@@ -32,10 +32,15 @@ export interface Settings {
   /** Tunable thresholds for the five-agent review. */
   mandates: AgentMandates
   /**
-   * An SSE bridge that streams quotes for markets with no key-less feed —
-   * stocks and energy. Empty means the poller and the simulated tape.
+   * An SSE bridge that streams quotes for markets with no key-less feed.
+   * Empty means provider snapshots where available and the simulated tape elsewhere.
    */
   streamUrl: string
+  /**
+   * When on, new entries require validated provider bars and a real provider
+   * quote. Simulated markets remain visible for research but cannot be traded.
+   */
+  requireRealData: boolean
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -44,6 +49,7 @@ export const DEFAULT_SETTINGS: Settings = {
   limits: DEFAULT_RISK_LIMITS,
   mandates: DEFAULT_AGENT_MANDATES,
   streamUrl: '',
+  requireRealData: true,
 }
 
 const SETTINGS_KEY = 'kestrel.settings.v1'
@@ -84,6 +90,10 @@ export function parseSettings(stored: unknown): Settings {
     limits: clampLimits(source.limits),
     mandates: clampMandates(source.mandates),
     streamUrl: typeof source.streamUrl === 'string' ? source.streamUrl.trim().slice(0, 400) : '',
+    requireRealData:
+      typeof source.requireRealData === 'boolean'
+        ? source.requireRealData
+        : DEFAULT_SETTINGS.requireRealData,
   }
 }
 

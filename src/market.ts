@@ -22,6 +22,8 @@ export interface Instrument {
   dp: number
   price: number
   prevClose: number
+  /** True only when `prevClose` came from a provider, not the synthetic seed. */
+  prevCloseKnown?: boolean
   history: number[]
   vol: number
   base: number
@@ -31,6 +33,8 @@ export interface Instrument {
   source?: string
   /** When the live price was last applied. */
   liveAt?: number
+  /** Provider timestamp for the last price, when the feed reports one. */
+  providerAt?: number
   /** A streaming feed or a delayed provider snapshot. */
   quoteKind?: QuoteKind
   /** True only when history came from a validated historical market-data feed. */
@@ -57,6 +61,8 @@ export interface CatalogAsset {
   dp?: number
   source: string
   rank?: number
+  /** Provider print time when the directory carries one. */
+  providerAt?: number
 }
 
 /** One live price a feed returns, already normalised to US dollars. */
@@ -66,6 +72,8 @@ export interface QuoteUpdate {
   prevClose?: number
   source: string
   at: number
+  /** When the provider says the print happened, if it differs from fetch time. */
+  providerAt?: number
   /** Defaults to a streaming quote when omitted. */
   kind?: QuoteKind
 }
@@ -210,6 +218,7 @@ function makeInstrument(d: InstrumentDef): Instrument {
     dp,
     price: history[history.length - 1],
     prevClose: history[0],
+    prevCloseKnown: false,
     history,
     vol: d.vol,
     base: d.base,
@@ -267,10 +276,12 @@ export class MarketEngine {
         instrument.price = asset.price
         instrument.prevClose =
           asset.prevClose && asset.prevClose > 0 ? asset.prevClose : asset.price
+        instrument.prevCloseKnown = Boolean(asset.prevClose && asset.prevClose > 0)
         instrument.live = true
         instrument.quoteKind = 'snapshot'
         instrument.source = asset.source
         instrument.liveAt = Date.now()
+        instrument.providerAt = asset.providerAt ?? instrument.liveAt
       }
       instrument.catalogRank = asset.rank
       instrument.providerSymbol = provider
@@ -337,9 +348,29 @@ export class MarketEngine {
       const ratio = quote.price / ins.price
       if (!Number.isFinite(ratio) || ratio <= 0) continue
       if (firstLive) {
-        ins.history = ins.history.map((p) => p * ratio)
-        ins.prevClose =
-          quote.prevClose && quote.prevClose > 0 ? quote.prevClose : ins.prevClose * ratio
+        if (ins.historyVerified) {
+          // A provider series is already real; append the live print instead
+          // of rescaling every historical close.
+          if (ins.history[ins.history.length - 1] !== quote.price) {
+            ins.history.push(quote.price)
+            if (ins.history.length > HISTORY) ins.history.shift()
+          }
+        } else {
+          ins.history = ins.history.map((p) => p * ratio)
+          if (quote.prevClose && quote.prevClose > 0) {
+            ins.prevClose = quote.prevClose
+            ins.prevCloseKnown = true
+          } else {
+            // Keep the synthetic reference only for display continuity; the
+            // change percentage stays hidden until a provider supplies one.
+            ins.prevClose *= ratio
+            ins.prevCloseKnown = false
+          }
+        }
+        if (quote.prevClose && quote.prevClose > 0) {
+          ins.prevClose = quote.prevClose
+          ins.prevCloseKnown = true
+        }
       } else {
         // Keep appending real quotes after the initial anchor. Rescaling the
         // whole series on every update would preserve its returns and leave the
@@ -348,13 +379,22 @@ export class MarketEngine {
           ins.history.push(quote.price)
           if (ins.history.length > HISTORY) ins.history.shift()
         }
-        if (quote.prevClose && quote.prevClose > 0) ins.prevClose = quote.prevClose
+        if (quote.prevClose && quote.prevClose > 0) {
+          ins.prevClose = quote.prevClose
+          ins.prevCloseKnown = true
+        }
       }
       ins.price = quote.price
       ins.base = quote.price
       ins.live = true
       ins.source = quote.source
       ins.liveAt = quote.at
+      ins.providerAt =
+        Number.isFinite(quote.providerAt) &&
+        (quote.providerAt ?? 0) > 0 &&
+        (quote.providerAt ?? 0) <= Date.now() + 30_000
+          ? quote.providerAt
+          : quote.at
       ins.quoteKind = quote.kind ?? 'stream'
       applied += 1
     }
@@ -377,7 +417,8 @@ export class MarketEngine {
   }
 }
 
-export function changePct(ins: Instrument): number {
+export function changePct(ins: Instrument): number | null {
+  if (ins.prevCloseKnown === false || !(ins.prevClose > 0)) return null
   return ((ins.price - ins.prevClose) / ins.prevClose) * 100
 }
 

@@ -1,10 +1,12 @@
 /** @vitest-environment jsdom */
+import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { MarketEngine, type Instrument } from '../market'
 import {
   MAX_STORED_SERIES,
   clearVerifiedHistory,
   restoreVerifiedHistory,
+  restoreVerifiedHistoryAsync,
   saveVerifiedHistory,
 } from '../verifiedHistoryStore'
 import { MAX_BOT_BARS } from '../verifiedHistory'
@@ -88,6 +90,30 @@ describe('verified history persistence', () => {
     expect(restoreVerifiedHistory(engine)).toBe(0)
   })
 
+  it('restores the wider IndexedDB set after the localStorage mirror is gone', async () => {
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase('kestrel.verifiedHistory')
+      request.onsuccess = () => resolve()
+      request.onerror = () => resolve()
+      request.onblocked = () => resolve()
+    })
+    const ins = instrument()
+    const series = bars()
+    saveVerifiedHistory(ins, { bars: series, source: 'Yahoo Finance', timeframe: '1D' })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    localStorage.removeItem('kestrel.verifiedHistory.v1')
+
+    const target = instrument()
+    const engine = {
+      instruments: [target],
+      get: (symbol: string) => (symbol === target.symbol ? target : undefined),
+    } as MarketEngine
+    expect(restoreVerifiedHistory(engine)).toBe(0)
+    expect(await restoreVerifiedHistoryAsync(engine)).toBe(1)
+    expect(target.historyVerified).toBe(true)
+    expect(target.history).toHaveLength(series.length)
+  })
+
   it('keeps only the newest bounded number of series', () => {
     for (let index = 0; index < MAX_STORED_SERIES + 10; index++) {
       saveVerifiedHistory(
@@ -108,6 +134,16 @@ describe('verified history persistence', () => {
         bars: bars(10),
         source: 'Yahoo Finance',
         timeframe: '1D',
+      }),
+    ).toBe(false)
+  })
+
+  it('does not persist intraday bars as the daily bot series', () => {
+    expect(
+      saveVerifiedHistory(instrument(), {
+        bars: bars(),
+        source: 'Yahoo Finance',
+        timeframe: '5m',
       }),
     ).toBe(false)
   })

@@ -1,3 +1,4 @@
+import { apiUrl } from './apiBase'
 import { deskSymbol, type CatalogAsset } from './market'
 
 /**
@@ -22,7 +23,7 @@ const KRAKEN_PAIRS = new Map<string, string>()
 const COINBASE_SYMBOLS = new Set<string>()
 
 function feedProxyBase(): string {
-  return import.meta.env.VITE_FEED_PROXY?.trim() || FEED_PATH
+  return import.meta.env.VITE_FEED_PROXY?.trim() || apiUrl(FEED_PATH)
 }
 
 async function getJson(url: string, ms = FEED_TIMEOUT_MS): Promise<unknown> {
@@ -63,6 +64,13 @@ function signedNum(value: unknown): number | null {
 
 function money(value: unknown): number | null {
   return num(text(value).replace(/[$,%]/g, ''))
+}
+
+function timestamp(value: unknown): number | undefined {
+  const numeric = typeof value === 'number' ? value : Number(value)
+  if (Number.isFinite(numeric) && numeric > 0) return numeric < 1e12 ? numeric * 1000 : numeric
+  const parsed = Date.parse(text(value))
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
 function symbol(value: unknown): string {
@@ -128,6 +136,9 @@ export function parseNyseCatalog(raw: unknown): CatalogAsset[] {
     if (price === null) continue
     const change = signedNum(item.netchange)
     const prevClose = change === null ? undefined : Math.max(0.01, price - change)
+    const providerAt = timestamp(
+      item.lastTradeTimestamp ?? item.lasttradetime ?? item.lastTradeTime ?? item.tradeTime,
+    )
     seen.add(symbolName)
     assets.push({
       symbol: symbolName,
@@ -138,6 +149,7 @@ export function parseNyseCatalog(raw: unknown): CatalogAsset[] {
       dp: price < 1 ? 4 : 2,
       source: 'NYSE',
       rank: assets.length,
+      providerAt,
     })
   }
   return assets

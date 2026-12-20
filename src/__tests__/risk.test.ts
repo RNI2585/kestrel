@@ -194,6 +194,45 @@ describe('evaluateRisk', () => {
       ).toContain('snapshot quote')
     })
 
+    it('requires a provider quote in real-data paper mode', () => {
+      expect(
+        checkBotEntry({
+          ...entryInput,
+          instrument: { ...entryInstrument, historyVerified: true },
+          requiresRealQuote: true,
+        })?.reason,
+      ).toContain('simulated quote')
+
+      const snapshot: Instrument = {
+        ...entryInstrument,
+        historyVerified: true,
+        live: true,
+        liveAt: entryInput.now,
+        quoteKind: 'snapshot',
+      }
+      expect(
+        checkBotEntry({
+          ...entryInput,
+          instrument: snapshot,
+          requiresRealQuote: true,
+          allowStaleQuote: true,
+        }),
+      ).toBeNull()
+    })
+
+    it('never uses real-data gates to trap an exit', () => {
+      expect(
+        checkBotEntry({
+          ...entryInput,
+          opensPosition: false,
+          instrument: { ...entryInstrument, historyVerified: false, live: false },
+          requiresVerifiedHistory: true,
+          requiresRealQuote: true,
+          requiresLiveQuote: true,
+        }),
+      ).toBeNull()
+    })
+
     it('refuses buys while the instrument market is closed', () => {
       const stock: Instrument = { ...entryInstrument, symbol: 'AAPL', cls: 'Stocks' }
       const gate = checkBotEntry({

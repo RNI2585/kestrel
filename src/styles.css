@@ -11008,3 +11008,8 @@ button.agents__step.is-active {
   color: var(--bone);
   background: var(--panel-2);
 }
+
+.spark--synthetic {
+  opacity: 0.32;
+  stroke-dasharray: 2 2;
+}

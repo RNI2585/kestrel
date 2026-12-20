@@ -17,7 +17,10 @@ type Recommendation = {
   indicators: IndicatorReading[]
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 const instrument = (liveAt: number, live = true): Instrument => ({
   symbol: 'AAPL',
@@ -89,6 +92,79 @@ describe('broker order quote safeguards', () => {
     const { container } = renderTicket(instrument(0, false))
 
     expect(screen.getByText(/Simulated quote/)).toBeTruthy()
+    expect((container.querySelector('.submit') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('labels a delayed provider print as a snapshot, not a live quote', () => {
+    const snapshot = { ...instrument(Date.now()), quoteKind: 'snapshot' as const }
+    renderTicket(snapshot, null, {
+      strategy: null,
+      dir: 0,
+      reason: 'Warming up',
+      regime: 'Warming up',
+      verifiedHistory: true,
+      indicators: [],
+    })
+
+    expect(screen.getByText(/Snapshot · Test feed/)).toBeTruthy()
+    expect(screen.queryByText(/Live · Test feed/)).toBeNull()
+  })
+
+  it('blocks a written option without verified provider data', () => {
+    const paper = paperConnection()
+    const { container } = render(
+      <TradeTicket
+        instrument={instrument(Date.now())}
+        cash={1000}
+        connections={[paper]}
+        activeBrokerId={paper.id}
+        maxQuoteAgeSec={180}
+        remembered={false}
+        requireRealData
+        recommendation={{
+          strategy: null,
+          dir: 0,
+          reason: 'Warming up',
+          regime: 'Warming up',
+          verifiedHistory: false,
+          indicators: [],
+        }}
+        onRoute={vi.fn()}
+        onSubmit={vi.fn(async () => ({ ok: true as const }))}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Write' }))
+    expect(screen.getByText(/Real-data mode is on/)).toBeTruthy()
+    expect((container.querySelector('.submit') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('blocks paper entries without provider data in real-data mode', () => {
+    const paper = paperConnection()
+    const { container } = render(
+      <TradeTicket
+        instrument={instrument(0, false)}
+        cash={1000}
+        connections={[paper]}
+        activeBrokerId={paper.id}
+        maxQuoteAgeSec={180}
+        remembered={false}
+        requireRealData
+        recommendation={{
+          strategy: null,
+          dir: 0,
+          reason: 'Warming up',
+          regime: 'Warming up',
+          verifiedHistory: false,
+          indicators: [],
+        }}
+        onRoute={vi.fn()}
+        onSubmit={vi.fn(async () => ({ ok: true as const }))}
+      />,
+    )
+
+    expect(screen.getByText(/Real-data mode is on/)).toBeTruthy()
     expect((container.querySelector('.submit') as HTMLButtonElement).disabled).toBe(true)
   })
 })
@@ -227,6 +303,34 @@ describe('multi-method ticket', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Write' }))
     fireEvent.click(screen.getByRole('button', { name: 'Put' }))
     expect(screen.getByRole('button', { name: 'Write' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('uses a matching Yahoo chain mark for the premium', async () => {
+    const dayMs = 24 * 60 * 60 * 1000
+    const expiry = Math.floor(Date.now() / dayMs) * dayMs + 7 * dayMs
+    const upstream = vi.fn(async () =>
+      Response.json({
+        optionChain: {
+          result: [
+            {
+              expirationDates: [expiry / 1000],
+              options: [
+                {
+                  expirationDate: expiry / 1000,
+                  calls: [{ strike: 200, bid: 1, ask: 1.2, lastPrice: 1.1 }],
+                  puts: [{ strike: 200, bid: 0.8, ask: 1, lastPrice: 0.9 }],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    )
+    vi.stubGlobal('fetch', upstream)
+    renderTicket(instrument(Date.now()))
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    await screen.findByText(/Yahoo Finance chain/)
+    expect(screen.getByText(/Paper call premium 1.1000/)).toBeTruthy()
   })
 
   it('shows an option chain and sends a limit premium for an option', async () => {

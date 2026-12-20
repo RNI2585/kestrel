@@ -210,7 +210,7 @@ export default function PositionCard({
                   <dd>
                     {option.side} {option.qty} @ {price(option.avgPremium, 4)}
                     <em className={`kv__aside ${pnl >= 0 ? 'up' : 'down'}`}>
-                      mark {price(option.mark, 4)} · {pnl >= 0 ? '+' : '−'}
+                      model mark {price(option.mark, 4)} · {pnl >= 0 ? '+' : '−'}
                       {money(Math.abs(pnl))} ({pnlPct >= 0 ? '+' : '−'}
                       {Math.abs(pnlPct).toFixed(2)}%)
                       {option.exit
