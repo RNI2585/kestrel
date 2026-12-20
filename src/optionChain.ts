@@ -43,7 +43,6 @@ interface YahooOptionResult {
   options?: YahooOptionBlock[]
 }
 
-const chains = new Map<string, OptionChain>()
 const marks = new Map<string, { mark: number; at: number }>()
 
 function positive(value: unknown): number | null {
@@ -119,23 +118,96 @@ export function parseOptionChain(
   }
 }
 
-/** Returns the provider mark for a contract, or undefined when it is not listed. */
-export function providerMark(
+/** Returns the listed quote for a contract, or undefined when it is not listed. */
+export function providerQuote(
   chain: OptionChain | null,
   contract: OptionContract,
-): number | undefined {
+): OptionQuote | undefined {
   if (!chain) return undefined
-  const match = chain.quotes.find(
+  return chain.quotes.find(
     (quote) =>
       quote.type === contract.type &&
       quote.strike === optionStrike(contract.strike) &&
       Math.abs(quote.expiry - contract.expiry) < 12 * 60 * 60_000,
   )
+}
+
+/** Returns the provider mark for a contract, or undefined when it is not listed. */
+export function providerMark(
+  chain: OptionChain | null,
+  contract: OptionContract,
+): number | undefined {
+  const match = providerQuote(chain, contract)
   return match ? quoteMark(match) : undefined
 }
 
+/** Provider implied volatility as a decimal, when Yahoo supplies it. */
+export function providerImpliedVolatility(
+  chain: OptionChain | null,
+  contract: OptionContract,
+): number | undefined {
+  return providerQuote(chain, contract)?.impliedVolatility
+}
+
+export interface OptionLiquidityWarning {
+  level: 'warning' | 'blocked'
+  message: string
+}
+
+/** Flags unlisted contracts, missing sides and unusually wide option spreads. */
+export function optionLiquidityWarning(
+  chain: OptionChain | null,
+  contract: OptionContract,
+  side: 'buy' | 'sell',
+): OptionLiquidityWarning | null {
+  if (!chain) return null
+  const quote = providerQuote(chain, contract)
+  if (!quote) {
+    return {
+      level: 'warning',
+      message:
+        'This strike and expiry are not listed in the Yahoo chain; the paper fill uses Black-Scholes.',
+    }
+  }
+  const spread = quote.ask - quote.bid
+  const spreadPct = quote.bid > 0 ? spread / quote.bid : Number.POSITIVE_INFINITY
+  if (side === 'sell' && !(quote.bid > 0)) {
+    return {
+      level: 'blocked',
+      message: 'No listed bid for this contract; choose another strike or expiry.',
+    }
+  }
+  if (side === 'buy' && !(quote.ask > 0)) {
+    return {
+      level: 'blocked',
+      message: 'No listed ask for this contract; choose another strike or expiry.',
+    }
+  }
+  if (quote.bid > 0 && spreadPct > 1) {
+    return {
+      level: 'blocked',
+      message: 'The bid/ask spread exceeds 100%; choose a more liquid contract.',
+    }
+  }
+  if (!(quote.bid > 0)) {
+    return {
+      level: 'warning',
+      message: 'The contract has no bid; the paper mark falls back to its last trade.',
+    }
+  }
+  if (spreadPct > 0.5) {
+    return {
+      level: 'warning',
+      message: `Wide bid/ask spread (${(spreadPct * 100).toFixed(0)}%); check the mark before sending.`,
+    }
+  }
+  if ((quote.volume ?? 0) === 0 && (quote.openInterest ?? 0) === 0) {
+    return { level: 'warning', message: 'No reported volume or open interest for this contract.' }
+  }
+  return null
+}
+
 export function rememberChain(chain: OptionChain): void {
-  chains.set(`${chain.underlying}|${chain.at}`, chain)
   for (const quote of chain.quotes) {
     const mark = quoteMark(quote)
     if (mark === undefined) continue
@@ -168,7 +240,6 @@ export function optionMarkWithProvider(
 }
 
 export function clearOptionChainCache(): void {
-  chains.clear()
   marks.clear()
 }
 

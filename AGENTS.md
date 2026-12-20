@@ -19,6 +19,8 @@ npm run test:e2e:deployed  # Playwright auth/admin/desk-sync/reconciliation smok
 npm run android:sync # build the web app and copy it into android/
 (cd android && ./gradlew assembleDebug)  # APK at app/build/outputs/apk/debug/
 # Release signing is optional: android/keystore.properties (ignored) points Gradle at the keystore.
+# CI signs a release APK when ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+# ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD repository secrets are set.
 (cd android && ./gradlew assembleRelease)  # signed APK when keystore.properties exists
 node bridge/smoke.mjs  # bridge contract tests (no network)
 ```
@@ -115,7 +117,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/liveQuotes.ts` — one Nasdaq screener request quotes the full NYSE list, one Coinbase stats request quotes its USD products, and Kraken tickers are batched. Later sources override earlier ones, so Coinbase stays authoritative; the socket stream is filtered to Coinbase-listed products when the catalog is known.
 - `src/bot.ts` / `src/risk.ts` — strategies, sizing and the entry governor. Manual entries, shorts and written options pass through the same governor before placement.
 - `src/options.ts` — Black-Scholes fallback marks, Greeks, intrinsic value, contract keys and full expiry labels. The option ledger, margin checks, early exercise and expiry settlement live in `src/trade.ts` and `App.tsx`.
-- `src/optionChain.ts` — Yahoo option-chain client and short-lived mark cache. The ticket and portfolio use a listed bid/ask midpoint when the contract matches; Black-Scholes remains the fallback.
+- `src/optionChain.ts` — Yahoo option-chain client, listed-expiry selector, IV lookup, spread/liquidity guard and short-lived mark cache. The ticket and portfolio use a listed bid/ask midpoint when the contract matches; Black-Scholes remains the fallback, and provider chains are requested only for stocks.
 - `src/exits.ts` — stops, targets and trailing stops attached to positions. `exitForFill` builds levels from the actual fill, keeping reviewed levels and the opening proposal id; `exitHit` and `trailExit` are side-aware for short books; `syncExits` in `App.tsx` applies both and keeps exits through partial closes.
 - `src/deskSync.ts` + `src/components/DeskSyncPanel.tsx` — optional, opt-in server snapshot sync. The browser holds the sync key; the Worker stores only its SHA-256 hash. Snapshots reuse `withoutSecrets`, are trimmed to export-sized arrays, and are pushed manually or on a 30-second timer.
 - `src/brokers.ts` — paper ledger and venue bridge client. An accepted venue order is reserved against the risk limits and a pending exit blocks a duplicate sell until the venue is reconciled. A missing or invalid broker configuration is a rejected order, not an unknown outcome, so it never creates a pending reconciliation.
@@ -158,7 +160,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/components/Positions.tsx` / `WorkingOrders.tsx` — per-row actions plus explicit Close all / Cancel all controls; bulk actions still confirm before changing the ledger.
 - `src/components/InstrumentPicker.tsx` — searchable chart/alert/script market picker; renders at most 60 rows so the full catalog never becomes thousands of native options. `MarketEngine` replaces its `instruments` array after catalog additions so React sees the change.
 - `src/components/ScanPanel.tsx` — ranks the full catalog, supports symbol/name search, and renders the top 250 rows; the expensive full scan refreshes on a five-second clock rather than on every quote tick. `scanMarkets` reuses its strategy signals for the vote column and the recommendation.
-- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host, `/api/history`, `/api/nyse`, `/api/feed`, `/api/news` (Yahoo headline proxy), `/api/options` (Yahoo option chain with a cached cookie/crumb), `/api/health`, `/api/billing/*` proxied through the `BILLING` service binding, and security headers. Deploy `kestrel-billing` before `kestrel` so the binding resolves.
+- `bridge/worker.js` — signing bridge; `deploy/worker.js` — static host, `/api/history`, `/api/nyse`, `/api/feed`, `/api/news` (Yahoo headline proxy), `/api/options` (Yahoo option chain with a Cache API cookie/crumb cache and 10-second upstream timeout), `/api/health`, `/api/billing/*` proxied through the `BILLING` service binding, and security headers. Deploy `kestrel-billing` before `kestrel` so the binding resolves.
 - `public/landing/` — static marketing, pricing and legal pages served at `/landing/` for Paddle review.
 
 ## Billing backend

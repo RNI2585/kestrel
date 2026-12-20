@@ -13,11 +13,13 @@ async function fetchDevYahooOptions(symbol: string, expiry: string): Promise<Res
   if (!devOptionsAuth || Date.now() - devOptionsAuth.at > 30 * 60_000) {
     const cookieResponse = await fetch('https://fc.yahoo.com', {
       headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(10_000),
     })
     const cookie = (cookieResponse.headers.get('set-cookie') ?? '').match(/A3=[^;]+/)?.[0]
     if (!cookie) throw new Error('Yahoo cookie missing')
     const crumbResponse = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
       headers: { accept: 'text/plain', cookie, 'user-agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(10_000),
     })
     const crumb = (await crumbResponse.text()).trim()
     if (!/^[A-Za-z0-9_-]{4,40}$/.test(crumb)) throw new Error('Yahoo crumb missing')
@@ -32,6 +34,7 @@ async function fetchDevYahooOptions(symbol: string, expiry: string): Promise<Res
       cookie: devOptionsAuth.cookie,
       'user-agent': 'Mozilla/5.0',
     },
+    signal: AbortSignal.timeout(10_000),
   })
 }
 

@@ -243,7 +243,10 @@ These cannot be completed from the repository:
 - Review the Terms, Privacy, and Refund pages with a qualified adviser.
 - Configure uptime monitoring for `/api/health` and provider webhook failures.
 - Keep Cloudflare API tokens, D1 credentials, provider secrets, and any signing
-  keystore out of git.
+  keystore out of git. The Android workflow signs a release APK when
+  `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
+  and `ANDROID_KEY_PASSWORD` repository secrets are configured; otherwise it
+  publishes the debug APK only.
 
 ## Rollback
 

@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   cachedOptionMark,
   clearOptionChainCache,
+  optionLiquidityWarning,
   parseOptionChain,
+  providerImpliedVolatility,
   providerMark,
   rememberChain,
 } from '../optionChain'
@@ -60,6 +62,57 @@ describe('option chain provider', () => {
     expect(
       cachedOptionMark({ underlying: 'AAPL', type: 'call', strike: 205, expiry }),
     ).toBeUndefined()
+  })
+
+  it('exposes provider IV and liquidity warnings', () => {
+    const chain = parseOptionChain(payload, 'AAPL', expiry)!
+    const call = { underlying: 'AAPL', type: 'call' as const, strike: 200, expiry }
+    expect(providerImpliedVolatility(chain, call)).toBeCloseTo(0.32)
+    expect(optionLiquidityWarning(chain, call, 'buy')).toBeNull()
+    expect(optionLiquidityWarning(chain, { ...call, strike: 205 }, 'buy')?.level).toBe('warning')
+
+    const noBid = parseOptionChain(
+      {
+        optionChain: {
+          result: [
+            {
+              expirationDates: [expiry / 1000],
+              options: [
+                {
+                  expirationDate: expiry / 1000,
+                  calls: [{ strike: 200, bid: 0, ask: 1.2, lastPrice: 1.1 }],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      'AAPL',
+      expiry,
+    )!
+    expect(optionLiquidityWarning(noBid, call, 'sell')).toMatchObject({ level: 'blocked' })
+    expect(optionLiquidityWarning(noBid, call, 'buy')).toMatchObject({ level: 'warning' })
+
+    const wide = parseOptionChain(
+      {
+        optionChain: {
+          result: [
+            {
+              expirationDates: [expiry / 1000],
+              options: [
+                {
+                  expirationDate: expiry / 1000,
+                  calls: [{ strike: 200, bid: 1, ask: 3, lastPrice: 2 }],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      'AAPL',
+      expiry,
+    )!
+    expect(optionLiquidityWarning(wide, call, 'buy')).toMatchObject({ level: 'blocked' })
   })
 
   it('returns null for malformed or empty payloads', () => {

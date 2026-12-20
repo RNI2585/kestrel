@@ -192,8 +192,9 @@ the answer switches to that instrument while keeping the current model context.
 - Written options reserve margin against the higher of strike and underlying
   spot, and short spot/option maintenance margin is marked live in the Account
   panel. A margin call or negative cash is flagged there.
-- The ticket and portfolio prefer a listed Yahoo option-chain mark (bid/ask midpoint, then last) when the contract matches the selected expiry; Black-Scholes remains the fallback when the chain is unavailable. The chain is proxied by the Worker because Yahoo blocks browser CORS.
-- The ticket shows model delta, gamma, theta and vega. Long paper options can be
+- The ticket and portfolio prefer a listed Yahoo option-chain mark (bid/ask midpoint, then last) when the contract matches the selected expiry; Black-Scholes remains the fallback when the chain is unavailable. The chain is proxied by the Worker because Yahoo blocks browser CORS. The ticket also lists provider expiries, uses provider IV for Greeks, and blocks orders with no market or a spread wider than 100%.
+- Provider chains are requested only for stocks; metals, crypto, FX and energy options remain model-priced and say so in the ticket.
+- The ticket shows delta, gamma, theta and vega. Long paper options can be
   exercised early at intrinsic value; deep out-of-the-money exercise is refused.
 - Position cards offer close-half actions for long spot, short spot and option
   contracts with more than one unit.

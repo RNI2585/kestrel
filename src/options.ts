@@ -96,18 +96,28 @@ export function optionGreeks(
   return { delta, gamma, theta, vega }
 }
 
-/** Greeks for a contract, using the same annualized volatility as the mark. */
+/** Provider IVs are already annualized; keep them inside a plausible band. */
+export function annualImpliedVolatility(value: number): number {
+  return Math.min(5, Math.max(0.01, value))
+}
+
+/** Greeks for a contract, preferring provider IV when the chain supplies it. */
 export function optionGreeksFor(
   contract: Pick<OptionContract, 'strike' | 'expiry' | 'type'>,
   spot: number,
   tickVol: number,
   now = Date.now(),
+  impliedVolatility?: number,
 ): OptionGreeks {
+  const volatility =
+    impliedVolatility && impliedVolatility > 0
+      ? annualImpliedVolatility(impliedVolatility)
+      : annualVolatility(tickVol)
   return optionGreeks(
     spot,
     contract.strike,
     yearsToExpiry(contract.expiry, now),
-    annualVolatility(tickVol),
+    volatility,
     contract.type,
   )
 }

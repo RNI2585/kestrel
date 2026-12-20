@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FEE,
   OPTION_MULTIPLIER,
@@ -22,7 +22,14 @@ import type { StrategyId } from '../bot'
 import { reviewSummary, type ProposalReview } from '../agents'
 import type { IndicatorReading } from '../trade'
 import { optionContractLabel, optionGreeksFor, optionKey, optionMark } from '../options'
-import { fetchOptionChain, providerMark, rememberChain, type OptionChain } from '../optionChain'
+import {
+  fetchOptionChain,
+  optionLiquidityWarning,
+  providerImpliedVolatility,
+  providerMark,
+  rememberChain,
+  type OptionChain,
+} from '../optionChain'
 
 type TradeMethod = 'spot' | 'call' | 'put'
 
@@ -106,7 +113,9 @@ export default function TradeTicket({
   const [strikeText, setStrikeText] = useState(() => instrument.price.toFixed(instrument.dp))
   const [expiryDays, setExpiryDays] = useState(7)
   const [chain, setChain] = useState<OptionChain | null>(null)
-  const [chainStatus, setChainStatus] = useState<'idle' | 'loading' | 'live' | 'model'>('idle')
+  const [chainStatus, setChainStatus] = useState<
+    'idle' | 'loading' | 'live' | 'model' | 'unsupported'
+  >('idle')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
@@ -236,22 +245,26 @@ export default function TradeTicket({
   const dayMs = 24 * 60 * 60 * 1000
   const expiry =
     Math.floor(Date.now() / dayMs) * dayMs + Math.max(1, Math.round(expiryDays)) * dayMs
-  const contract: OptionContract = {
-    underlying: instrument.symbol,
-    type: optionType,
-    strike: validStrike || instrument.price,
-    expiry,
-  }
+  const contract = useMemo<OptionContract>(
+    () => ({
+      underlying: instrument.symbol,
+      type: optionType,
+      strike: validStrike || instrument.price,
+      expiry,
+    }),
+    [instrument.symbol, optionType, validStrike, instrument.price, expiry],
+  )
+  const providerEligible = instrument.cls === 'Stocks'
 
   useEffect(() => {
-    if (!isOption) {
+    if (!isOption || !providerEligible) {
       setChain(null)
-      setChainStatus('idle')
+      setChainStatus(isOption ? 'unsupported' : 'idle')
       return
     }
     const controller = new AbortController()
     const load = async () => {
-      setChainStatus('loading')
+      setChainStatus((current) => (current === 'live' ? 'live' : 'loading'))
       try {
         let next = await fetchOptionChain(instrument.symbol, expiry, controller.signal)
         if (!next && !controller.signal.aborted) {
@@ -279,7 +292,7 @@ export default function TradeTicket({
       controller.abort()
       window.clearInterval(id)
     }
-  }, [isOption, instrument.symbol, expiry])
+  }, [isOption, providerEligible, instrument.symbol, expiry])
 
   const expiryAdjustedRef = useRef('')
   useEffect(() => {
@@ -296,10 +309,42 @@ export default function TradeTicket({
     const days = Math.max(1, Math.round((next - Math.floor(Date.now() / dayMs) * dayMs) / dayMs))
     if (days !== expiryDays) setExpiryDays(days)
   }, [chain, isOption, instrument.symbol, method, expiry, expiryDays, dayMs])
+
+  const strikeAdjustedRef = useRef('')
+  useEffect(() => {
+    if (!isOption || !chain) return
+    const key = `${instrument.symbol}:${optionType}:${expiry}`
+    if (strikeAdjustedRef.current === key) return
+    if (providerMark(chain, contract) !== undefined) {
+      strikeAdjustedRef.current = key
+      return
+    }
+    const strikes = [
+      ...new Set(
+        chain.quotes.filter((quote) => quote.type === optionType).map((quote) => quote.strike),
+      ),
+    ]
+    if (strikes.length === 0) return
+    const nearest = strikes.reduce((best, value) =>
+      Math.abs(value - contract.strike) < Math.abs(best - contract.strike) ? value : best,
+    )
+    strikeAdjustedRef.current = key
+    if (nearest === contract.strike) return
+    setStrikeText(String(nearest))
+    if (type === 'limit') setLimitText(markOption({ ...contract, strike: nearest }).toFixed(4))
+  }, [chain, contract, expiry, instrument.symbol, isOption, markOption, optionType, type])
+
   const premium = isOption && validStrike ? markOption(contract) : 0
   const optionHolding = isOption ? options[optionKey(contract)] : undefined
+  const providerIV = isOption ? providerImpliedVolatility(chain, contract) : undefined
   const greeks =
-    isOption && validStrike ? optionGreeksFor(contract, instrument.price, instrument.vol) : null
+    isOption && validStrike
+      ? optionGreeksFor(contract, instrument.price, instrument.vol, Date.now(), providerIV)
+      : null
+  const liquidity = isOption ? optionLiquidityWarning(chain, contract, side) : null
+  const dayStart = Math.floor(Date.now() / dayMs) * dayMs
+  const listedExpiries = (chain?.expiries ?? []).filter((value) => value >= dayStart - dayMs / 2)
+  const listedExpiry = listedExpiries.find((value) => Math.abs(value - expiry) < dayMs / 2)
   const isSpotShort = method === 'spot' && direction === 'short'
   const openingEntry = isOption
     ? side === 'buy'
@@ -423,6 +468,10 @@ export default function TradeTicket({
     }
     if (isOption && !validStrike) {
       setError('Enter a strike above zero.')
+      return
+    }
+    if (liquidity?.level === 'blocked') {
+      setError(liquidity.message)
       return
     }
     setPending(true)
@@ -643,6 +692,36 @@ export default function TradeTicket({
               <span className="qty-field__unit">USD</span>
             </div>
           </label>
+          {listedExpiries.length > 0 && (
+            <label className="field option-fields__wide">
+              <span>Listed expiry</span>
+              <select
+                value={listedExpiry ?? ''}
+                onChange={(event) => {
+                  const value = Number(event.target.value)
+                  if (!(value > 0)) return
+                  const days = Math.max(1, Math.round((value - dayStart) / dayMs))
+                  setExpiryDays(days)
+                  syncOptionLimit(validStrike, optionType, days)
+                  setError('')
+                  setNotice('')
+                }}
+                aria-label="Listed option expiry"
+              >
+                <option value="">Custom</option>
+                {listedExpiries.map((value) => (
+                  <option key={value} value={value}>
+                    {new Date(value).toLocaleDateString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                      timeZone: 'UTC',
+                    })}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="field">
             <span>Expiry</span>
             <div className="qty-field">
@@ -668,9 +747,12 @@ export default function TradeTicket({
               ? `Yahoo Finance chain · ${chain?.quotes.length ?? 0} contracts.`
               : chainStatus === 'loading'
                 ? 'Loading the Yahoo option chain…'
-                : 'Yahoo chain unavailable — using Black-Scholes.'}{' '}
-            Paper {optionType} premium {price(premium, 4)} per unit · {OPTION_MULTIPLIER}×
-            multiplier.{' '}
+                : chainStatus === 'unsupported'
+                  ? 'Yahoo option chains cover stocks only — using Black-Scholes.'
+                  : 'Yahoo chain unavailable — using Black-Scholes.'}{' '}
+            Paper {optionType} premium {price(premium, 4)} per unit
+            {providerIV ? ` · IV ${(providerIV * 100).toFixed(1)}% from Yahoo` : ''} ·{' '}
+            {OPTION_MULTIPLIER}× multiplier.{' '}
             {side === 'buy'
               ? optionHolding?.side === 'short'
                 ? 'Covering a written contract closes the assignment risk.'
@@ -679,6 +761,14 @@ export default function TradeTicket({
                 ? 'Selling this long contract closes the position at the model premium.'
                 : `Writing reserves 20% strike margin (${money(optionWriteMargin)} at this size) and carries assignment risk.`}
           </p>
+          {liquidity && (
+            <p
+              className={`ticket__option-warning${liquidity.level === 'blocked' ? ' is-blocked' : ''}`}
+              role="status"
+            >
+              {liquidity.message}
+            </p>
+          )}
           {greeks && (
             <p className="ticket__option-note">
               Δ {greeks.delta.toFixed(2)} · Γ {greeks.gamma.toFixed(4)} · Θ{' '}

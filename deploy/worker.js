@@ -100,23 +100,82 @@ async function nyseProxy(request) {
 }
 
 const OPTIONS_AUTH_TTL = 30 * 60_000
+const OPTIONS_AUTH_CACHE_KEY = 'https://kestrel-options-auth.internal/'
+const OPTIONS_TIMEOUT_MS = 10_000
 let optionsAuth = null
+
+function timeoutSignal(ms = OPTIONS_TIMEOUT_MS) {
+  try {
+    return AbortSignal.timeout(ms)
+  } catch {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), ms)
+    return controller.signal
+  }
+}
+
+async function readCachedOptionsAuth() {
+  try {
+    const cache = globalThis.caches?.default
+    if (!cache) return null
+    const hit = await cache.match(OPTIONS_AUTH_CACHE_KEY)
+    if (!hit) return null
+    const value = await hit.json()
+    if (!value || typeof value.cookie !== 'string' || typeof value.crumb !== 'string') return null
+    return value
+  } catch {
+    return null
+  }
+}
+
+async function writeCachedOptionsAuth(auth) {
+  try {
+    const cache = globalThis.caches?.default
+    if (!cache) return
+    await cache.put(
+      OPTIONS_AUTH_CACHE_KEY,
+      new Response(JSON.stringify(auth), {
+        headers: { 'content-type': 'application/json', 'cache-control': 'max-age=1800' },
+      }),
+    )
+  } catch {
+    // A colo without Cache API still works with the in-memory value.
+  }
+}
+
+async function clearCachedOptionsAuth() {
+  try {
+    await globalThis.caches?.default?.delete(OPTIONS_AUTH_CACHE_KEY)
+  } catch {
+    // best effort
+  }
+}
 
 async function yahooOptionsAuth(force = false) {
   if (!force && optionsAuth && Date.now() - optionsAuth.at < OPTIONS_AUTH_TTL) {
     return optionsAuth
   }
+  if (!force) {
+    const cached = await readCachedOptionsAuth()
+    if (cached && Date.now() - cached.at < OPTIONS_AUTH_TTL) {
+      optionsAuth = cached
+      return optionsAuth
+    }
+  }
   const cookieResponse = await fetch('https://fc.yahoo.com', {
     headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
+    signal: timeoutSignal(),
   })
   const cookie = (cookieResponse.headers.get('set-cookie') ?? '').match(/A3=[^;]+/)?.[0]
   if (!cookie) throw new Error('Yahoo cookie missing')
   const crumbResponse = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
     headers: { accept: 'text/plain', cookie, 'user-agent': 'Mozilla/5.0' },
+    signal: timeoutSignal(),
   })
   const crumb = (await crumbResponse.text()).trim()
   if (!/^[A-Za-z0-9_-]{4,40}$/.test(crumb)) throw new Error('Yahoo crumb missing')
   optionsAuth = { cookie, crumb, at: Date.now() }
+  await writeCachedOptionsAuth(optionsAuth)
   return optionsAuth
 }
 
@@ -128,6 +187,7 @@ async function fetchYahooOptions(symbol, expiry) {
   return fetch(target, {
     headers: { accept: 'application/json', cookie: auth.cookie, 'user-agent': 'Mozilla/5.0' },
     cf: { cacheTtl: 30, cacheEverything: true },
+    signal: timeoutSignal(),
   })
 }
 
@@ -149,6 +209,7 @@ async function optionsProxy(request) {
     upstream = await fetchYahooOptions(symbol, expiry)
     if (upstream.status === 401) {
       optionsAuth = null
+      await clearCachedOptionsAuth()
       upstream = await fetchYahooOptions(symbol, expiry)
     }
   } catch {

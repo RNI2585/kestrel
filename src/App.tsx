@@ -1019,6 +1019,7 @@ export default function App() {
   // exact expiry keeps portfolio equity from drifting onto the model.
   const optionHoldingsKey = Object.values(optionsOf(portfolio))
     .filter((holding) => holding.expiry > Date.now())
+    .filter((holding) => engine.get(holding.underlying)?.cls === 'Stocks')
     .map((holding) => `${holding.underlying}|${holding.expiry}`)
     .filter((value, index, all) => all.indexOf(value) === index)
     .sort()
@@ -1043,7 +1044,7 @@ export default function App() {
       controller.abort()
       window.clearInterval(id)
     }
-  }, [optionHoldingsKey])
+  }, [engine, optionHoldingsKey])
 
   // Applied on a short clock rather than per frame, so a busy tape cannot
   // cause a render per trade.

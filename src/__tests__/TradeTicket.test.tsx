@@ -317,7 +317,17 @@ describe('multi-method ticket', () => {
               options: [
                 {
                   expirationDate: expiry / 1000,
-                  calls: [{ strike: 200, bid: 1, ask: 1.2, lastPrice: 1.1 }],
+                  calls: [
+                    {
+                      strike: 200,
+                      bid: 1,
+                      ask: 1.2,
+                      lastPrice: 1.1,
+                      impliedVolatility: 0.32,
+                      volume: 10,
+                      openInterest: 20,
+                    },
+                  ],
                   puts: [{ strike: 200, bid: 0.8, ask: 1, lastPrice: 0.9 }],
                 },
               ],
@@ -331,6 +341,125 @@ describe('multi-method ticket', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Call' }))
     await screen.findByText(/Yahoo Finance chain/)
     expect(screen.getByText(/Paper call premium 1.1000/)).toBeTruthy()
+    expect(screen.getByText(/IV 32.0% from Yahoo/)).toBeTruthy()
+  })
+
+  it('snaps the default strike to the nearest listed strike', async () => {
+    const dayMs = 24 * 60 * 60 * 1000
+    const expiry = Math.floor(Date.now() / dayMs) * dayMs + 7 * dayMs
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          optionChain: {
+            result: [
+              {
+                expirationDates: [expiry / 1000],
+                options: [
+                  {
+                    expirationDate: expiry / 1000,
+                    calls: [{ strike: 202.5, bid: 1, ask: 1.2, lastPrice: 1.1 }],
+                    puts: [{ strike: 202.5, bid: 0.8, ask: 1, lastPrice: 0.9 }],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    )
+    renderTicket(instrument(Date.now()))
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    await screen.findByText(/Yahoo Finance chain/)
+    await waitFor(() =>
+      expect((screen.getByLabelText('Option strike') as HTMLInputElement).value).toBe('202.5'),
+    )
+    expect(screen.getByText(/Paper call premium 1.1000/)).toBeTruthy()
+  })
+
+  it('selects a listed expiry from the provider chain', async () => {
+    const dayMs = 24 * 60 * 60 * 1000
+    const first = Math.floor(Date.now() / dayMs) * dayMs + 7 * dayMs
+    const second = first + 7 * dayMs
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          optionChain: {
+            result: [
+              {
+                expirationDates: [first / 1000, second / 1000],
+                options: [
+                  {
+                    expirationDate: first / 1000,
+                    calls: [{ strike: 200, bid: 1, ask: 1.2, lastPrice: 1.1 }],
+                    puts: [{ strike: 200, bid: 0.8, ask: 1, lastPrice: 0.9 }],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    )
+    const onSubmit = vi.fn(async () => ({ ok: true as const }))
+    renderTicket(instrument(Date.now()), null, undefined, onSubmit, paperConnection().id)
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    const picker = await screen.findByLabelText('Listed option expiry')
+    fireEvent.change(picker, { target: { value: String(second) } })
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buy 1 AAPL .*C/ }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    const intent = (onSubmit.mock.calls[0] as unknown as unknown[])[5] as { expiry: number }
+    expect(intent.expiry).toBe(second)
+  })
+
+  it('blocks an option order with a very wide provider spread', async () => {
+    const dayMs = 24 * 60 * 60 * 1000
+    const expiry = Math.floor(Date.now() / dayMs) * dayMs + 7 * dayMs
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          optionChain: {
+            result: [
+              {
+                expirationDates: [expiry / 1000],
+                options: [
+                  {
+                    expirationDate: expiry / 1000,
+                    calls: [{ strike: 200, bid: 1, ask: 3, lastPrice: 2 }],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    )
+    const onSubmit = vi.fn(async () => ({ ok: true as const }))
+    renderTicket(instrument(Date.now()), null, undefined, onSubmit, paperConnection().id)
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    await screen.findByText(/spread exceeds 100%/)
+    fireEvent.change(screen.getByLabelText('Quantity of AAPL'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buy 1 AAPL .*C/ }))
+    await waitFor(() => expect(onSubmit).not.toHaveBeenCalled())
+    expect(screen.getAllByText(/spread exceeds 100%/).length).toBeGreaterThan(0)
+  })
+
+  it('skips provider chains for non-stock underlyings', () => {
+    const upstream = vi.fn()
+    vi.stubGlobal('fetch', upstream)
+    const metals = {
+      ...instrument(Date.now()),
+      symbol: 'XAU',
+      name: 'Gold spot',
+      cls: 'Metals' as const,
+    }
+    renderTicket(metals)
+    fireEvent.click(screen.getByRole('button', { name: 'Call' }))
+    expect(screen.getByText(/stocks only/)).toBeTruthy()
+    expect(upstream).not.toHaveBeenCalled()
   })
 
   it('shows an option chain and sends a limit premium for an option', async () => {
