@@ -151,17 +151,7 @@ async function clearCachedOptionsAuth() {
   }
 }
 
-async function yahooOptionsAuth(force = false) {
-  if (!force && optionsAuth && Date.now() - optionsAuth.at < OPTIONS_AUTH_TTL) {
-    return optionsAuth
-  }
-  if (!force) {
-    const cached = await readCachedOptionsAuth()
-    if (cached && Date.now() - cached.at < OPTIONS_AUTH_TTL) {
-      optionsAuth = cached
-      return optionsAuth
-    }
-  }
+async function requestYahooOptionsAuth() {
   const cookieResponse = await fetch('https://fc.yahoo.com', {
     headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
     signal: timeoutSignal(),
@@ -174,7 +164,28 @@ async function yahooOptionsAuth(force = false) {
   })
   const crumb = (await crumbResponse.text()).trim()
   if (!/^[A-Za-z0-9_-]{4,40}$/.test(crumb)) throw new Error('Yahoo crumb missing')
-  optionsAuth = { cookie, crumb, at: Date.now() }
+  return { cookie, crumb, at: Date.now() }
+}
+
+async function yahooOptionsAuth(force = false) {
+  if (!force && optionsAuth && Date.now() - optionsAuth.at < OPTIONS_AUTH_TTL) {
+    return optionsAuth
+  }
+  if (!force) {
+    const cached = await readCachedOptionsAuth()
+    if (cached && Date.now() - cached.at < OPTIONS_AUTH_TTL) {
+      optionsAuth = cached
+      return optionsAuth
+    }
+  }
+  let auth
+  try {
+    auth = await requestYahooOptionsAuth()
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    auth = await requestYahooOptionsAuth()
+  }
+  optionsAuth = auth
   await writeCachedOptionsAuth(optionsAuth)
   return optionsAuth
 }
