@@ -70,6 +70,7 @@ describe('the terminal shell', () => {
     fireEvent.click(screen.getByRole('button', { name: /Setup/ }))
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy()
     expect(screen.getByText('Quote stream URL')).toBeTruthy()
+    expect(screen.getByText('Agent & risk thresholds')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Desk' }))
     expect(screen.getByRole('heading', { name: 'XAU' })).toBeTruthy()
@@ -205,6 +206,7 @@ describe('the terminal shell', () => {
     expect(screen.getByText('0.00% today')).toBeTruthy()
     expect(screen.getAllByText('$105,000.00').length).toBeGreaterThan(0)
     expect(screen.getByText('Capital flows')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'No trades yet' })).toBeTruthy()
     expect(screen.getByText('+$5,000.00')).toBeTruthy()
   }, 30_000)
 

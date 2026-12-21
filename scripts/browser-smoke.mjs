@@ -403,22 +403,51 @@ try {
     console.log('11/11 PyneCore sidecar check skipped (set E2E_PYNECORE=1)')
   }
 
+  for (const width of [390, 360, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await delay(300)
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    )
+    assert(overflow <= 1, `mobile layout at ${width}px overflows by ${overflow}px`)
+    const brand = await page.locator('.brand__name').evaluate((el) => ({
+      text: el.textContent ?? '',
+      clipped: el.scrollWidth > el.clientWidth + 1,
+    }))
+    assert(brand.text.includes('RAHADESK'), `brand missing at ${width}px: ${brand.text}`)
+    assert(!brand.clipped, `brand clipped at ${width}px`)
+  }
+
   await page.setViewportSize({ width: 390, height: 844 })
   await delay(300)
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - window.innerWidth,
-  )
-  assert(overflow <= 1, `mobile layout overflows by ${overflow}px`)
   const dockBox = await page.locator('.dock').boundingBox()
   assert(
     dockBox && dockBox.y >= 0 && dockBox.y + dockBox.height <= 845,
     `mobile dock is outside the viewport: ${JSON.stringify(dockBox)}`,
   )
+
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('dialog', { name: 'All sections' }).waitFor()
-  await page.getByRole('button', { name: 'Close sections' }).click()
+  await page.getByRole('button', { name: 'Search or jump' }).click()
+  await page.getByRole('dialog', { name: 'Command palette' }).waitFor()
+  await page.locator('.palette').click({ position: { x: 8, y: 8 } })
+  await page.locator('.palette').waitFor({ state: 'detached' })
+
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('button', { name: /Setup/ }).click()
+  await page.getByRole('heading', { name: 'Settings' }).waitFor()
+  await page.getByText('Quote stream URL').waitFor()
+  await page.locator('.settings__fold--wide summary').click()
+  await page.getByRole('heading', { name: 'Agent mandates' }).waitFor()
+  await page.getByRole('heading', { name: 'Risk governor' }).waitFor()
+
+  await page.getByRole('button', { name: 'Desk', exact: true }).click()
+  await page.getByRole('heading', { name: 'Order ticket' }).waitFor()
+  await page.locator('.venue summary').filter({ hasText: 'Route' }).waitFor()
+  await page.locator('.ticket__setup summary').waitFor()
 
   assert(errors.length === 0, `browser errors: ${errors.join(' | ')}`)
+  console.log('12/12 mobile widths, Setup and ticket verified')
   console.log('Browser smoke: reload, bot hydration and mobile layout verified')
   console.log(
     'Browser smoke passed: real history, drawings, alerts, viewport, bot hydration, backtest, auto desk, script fill, chart sweep, option/short limit orders, server sync, mobile layout.',

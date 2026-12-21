@@ -108,6 +108,7 @@ export default function Topbar({
         <span
           className={`topbar__badge${feedWarn ? ' is-warn' : feedLive ? ' is-live' : ''}`}
           title={feedTitle}
+          aria-live="polite"
         >
           {feedBadge}
         </span>

@@ -31,9 +31,15 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
   and internal `kestrel.*` storage keys so existing installs and saves keep working.
 - Keep the next action visible. Secondary chart actions live in the chart **Tools**
   disclosure, the order route and model read fold in the ticket, and Plans,
-  Billing and Help fold in Setup. On phones the topbar search moves into
-  **More → Search or jump**; keep the full brand name visible and hide the auto
-  label below 360px rather than clipping it.
+  Billing, Help and the agent/risk thresholds fold in Setup. On phones the
+  topbar search moves into **More → Search or jump**; keep the full brand name
+  visible and hide the auto label below 360px rather than clipping it.
+- The feed badge stays short: `Live` keeps its status when optional feeds fail
+  (`Live · 2 issues`), and the full provider detail stays in the title. Do not
+  replace a live status with only an error count.
+- The smoke test checks mobile overflow and brand clipping at 390, 360 and
+  320px, then opens Setup's advanced fold and the Desk ticket. Keep those
+  assertions when changing the topbar or responsive CSS.
 - Keep the ledger pure. `src/trade.ts` owns cash, long/short/option holdings, fees
   and the paper margin caps; UI calls it rather than doing arithmetic inline.
 - The desk saves through `saveDesk` in `src/storage.ts`. Parse every persisted

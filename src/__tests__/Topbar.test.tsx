@@ -49,6 +49,7 @@ describe('topbar chrome', () => {
     renderTopbar(0, onOpenPalette)
     expect(screen.getByText('Free beta')).toBeTruthy()
     expect(screen.getByText('US cash open')).toBeTruthy()
+    expect(screen.getByText('Simulated feed').getAttribute('aria-live')).toBe('polite')
     fireEvent.click(screen.getByRole('button', { name: 'Open command palette' }))
     expect(onOpenPalette).toHaveBeenCalledOnce()
   })

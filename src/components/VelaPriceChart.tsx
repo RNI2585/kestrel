@@ -513,7 +513,9 @@ export default function VelaPriceChart({
               className="chart__more-menu"
               onClick={(event) => {
                 if ((event.target as HTMLElement).closest('button')) {
-                  event.currentTarget.closest('details')?.removeAttribute('open')
+                  const details = event.currentTarget.closest('details')
+                  details?.removeAttribute('open')
+                  details?.querySelector('summary')?.focus()
                 }
               }}
             >

@@ -11400,3 +11400,18 @@ button.agents__step.is-active {
     display: none;
   }
 }
+
+.settings__fold--wide {
+  grid-column: 1 / -1;
+}
+
+.settings__advanced {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  padding: 14px 16px 16px;
+}
+
+.settings__advanced .panel {
+  margin: 0;
+}

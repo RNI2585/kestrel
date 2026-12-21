@@ -2968,13 +2968,15 @@ export default function App() {
     (equityStatus.state === 'error' ? 1 : 0)
   const feedLive =
     quoteFeed.live > 0 || streamStatus.state === 'live' || equityStatus.state === 'live'
+  const feedIssueCount =
+    feedFailed > 0 ? ` · ${feedFailed} issue${feedFailed === 1 ? '' : 's'}` : ''
   const feedBadge =
     activeBrokerConn.kind !== 'paper'
       ? 'Broker'
-      : feedFailed > 0
-        ? `${feedFailed} feed ${feedFailed === 1 ? 'issue' : 'issues'}`
-        : feedLive
-          ? 'Live'
+      : feedLive
+        ? `Live${feedIssueCount}`
+        : feedFailed > 0
+          ? `${feedFailed} feed ${feedFailed === 1 ? 'issue' : 'issues'}`
           : 'Simulated'
   const sessionOpen = marketState(instrument.cls) === 'open'
   const sessionBadge =
@@ -5336,8 +5338,8 @@ export default function App() {
     positionRows.length > 0 ||
     tradeHistory.length > 0 ||
     orders.some((order) => order.status === 'working') ||
-    proposals.length > 0 ||
-    auditLog.length > 0
+    proposals.length > 0
+  const hasDeskEvents = auditLog.length > 0
   const riskPanel = (
     <RiskPanel
       rows={riskRows}
@@ -5363,6 +5365,7 @@ export default function App() {
       onAdjust={adjustAccount}
     />
   )
+  const deskLogPanel = <DeskLog events={auditLog} dayChangePct={dayChangePct} />
 
   if (!profile) return <LoginScreen onSubmit={signIn} />
 
@@ -5932,10 +5935,11 @@ export default function App() {
                             />
                           </section>
                           <AnalyticsPanel fills={tradeHistory} points={equitySeries} />
-                          <DeskLog events={auditLog} dayChangePct={dayChangePct} />
+                          {deskLogPanel}
                         </>
                       )}
                       {riskPanel}
+                      {!hasTradingActivity && hasDeskEvents && deskLogPanel}
                       {hasTradingActivity && accountPanel}
                       {hasTradingActivity && (
                         <>

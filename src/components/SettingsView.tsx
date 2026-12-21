@@ -452,106 +452,114 @@ export default function SettingsView({
           </p>
         </section>
 
-        <section className="panel">
-          <header className="panel__head">
-            <h2>Agent mandates</h2>
-            <span className="panel__meta">Five-agent review</span>
-          </header>
-          <p className="hint">
-            These thresholds drive the desk’s written opinions. They do not replace the risk
-            governor; they change when an agent approves, revises or rejects a setup.
-          </p>
-          <div className="settings__risk">
-            {MANDATE_FIELDS.map((field) => (
-              <label className="field field--tight" key={field.key}>
-                <span>
-                  {field.label}
-                  {field.unit && <em className="field__unit">{field.unit}</em>}
-                </span>
-                <input
-                  type="number"
-                  min={field.min}
-                  max={field.max}
-                  step={field.step}
-                  value={settings.mandates[field.key]}
-                  onChange={(e) =>
-                    onChangeSettings({
-                      mandates: clampMandates({
-                        ...settings.mandates,
-                        [field.key]: Number(e.target.value),
-                      }),
-                    })
-                  }
-                />
-              </label>
-            ))}
-          </div>
-          <div className="settings__actions">
-            <button
-              className="mini-btn mini-btn--quiet"
-              type="button"
-              onClick={() => onChangeSettings({ mandates: DEFAULT_AGENT_MANDATES })}
-            >
-              Reset desk mandates
-            </button>
-          </div>
-        </section>
+        <details className="settings__fold settings__fold--wide">
+          <summary>
+            <span>Agent &amp; risk thresholds</span>
+            <span>Advanced</span>
+          </summary>
+          <div className="settings__advanced">
+            <section className="panel">
+              <header className="panel__head">
+                <h2>Agent mandates</h2>
+                <span className="panel__meta">Five-agent review</span>
+              </header>
+              <p className="hint">
+                These thresholds drive the desk’s written opinions. They do not replace the risk
+                governor; they change when an agent approves, revises or rejects a setup.
+              </p>
+              <div className="settings__risk">
+                {MANDATE_FIELDS.map((field) => (
+                  <label className="field field--tight" key={field.key}>
+                    <span>
+                      {field.label}
+                      {field.unit && <em className="field__unit">{field.unit}</em>}
+                    </span>
+                    <input
+                      type="number"
+                      min={field.min}
+                      max={field.max}
+                      step={field.step}
+                      value={settings.mandates[field.key]}
+                      onChange={(e) =>
+                        onChangeSettings({
+                          mandates: clampMandates({
+                            ...settings.mandates,
+                            [field.key]: Number(e.target.value),
+                          }),
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+              <div className="settings__actions">
+                <button
+                  className="mini-btn mini-btn--quiet"
+                  type="button"
+                  onClick={() => onChangeSettings({ mandates: DEFAULT_AGENT_MANDATES })}
+                >
+                  Reset desk mandates
+                </button>
+              </div>
+            </section>
 
-        <section className="panel">
-          <header className="panel__head">
-            <h2>Risk governor</h2>
-            <span className={`status ${settings.limits.requireGraduation ? 'status--on' : ''}`}>
-              <i aria-hidden="true" />
-              {settings.limits.requireGraduation ? 'Graduation enforced' : 'Ungraded models'}
-            </span>
-          </header>
-          <p className="hint">
-            These limits pause new entries — never exits — and the day resets at local midnight.
-            Every breach is written to the desk log in Current trades.
-          </p>
-          <div className="settings__risk">
-            {RISK_FIELDS.map((field) => (
-              <label className="field field--tight" key={field.key}>
-                <span>
-                  {field.label}
-                  {field.unit && <em className="field__unit">{field.unit}</em>}
+            <section className="panel">
+              <header className="panel__head">
+                <h2>Risk governor</h2>
+                <span className={`status ${settings.limits.requireGraduation ? 'status--on' : ''}`}>
+                  <i aria-hidden="true" />
+                  {settings.limits.requireGraduation ? 'Graduation enforced' : 'Ungraded models'}
                 </span>
+              </header>
+              <p className="hint">
+                These limits pause new entries — never exits — and the day resets at local midnight.
+                Every breach is written to the desk log in Current trades.
+              </p>
+              <div className="settings__risk">
+                {RISK_FIELDS.map((field) => (
+                  <label className="field field--tight" key={field.key}>
+                    <span>
+                      {field.label}
+                      {field.unit && <em className="field__unit">{field.unit}</em>}
+                    </span>
+                    <input
+                      type="number"
+                      min={field.min}
+                      max={field.max}
+                      step={field.step}
+                      value={settings.limits[field.key] as number}
+                      onChange={(e) =>
+                        onChangeSettings({
+                          limits: clampLimits({
+                            ...settings.limits,
+                            [field.key]: Number(e.target.value),
+                          }),
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+              <label className="check settings__check">
                 <input
-                  type="number"
-                  min={field.min}
-                  max={field.max}
-                  step={field.step}
-                  value={settings.limits[field.key] as number}
+                  type="checkbox"
+                  checked={settings.limits.requireGraduation}
                   onChange={(e) =>
                     onChangeSettings({
-                      limits: clampLimits({
-                        ...settings.limits,
-                        [field.key]: Number(e.target.value),
-                      }),
+                      limits: { ...settings.limits, requireGraduation: e.target.checked },
                     })
                   }
                 />
+                <span>Only trade a model unattended once it has earned it</span>
               </label>
-            ))}
+              <p className="hint">
+                With this on, auto execution needs {settings.limits.graduationTrades} closed round
+                trips on the armed model and a positive net result before it will book a single
+                entry. Proposals are always allowed, so a new model can still build that record.
+              </p>
+            </section>
           </div>
-          <label className="check settings__check">
-            <input
-              type="checkbox"
-              checked={settings.limits.requireGraduation}
-              onChange={(e) =>
-                onChangeSettings({
-                  limits: { ...settings.limits, requireGraduation: e.target.checked },
-                })
-              }
-            />
-            <span>Only trade a model unattended once it has earned it</span>
-          </label>
-          <p className="hint">
-            With this on, auto execution needs {settings.limits.graduationTrades} closed round trips
-            on the armed model and a positive net result before it will book a single entry.
-            Proposals are always allowed, so a new model can still build that record.
-          </p>
-        </section>
+        </details>
 
         <section className="panel">
           <header className="panel__head">
