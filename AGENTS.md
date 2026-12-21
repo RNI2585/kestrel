@@ -78,6 +78,19 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
   New Year’s, Independence Day, Thanksgiving and Christmas, and 13:00 ET early
   closes for the same days as equities. Do not use the cash-equity 09:30–16:00
   window for WTI or natural gas.
+- The paper strategy library is sourced from Kakushadze & Serur, **151 Trading
+  Strategies** (SSRN 3247865). `src/paperStrategies.ts` keeps every heading,
+  including sub-strategies, and marks each as existing, newly implemented,
+  reference-only, or out of scope. Reference entries are not executable: options
+  need multi-leg orders, and fixed income, volatility, FX carry, structured
+  credit, real estate and macro models need data the terminal does not carry.
+  Money laundering, loan sharking and pawnbroking are deliberately excluded from
+  execution. Do not turn a reference entry into a fake live model.
+- The ten paper models that fit the close/OHLCV engine are `sma`, `tma`,
+  `channel`, `pricemom`, `multimean`, `knn`, `alphacombo`, `rsq`, `hp` and
+  `volrev`. They use the same risk, cooldown, scan and five-agent review path as
+  the original models; `volrev` uses volume only when OHLCV bars carry it and
+  otherwise says it is a close-only proxy.
 - Tests live in `src/__tests__/`. Prefer real code paths over mocks; the bridge
   smoke test and broker endpoint tests fake HTTP at the boundary.
 - Keep the five-agent review deterministic and independent of the bot's own
@@ -110,6 +123,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 ## Map
 
 - `src/App.tsx` — desk state, scan loop, order routing, view wiring; fills and working orders carry agent-proposed exits into `syncExits`.
+- `src/paperStrategies.ts` — catalog of every strategy heading in SSRN 3247865 with status, category, model id and data requirement. `src/components/PaperStrategyLibrary.tsx` renders the searchable library inside Strategies & indicators.
 - `src/agents.ts` — deterministic five-agent review pipeline, `rankStrategyCandidates` for one market, `rankUniverseSetups` for a whole-universe auto desk, `buildDeskProposal` for sized/reviewed entries, `deskIsGreen` for unanimous auto execution, and `proposeExitLevels`; every bot proposal and manual entry gets ATLAS, VOLT, DELTA, TAURUS and MERIDIAN opinions before execution; a reject blocks buy approval, while a risk-reducing sell is an exit and stays approvable. Reviews validate class coverage, stop distance, R:R and risk budget; the proposed stop/target travel with the fill. Review thresholds come from `src/mandates.ts`; TAURUS also consumes a `SentimentSnapshot` when one is available.
 - `src/mandates.ts` — `AgentMandates` defaults and `clampMandates` bounds for the editable desk thresholds (ATLAS range, VOLT R:R/stop, DELTA risk, TAURUS stretch/news). Settings stores the object under `settings.mandates`.
 - `src/sentiment.ts` — Yahoo Finance headline proxy client. Maps desk symbols to provider tickers, scores positive/negative words into a bounded `SentimentSnapshot`, caches results for five minutes, and bounds requests with a five-second timeout.

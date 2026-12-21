@@ -24,6 +24,16 @@ export type StrategyId =
   | 'pips'
   | 'support'
   | 'ict'
+  | 'sma'
+  | 'tma'
+  | 'channel'
+  | 'pricemom'
+  | 'multimean'
+  | 'knn'
+  | 'alphacombo'
+  | 'rsq'
+  | 'hp'
+  | 'volrev'
 
 /** The money settings that travel with a strategy. */
 export interface RiskSettings {
@@ -92,6 +102,16 @@ export const DEFAULT_RISK: Record<StrategyId, RiskSettings> = {
   pips: { riskPct: 1, stopLossPct: 1.2, takeProfitPct: 3 },
   support: { riskPct: 0.75, stopLossPct: 2, takeProfitPct: 4 },
   ict: { riskPct: 0.5, stopLossPct: 2.5, takeProfitPct: 5 },
+  sma: { riskPct: 0.75, stopLossPct: 2, takeProfitPct: 5 },
+  tma: { riskPct: 0.75, stopLossPct: 2.5, takeProfitPct: 6 },
+  channel: { riskPct: 0.75, stopLossPct: 2.5, takeProfitPct: 7 },
+  pricemom: { riskPct: 0.75, stopLossPct: 2.5, takeProfitPct: 6 },
+  multimean: { riskPct: 0.75, stopLossPct: 2, takeProfitPct: 4 },
+  knn: { riskPct: 0.5, stopLossPct: 2.5, takeProfitPct: 5 },
+  alphacombo: { riskPct: 0.75, stopLossPct: 2.5, takeProfitPct: 6 },
+  rsq: { riskPct: 0.75, stopLossPct: 2.5, takeProfitPct: 6 },
+  hp: { riskPct: 0.75, stopLossPct: 2.5, takeProfitPct: 6 },
+  volrev: { riskPct: 0.5, stopLossPct: 2, takeProfitPct: 4 },
 }
 
 export const PARAM_DEFS: Record<StrategyId, ParamDef[]> = {
@@ -187,6 +207,126 @@ export const PARAM_DEFS: Record<StrategyId, ParamDef[]> = {
       step: 1,
       value: 2,
       unit: ' ticks',
+    },
+  ],
+  sma: [
+    { key: 'window', label: 'Average window', min: 5, max: 80, step: 1, value: 20, unit: ' ticks' },
+    {
+      key: 'edge',
+      label: 'Cross buffer',
+      min: 0,
+      max: 0.5,
+      step: 0.05,
+      value: 0.05,
+      unit: '%',
+    },
+  ],
+  tma: [
+    { key: 'fast', label: 'Fast average', min: 3, max: 30, step: 1, value: 8, unit: ' ticks' },
+    { key: 'mid', label: 'Middle average', min: 8, max: 60, step: 2, value: 21, unit: ' ticks' },
+    { key: 'slow', label: 'Slow average', min: 20, max: 120, step: 2, value: 55, unit: ' ticks' },
+  ],
+  channel: [
+    {
+      key: 'window',
+      label: 'Channel window',
+      min: 12,
+      max: 120,
+      step: 4,
+      value: 40,
+      unit: ' ticks',
+    },
+    {
+      key: 'edge',
+      label: 'Breakout buffer',
+      min: 0,
+      max: 0.8,
+      step: 0.05,
+      value: 0.1,
+      unit: '%',
+    },
+  ],
+  pricemom: [
+    {
+      key: 'window',
+      label: 'Momentum window',
+      min: 5,
+      max: 120,
+      step: 1,
+      value: 20,
+      unit: ' ticks',
+    },
+    {
+      key: 'threshold',
+      label: 'Entry move',
+      min: 0.1,
+      max: 5,
+      step: 0.1,
+      value: 0.6,
+      unit: '%',
+    },
+  ],
+  multimean: [
+    { key: 'fast', label: 'Short mean', min: 5, max: 40, step: 1, value: 12, unit: ' ticks' },
+    { key: 'slow', label: 'Long mean', min: 20, max: 120, step: 2, value: 50, unit: ' ticks' },
+    { key: 'z', label: 'Cluster z-score', min: 0.5, max: 3, step: 0.1, value: 1.2, unit: 'σ' },
+  ],
+  knn: [
+    { key: 'window', label: 'Pattern length', min: 3, max: 16, step: 1, value: 6, unit: ' ticks' },
+    { key: 'neighbors', label: 'Neighbours', min: 3, max: 30, step: 1, value: 10 },
+    {
+      key: 'threshold',
+      label: 'Forecast edge',
+      min: 0.01,
+      max: 0.5,
+      step: 0.01,
+      value: 0.04,
+      unit: '%',
+    },
+  ],
+  alphacombo: [{ key: 'min', label: 'Votes needed', min: 1, max: 5, step: 1, value: 3 }],
+  rsq: [
+    { key: 'window', label: 'Trend window', min: 12, max: 120, step: 2, value: 40, unit: ' ticks' },
+    {
+      key: 'minR2',
+      label: 'Minimum R²',
+      min: 0.2,
+      max: 0.95,
+      step: 0.05,
+      value: 0.5,
+    },
+  ],
+  hp: [
+    { key: 'window', label: 'HP window', min: 16, max: 80, step: 4, value: 40, unit: ' ticks' },
+    {
+      key: 'lambda',
+      label: 'Smoothing λ',
+      min: 10,
+      max: 1600,
+      step: 10,
+      value: 100,
+    },
+    {
+      key: 'edge',
+      label: 'Trend buffer',
+      min: 0.05,
+      max: 1,
+      step: 0.05,
+      value: 0.15,
+      unit: '%',
+    },
+  ],
+  volrev: [
+    { key: 'window', label: 'Volume window', min: 12, max: 120, step: 4, value: 40, unit: ' bars' },
+    { key: 'spike', label: 'Volume spike', min: 1.2, max: 4, step: 0.1, value: 1.8, unit: '×' },
+    {
+      key: 'move',
+      label: 'Reversal move',
+      min: 0.1,
+      max: 3,
+      step: 0.1,
+      value: 0.5,
+      unit: '%',
     },
   ],
 }
@@ -301,6 +441,58 @@ export const STRATEGIES: { id: StrategyId; name: string; blurb: string }[] = [
     name: 'ICT structure (close proxy)',
     blurb:
       'Reads confirmed swing closes, then uses verified OHLC wicks for sweeps and reclaims when the chart has them.',
+  },
+  {
+    id: 'sma',
+    name: 'Single moving average',
+    blurb: 'Buys a close crossing above one moving average and sells a close crossing below it.',
+  },
+  {
+    id: 'tma',
+    name: 'Three moving averages',
+    blurb: 'Requires the fast, middle and slow averages to stack in trend order before entry.',
+  },
+  {
+    id: 'channel',
+    name: 'Channel breakout',
+    blurb: 'Trades a close outside the prior Donchian high or low, with a small buffer.',
+  },
+  {
+    id: 'pricemom',
+    name: 'Price momentum',
+    blurb: 'Buys when the lookback return clears a positive threshold and sells the negative move.',
+  },
+  {
+    id: 'multimean',
+    name: 'Multi-cluster mean reversion',
+    blurb: 'Waits for short and long z-score clusters to agree before fading a stretch.',
+  },
+  {
+    id: 'knn',
+    name: 'KNN pattern',
+    blurb:
+      'Matches the latest return window to similar historical windows and trades the average next move.',
+  },
+  {
+    id: 'alphacombo',
+    name: 'Alpha combo',
+    blurb: 'Counts aligned votes across the price-based model book and enters on agreement.',
+  },
+  {
+    id: 'rsq',
+    name: 'R-squared trend',
+    blurb: 'Trades a log-price trend only when its R-squared clears a quality threshold.',
+  },
+  {
+    id: 'hp',
+    name: 'HP-filter trend',
+    blurb: 'Uses a Hodrick-Prescott trend to separate the slow trend from the current stretch.',
+  },
+  {
+    id: 'volrev',
+    name: 'Volume reversal',
+    blurb:
+      'Fades a sharp move when volume spikes; without OHLCV bars it falls back to a close-only proxy.',
   },
 ]
 
@@ -603,6 +795,138 @@ function macd(
   }
 }
 
+function zScore(history: number[], n: number): { z: number; mean: number; sd: number } | null {
+  if (history.length < n || n < 2) return null
+  const mean = sma(history, n)
+  if (mean === null) return null
+  let variance = 0
+  for (let i = history.length - n; i < history.length; i++) variance += (history[i] - mean) ** 2
+  const sd = Math.sqrt(variance / n) || 1e-9
+  return { z: (history[history.length - 1] - mean) / sd, mean, sd }
+}
+
+/** Least-squares fit of log price against time, with the R-squared of that fit. */
+function linearTrend(values: number[]): { slope: number; r2: number } | null {
+  const n = values.length
+  if (n < 3 || values.some((value) => !Number.isFinite(value) || value <= 0)) return null
+  const y = values.map((value) => Math.log(value))
+  const xMean = (n - 1) / 2
+  const yMean = y.reduce((sum, value) => sum + value, 0) / n
+  let sxx = 0
+  let sxy = 0
+  let syy = 0
+  for (let i = 0; i < n; i++) {
+    const dx = i - xMean
+    const dy = y[i] - yMean
+    sxx += dx * dx
+    sxy += dx * dy
+    syy += dy * dy
+  }
+  if (!(sxx > 1e-12) || !(syy > 1e-12)) return null
+  const slope = sxy / sxx
+  const r2 = Math.max(0, Math.min(1, (sxy * sxy) / (sxx * syy)))
+  return { slope, r2 }
+}
+
+function solveLinear(matrix: number[][], vector: number[]): number[] {
+  const n = vector.length
+  const rows = matrix.map((row, i) => [...row, vector[i]])
+  for (let col = 0; col < n; col++) {
+    let pivot = col
+    for (let row = col + 1; row < n; row++) {
+      if (Math.abs(rows[row][col]) > Math.abs(rows[pivot][col])) pivot = row
+    }
+    if (Math.abs(rows[pivot][col]) < 1e-12) return vector.slice()
+    if (pivot !== col) [rows[col], rows[pivot]] = [rows[pivot], rows[col]]
+    const divisor = rows[col][col]
+    for (let c = col; c <= n; c++) rows[col][c] /= divisor
+    for (let row = 0; row < n; row++) {
+      if (row === col) continue
+      const factor = rows[row][col]
+      if (factor === 0) continue
+      for (let c = col; c <= n; c++) rows[row][c] -= factor * rows[col][c]
+    }
+  }
+  return rows.map((row) => row[n])
+}
+
+/** Hodrick-Prescott trend for the supplied window. */
+function hpTrend(values: number[], lambda: number): number[] {
+  const n = values.length
+  if (n < 3) return values.slice()
+  const matrix = Array.from({ length: n }, () => Array<number>(n).fill(0))
+  for (let i = 0; i < n; i++) matrix[i][i] = 1
+  for (let i = 0; i < n - 2; i++) {
+    const index = [i, i + 1, i + 2]
+    const coef = [1, -2, 1]
+    for (let a = 0; a < 3; a++) {
+      for (let b = 0; b < 3; b++) matrix[index[a]][index[b]] += lambda * coef[a] * coef[b]
+    }
+  }
+  return solveLinear(matrix, values.slice())
+}
+
+/** Nearest-neighbour forecast from the latest return window. */
+function knnForecast(
+  history: number[],
+  window: number,
+  neighbors: number,
+): { forecast: number; distance: number } | null {
+  if (history.length < window * 3 || history.some((value) => !(value > 0))) return null
+  const returns: number[] = []
+  for (let i = 1; i < history.length; i++) returns.push(Math.log(history[i] / history[i - 1]))
+  if (returns.length < window * 2 + 1) return null
+  const current = returns.slice(-window)
+  const candidates: { distance: number; forward: number }[] = []
+  for (let end = window; end < returns.length - 1; end++) {
+    let distance = 0
+    for (let j = 0; j < window; j++) {
+      const diff = returns[end - window + j] - current[j]
+      distance += diff * diff
+    }
+    candidates.push({ distance, forward: returns[end] })
+  }
+  if (candidates.length === 0) return null
+  candidates.sort((a, b) => a.distance - b.distance)
+  const chosen = candidates.slice(0, Math.max(1, Math.min(neighbors, candidates.length)))
+  const average = chosen.reduce((sum, item) => sum + item.forward, 0) / chosen.length
+  return { forecast: (Math.exp(average) - 1) * 100, distance: chosen[0].distance }
+}
+
+/** Volume-spike reversal; null when the feed has no usable volume. */
+function volumeReversal(
+  bars: OHLCV[],
+  look: number,
+  spike: number,
+  movePct: number,
+): Signal | null {
+  if (bars.length < look + 2) return null
+  const window = bars.slice(-look - 1, -1)
+  const volumes = window
+    .map((bar) => bar.volume)
+    .filter((value): value is number => value !== undefined)
+  if (volumes.length < Math.max(5, Math.floor(look / 2))) return null
+  const average = volumes.reduce((sum, value) => sum + value, 0) / volumes.length
+  const last = bars[bars.length - 1]
+  const previous = bars[bars.length - 2]
+  if (!(average > 0) || !last.volume) return null
+  const ratio = last.volume / average
+  const move = (last.close / previous.close - 1) * 100
+  if (ratio >= spike && move <= -movePct) {
+    return {
+      dir: 1,
+      note: `Volume ${ratio.toFixed(1)}× average after a ${move.toFixed(2)}% drop`,
+    }
+  }
+  if (ratio >= spike && move >= movePct) {
+    return {
+      dir: -1,
+      note: `Volume ${ratio.toFixed(1)}× average after a +${move.toFixed(2)}% pop`,
+    }
+  }
+  return { dir: 0, note: `Volume ${ratio.toFixed(1)}× average; no reversal yet` }
+}
+
 export function signalFor(
   strategy: StrategyId,
   history: number[],
@@ -788,6 +1112,192 @@ export function signalFor(
     return { dir: structure.dir, note: structure.event }
   }
 
+  if (strategy === 'sma') {
+    const n = Math.max(5, Math.round(p.window))
+    if (history.length < n + 1) return { dir: 0, note: 'Warming up' }
+    const ma = sma(history, n)
+    const previousMa = sma(history.slice(0, -1), n)
+    if (ma === null || previousMa === null) return { dir: 0, note: 'Warming up' }
+    const previous = history[history.length - 2]
+    const edge = Math.max(0, p.edge) / 100
+    if (last > ma * (1 + edge) && previous <= previousMa * (1 + edge)) {
+      return { dir: 1, note: `Close crossed above SMA(${n}) at ${ma.toFixed(4)}` }
+    }
+    if (last < ma * (1 - edge) && previous >= previousMa * (1 - edge)) {
+      return { dir: -1, note: `Close crossed below SMA(${n}) at ${ma.toFixed(4)}` }
+    }
+    return {
+      dir: 0,
+      note: `Close ${last >= ma ? 'above' : 'below'} SMA(${n}) at ${ma.toFixed(4)}`,
+    }
+  }
+
+  if (strategy === 'tma') {
+    const fastN = Math.max(3, Math.round(p.fast))
+    const midN = Math.max(fastN + 1, Math.round(p.mid))
+    const slowN = Math.max(midN + 1, Math.round(p.slow))
+    if (history.length < slowN) return { dir: 0, note: 'Warming up' }
+    const fast = sma(history, fastN)
+    const mid = sma(history, midN)
+    const slow = sma(history, slowN)
+    if (fast === null || mid === null || slow === null) return { dir: 0, note: 'Warming up' }
+    if (fast > mid && mid > slow) {
+      return { dir: 1, note: `Averages stacked up: ${fastN} > ${midN} > ${slowN}` }
+    }
+    if (fast < mid && mid < slow) {
+      return { dir: -1, note: `Averages stacked down: ${fastN} < ${midN} < ${slowN}` }
+    }
+    return { dir: 0, note: 'Moving averages are not stacked in trend order' }
+  }
+
+  if (strategy === 'channel') {
+    const look = Math.max(12, Math.round(p.window))
+    if (history.length < look + 1) return { dir: 0, note: 'Warming up' }
+    const window = history.slice(-look - 1, -1)
+    const high = Math.max(...window)
+    const low = Math.min(...window)
+    const edge = Math.max(0, p.edge) / 100
+    if (last > high * (1 + edge)) {
+      return { dir: 1, note: `Close cleared the ${look}-tick channel high` }
+    }
+    if (last < low * (1 - edge)) {
+      return { dir: -1, note: `Close broke the ${look}-tick channel low` }
+    }
+    return { dir: 0, note: `Inside the ${look}-tick channel` }
+  }
+
+  if (strategy === 'pricemom') {
+    const look = Math.max(5, Math.round(p.window))
+    if (history.length < look + 1) return { dir: 0, note: 'Warming up' }
+    const move = (last / history[history.length - 1 - look] - 1) * 100
+    if (move >= p.threshold) {
+      return { dir: 1, note: `Price momentum +${move.toFixed(2)}% over ${look} ticks` }
+    }
+    if (move <= -p.threshold) {
+      return { dir: -1, note: `Price momentum ${move.toFixed(2)}% over ${look} ticks` }
+    }
+    return { dir: 0, note: `Price momentum ${move >= 0 ? '+' : ''}${move.toFixed(2)}%` }
+  }
+
+  if (strategy === 'multimean') {
+    const fastN = Math.max(5, Math.round(p.fast))
+    const slowN = Math.max(fastN + 1, Math.round(p.slow))
+    if (history.length < slowN) return { dir: 0, note: 'Warming up' }
+    const short = zScore(history, fastN)
+    const long = zScore(history, slowN)
+    if (!short || !long) return { dir: 0, note: 'Warming up' }
+    if (short.z <= -p.z && long.z <= -p.z) {
+      return {
+        dir: 1,
+        note: `Short ${short.z.toFixed(2)}σ and long ${long.z.toFixed(2)}σ below their means`,
+      }
+    }
+    if (short.z >= p.z && long.z >= p.z) {
+      return {
+        dir: -1,
+        note: `Short ${short.z.toFixed(2)}σ and long ${long.z.toFixed(2)}σ above their means`,
+      }
+    }
+    return {
+      dir: 0,
+      note: `Clusters disagree: short ${short.z.toFixed(2)}σ, long ${long.z.toFixed(2)}σ`,
+    }
+  }
+
+  if (strategy === 'knn') {
+    const forecast = knnForecast(
+      history,
+      Math.max(3, Math.round(p.window)),
+      Math.max(3, Math.round(p.neighbors)),
+    )
+    if (!forecast) return { dir: 0, note: 'Warming up: not enough return history' }
+    if (forecast.forecast >= p.threshold) {
+      return { dir: 1, note: `KNN forecast +${forecast.forecast.toFixed(3)}%` }
+    }
+    if (forecast.forecast <= -p.threshold) {
+      return { dir: -1, note: `KNN forecast ${forecast.forecast.toFixed(3)}%` }
+    }
+    return { dir: 0, note: `KNN forecast ${forecast.forecast.toFixed(3)}%` }
+  }
+
+  if (strategy === 'alphacombo') {
+    const members: StrategyId[] = ['momentum', 'pricemom', 'channel', 'tma', 'sma', 'rsq']
+    let score = 0
+    let votes = 0
+    for (const member of members) {
+      const signal = signalFor(member, history, undefined, pip, bars)
+      if (signal.dir !== 0) {
+        score += signal.dir
+        votes += 1
+      }
+    }
+    const needed = Math.max(1, Math.round(p.min))
+    if (score >= needed) return { dir: 1, note: `${votes} models vote bullish (${score})` }
+    if (score <= -needed) return { dir: -1, note: `${votes} models vote bearish (${score})` }
+    return { dir: 0, note: `Combo score ${score >= 0 ? '+' : ''}${score} from ${votes} votes` }
+  }
+
+  if (strategy === 'rsq') {
+    const look = Math.max(12, Math.round(p.window))
+    if (history.length < look) return { dir: 0, note: 'Warming up' }
+    const fit = linearTrend(history.slice(-look))
+    if (!fit) return { dir: 0, note: 'Warming up' }
+    const slopePct = (Math.exp(fit.slope) - 1) * 100
+    if (fit.r2 >= p.minR2 && slopePct > 0) {
+      return {
+        dir: 1,
+        note: `R² ${fit.r2.toFixed(2)} uptrend at ${slopePct.toFixed(3)}% per tick`,
+      }
+    }
+    if (fit.r2 >= p.minR2 && slopePct < 0) {
+      return {
+        dir: -1,
+        note: `R² ${fit.r2.toFixed(2)} downtrend at ${slopePct.toFixed(3)}% per tick`,
+      }
+    }
+    return { dir: 0, note: `R² ${fit.r2.toFixed(2)} below the ${p.minR2.toFixed(2)} filter` }
+  }
+
+  if (strategy === 'hp') {
+    const look = Math.max(16, Math.round(p.window))
+    if (history.length < look) return { dir: 0, note: 'Warming up' }
+    const trend = hpTrend(history.slice(-look), Math.max(1, p.lambda))
+    if (trend.length < 2) return { dir: 0, note: 'Warming up' }
+    const now = trend[trend.length - 1]
+    const fit = linearTrend(trend)
+    const deviation = (last / now - 1) * 100
+    if (fit && fit.slope > 0 && deviation > -p.edge) {
+      return {
+        dir: 1,
+        note: `Rising HP trend, price ${deviation >= 0 ? '+' : ''}${deviation.toFixed(2)}% from it`,
+      }
+    }
+    if (fit && fit.slope < 0 && deviation < p.edge) {
+      return {
+        dir: -1,
+        note: `Falling HP trend, price ${deviation >= 0 ? '+' : ''}${deviation.toFixed(2)}% from it`,
+      }
+    }
+    return { dir: 0, note: `HP deviation ${deviation >= 0 ? '+' : ''}${deviation.toFixed(2)}%` }
+  }
+
+  if (strategy === 'volrev') {
+    const look = Math.max(12, Math.round(p.window))
+    const fromBars = bars ? volumeReversal(bars, look, p.spike, p.move) : null
+    if (fromBars) return fromBars
+    const burst = Math.max(2, Math.round(look / 10))
+    if (history.length < burst + 1) return { dir: 0, note: 'Warming up' }
+    const move = (last / history[history.length - 1 - burst] - 1) * 100
+    const previous = history[history.length - 2]
+    if (move <= -p.move && last > previous) {
+      return { dir: 1, note: `Close-only proxy: ${move.toFixed(2)}% drop turned up` }
+    }
+    if (move >= p.move && last < previous) {
+      return { dir: -1, note: `Close-only proxy: +${move.toFixed(2)}% pop turned down` }
+    }
+    return { dir: 0, note: 'Close-only proxy: no reversal yet' }
+  }
+
   const look = Math.max(8, Math.round(p.window))
   if (history.length < look + 1) return { dir: 0, note: 'Warming up' }
   const window = history.slice(-look - 1, -1)
@@ -836,8 +1346,22 @@ export function marketCondition(history: number[]): MarketCondition {
 /** Strategies that are rule-compatible with the current market regime. */
 export function preferredStrategies(regime: MarketRegime): StrategyId[] {
   return regime === 'Uptrend' || regime === 'Downtrend'
-    ? ['ict', 'momentum', 'breakout', 'macd', 'dip']
-    : ['support', 'meanrev', 'rsi']
+    ? [
+        'ict',
+        'momentum',
+        'breakout',
+        'macd',
+        'dip',
+        'sma',
+        'tma',
+        'channel',
+        'pricemom',
+        'rsq',
+        'hp',
+        'knn',
+        'alphacombo',
+      ]
+    : ['support', 'meanrev', 'multimean', 'rsi', 'volrev']
 }
 
 /**
@@ -1098,6 +1622,152 @@ export function indicatorReadings(
         value: structure ? structure.swingLow.toFixed(4) : '—',
       },
       { label: 'Sweep method', value: wick ? 'OHLC wicks' : 'Close-only proxy' },
+    ]
+  }
+
+  if (strategy === 'sma') {
+    const n = Math.max(5, Math.round(p.window))
+    const ma = sma(history, n)
+    if (ma === null) return []
+    return [
+      reading(`SMA(${n})`, ma),
+      percentReading('Distance', ((last - ma) / ma) * 100),
+      percentReading('Buffer', p.edge),
+    ]
+  }
+
+  if (strategy === 'tma') {
+    const fastN = Math.max(3, Math.round(p.fast))
+    const midN = Math.max(fastN + 1, Math.round(p.mid))
+    const slowN = Math.max(midN + 1, Math.round(p.slow))
+    const fast = sma(history, fastN)
+    const mid = sma(history, midN)
+    const slow = sma(history, slowN)
+    if (fast === null || mid === null || slow === null) return []
+    return [
+      reading(`SMA(${fastN})`, fast),
+      reading(`SMA(${midN})`, mid),
+      reading(`SMA(${slowN})`, slow),
+    ]
+  }
+
+  if (strategy === 'channel') {
+    const look = Math.max(12, Math.round(p.window))
+    if (history.length < look + 1) return []
+    const window = history.slice(-look - 1, -1)
+    const high = Math.max(...window)
+    const low = Math.min(...window)
+    return [
+      reading(`High(${look})`, high),
+      reading(`Low(${look})`, low),
+      percentReading('Channel width', ((high - low) / low) * 100),
+    ]
+  }
+
+  if (strategy === 'pricemom') {
+    const look = Math.max(5, Math.round(p.window))
+    if (history.length < look + 1) return []
+    return [
+      percentReading(`Return(${look})`, (last / history[history.length - 1 - look] - 1) * 100),
+      percentReading('Trigger', p.threshold),
+    ]
+  }
+
+  if (strategy === 'multimean') {
+    const fastN = Math.max(5, Math.round(p.fast))
+    const slowN = Math.max(fastN + 1, Math.round(p.slow))
+    const short = zScore(history, fastN)
+    const long = zScore(history, slowN)
+    if (!short || !long) return []
+    return [
+      { label: `Short z(${fastN})`, value: `${short.z.toFixed(2)}σ` },
+      { label: `Long z(${slowN})`, value: `${long.z.toFixed(2)}σ` },
+      { label: 'Entry band', value: `±${p.z}σ` },
+    ]
+  }
+
+  if (strategy === 'knn') {
+    const forecast = knnForecast(
+      history,
+      Math.max(3, Math.round(p.window)),
+      Math.max(3, Math.round(p.neighbors)),
+    )
+    if (!forecast) return []
+    return [
+      percentReading('Forecast', forecast.forecast),
+      { label: 'Nearest distance', value: forecast.distance.toFixed(5) },
+      percentReading('Trigger', p.threshold),
+    ]
+  }
+
+  if (strategy === 'alphacombo') {
+    const members: StrategyId[] = ['momentum', 'pricemom', 'channel', 'tma', 'sma', 'rsq']
+    let score = 0
+    let votes = 0
+    for (const member of members) {
+      const signal = signalFor(member, history, undefined, pip, bars)
+      if (signal.dir !== 0) {
+        score += signal.dir
+        votes += 1
+      }
+    }
+    return [
+      { label: 'Combo score', value: `${score >= 0 ? '+' : ''}${score}` },
+      { label: 'Votes', value: `${votes} / ${members.length}` },
+      { label: 'Votes needed', value: `${p.min}` },
+    ]
+  }
+
+  if (strategy === 'rsq') {
+    const look = Math.max(12, Math.round(p.window))
+    const fit = linearTrend(history.slice(-look))
+    if (!fit) return []
+    return [
+      { label: 'R²', value: fit.r2.toFixed(2) },
+      percentReading('Slope', (Math.exp(fit.slope) - 1) * 100),
+      { label: 'Filter', value: `≥ ${p.minR2.toFixed(2)}` },
+    ]
+  }
+
+  if (strategy === 'hp') {
+    const look = Math.max(16, Math.round(p.window))
+    if (history.length < look) return []
+    const trend = hpTrend(history.slice(-look), Math.max(1, p.lambda))
+    if (trend.length < 2) return []
+    return [
+      reading('HP trend', trend[trend.length - 1]),
+      percentReading('Deviation', (last / trend[trend.length - 1] - 1) * 100),
+      percentReading('Buffer', p.edge),
+    ]
+  }
+
+  if (strategy === 'volrev') {
+    const look = Math.max(12, Math.round(p.window))
+    const fromBars = bars ? volumeReversal(bars, look, p.spike, p.move) : null
+    if (fromBars) {
+      const window = bars!.slice(-look - 1, -1)
+      const volumes = window
+        .map((bar) => bar.volume)
+        .filter((value): value is number => value !== undefined)
+      const average = volumes.length
+        ? volumes.reduce((sum, value) => sum + value, 0) / volumes.length
+        : 0
+      return [
+        {
+          label: 'Volume ratio',
+          value: `${(bars![bars!.length - 1].volume! / average).toFixed(1)}×`,
+        },
+        percentReading('Spike filter', p.spike),
+        { label: 'Method', value: 'OHLCV bars' },
+      ]
+    }
+    const burst = Math.max(2, Math.round(look / 10))
+    return [
+      percentReading(
+        `Move(${burst})`,
+        history.length > burst ? (last / history[history.length - 1 - burst] - 1) * 100 : 0,
+      ),
+      { label: 'Method', value: 'Close-only proxy' },
     ]
   }
 

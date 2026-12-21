@@ -18,6 +18,7 @@ import type { ExitBook } from '../exits'
 import type { Portfolio } from '../trade'
 import { money, price as fmtPrice } from '../format'
 import { Slider } from './BotPanel'
+import PaperStrategyLibrary from './PaperStrategyLibrary'
 
 interface Props {
   bot: BotConfig
@@ -366,6 +367,8 @@ export default function StrategiesTab({
               </p>
             )}
           </section>
+
+          <PaperStrategyLibrary bot={bot} onChange={onChange} />
         </div>
       </div>
     </div>

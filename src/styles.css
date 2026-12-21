@@ -11415,3 +11415,135 @@ button.agents__step.is-active {
 .settings__advanced .panel {
   margin: 0;
 }
+
+/* ---- paper strategy library ---- */
+
+.paper-library {
+  margin-top: 20px;
+}
+
+.paper-library__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.paper-library__stats span {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.paper-library__stats strong {
+  color: var(--bone);
+}
+
+.paper-library__filters {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.6fr) minmax(130px, 1fr) minmax(130px, 1fr);
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.paper-library__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.paper-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #303237, #2b2d31);
+  min-width: 0;
+}
+
+.paper-card--existing {
+  border-left: 3px solid var(--accent);
+}
+
+.paper-card--implemented {
+  border-left: 3px solid #4da3ff;
+}
+
+.paper-card--excluded {
+  border-left: 3px solid #ff5c6c;
+  opacity: 0.82;
+}
+
+.paper-card__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.paper-card__status {
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+}
+
+.paper-card--existing .paper-card__status {
+  color: var(--accent);
+  border-color: rgba(57, 214, 160, 0.35);
+}
+
+.paper-card--implemented .paper-card__status {
+  color: #4da3ff;
+  border-color: rgba(77, 163, 255, 0.35);
+}
+
+.paper-card--excluded .paper-card__status {
+  color: #ff5c6c;
+  border-color: rgba(255, 92, 108, 0.35);
+}
+
+.paper-card h3 {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--bone);
+}
+
+.paper-card p {
+  flex: 1;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+.paper-card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  .paper-library__filters {
+    grid-template-columns: 1fr;
+  }
+}
