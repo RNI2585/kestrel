@@ -193,8 +193,9 @@ describe('paper options', () => {
   it('rejects expired contracts and oversized closes', () => {
     const expired = { ...contract(), expiry: Date.now() - 1 }
     expect(applyOptionOrder(startingPortfolio(), expired, 'buy', 1, 1).ok).toBe(false)
-    const opened = applyOptionOrder(startingPortfolio(), contract(), 'buy', 1, 2)
+    const expiry = Date.now() + 7 * 24 * 60 * 60 * 1000
+    const opened = applyOptionOrder(startingPortfolio(), contract({ expiry }), 'buy', 1, 2)
     if (!opened.ok) throw new Error(opened.error)
-    expect(applyOptionOrder(opened.portfolio, contract(), 'sell', 2, 2).ok).toBe(false)
+    expect(applyOptionOrder(opened.portfolio, contract({ expiry }), 'sell', 2, 2).ok).toBe(false)
   })
 })
