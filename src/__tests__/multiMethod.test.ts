@@ -152,8 +152,9 @@ describe('paper options', () => {
   })
 
   it('canonicalizes float-noise strikes and labels them consistently', () => {
-    const a = contract({ underlying: ' aapl ', strike: 100.000000001 })
-    const b = contract({ strike: 100 })
+    const expiry = Date.now() + 7 * 24 * 60 * 60 * 1000
+    const a = contract({ underlying: ' aapl ', strike: 100.000000001, expiry })
+    const b = contract({ strike: 100, expiry })
     expect(optionKey(a)).toBe(optionKey(b))
     expect(optionContractLabel(a)).toContain('100C')
   })

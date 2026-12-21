@@ -46,7 +46,7 @@ export class KestrelFeed implements DataProvider {
   info() {
     return {
       name: 'kestrel',
-      displayName: 'Kestrel paper feed',
+      displayName: 'RAHADESK paper feed',
       capabilities: { enumerate: false, stream: true, symbolInfo: false },
     }
   }

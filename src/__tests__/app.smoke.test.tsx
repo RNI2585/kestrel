@@ -52,15 +52,15 @@ describe('the terminal shell', () => {
     expect(screen.getByRole('heading', { name: 'Sign in to your desk' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Continue as guest' }))
 
-    expect(screen.getByText('Kestrel')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Auto execute' })).toBeTruthy()
-    expect(screen.getByText('Bot paused')).toBeTruthy()
+    expect(screen.getByText('RAHADESK')).toBeTruthy()
+    const autoToggle = screen.getByRole('button', { name: /Auto execute/ })
+    expect(autoToggle).toBeTruthy()
+    expect(autoToggle.textContent).toContain('paused')
 
     fireEvent.click(screen.getByRole('button', { name: 'Trades' }))
     expect(screen.getByRole('heading', { name: 'Current trades' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Trade analytics' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'No trades yet' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Portfolio risk' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Desk log' })).toBeTruthy()
 
     openMore()
     fireEvent.click(screen.getByRole('button', { name: /Brokers/ }))
@@ -79,11 +79,11 @@ describe('the terminal shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Continue as guest' }))
 
-    const toggle = screen.getByRole('button', { name: 'Auto execute' })
+    const toggle = screen.getByRole('button', { name: /Auto execute/ })
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(toggle)
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByText('Bot scanning')).toBeTruthy()
+    expect(toggle.textContent).toContain('scanning')
   }, 30_000)
 
   it('offers explicit choices when another tab changes the desk', () => {

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { money } from '../format'
 import { clampLimits, type RiskLimits } from '../risk'
 import { clampMandates, DEFAULT_AGENT_MANDATES, type AgentMandates } from '../mandates'
+import { BETA_ACCESS } from '../plans'
 import type { Profile, Settings } from '../settings'
 import FeedHealthPanel from './FeedHealthPanel'
 import HelpPanel from './HelpPanel'
@@ -212,9 +213,21 @@ export default function SettingsView({
         <span className="view__meta">{money(equity)} paper equity</span>
       </div>
 
-      <PlansPanel />
+      <details className="settings__fold">
+        <summary>
+          <span>Plans &amp; access</span>
+          <span>{BETA_ACCESS.label}</span>
+        </summary>
+        <PlansPanel />
+      </details>
 
-      <div className="settings">
+      <details className="settings__fold">
+        <summary>
+          <span>Billing</span>
+          <span>
+            {billing.plan} · {billing.status}
+          </span>
+        </summary>
         <BillingPanel
           billing={billing}
           notice={billingNotice}
@@ -222,7 +235,9 @@ export default function SettingsView({
           onActivateMock={onActivateMock}
           onCancel={onCancelBilling}
         />
+      </details>
 
+      <div className="settings">
         <section className="panel">
           <header className="panel__head">
             <h2>Profile</h2>
@@ -574,7 +589,13 @@ export default function SettingsView({
 
         <FeedHealthPanel health={feedHealth} onRefresh={onRefreshFeed} />
 
-        <HelpPanel profile={profile} feedHealth={feedHealth} equity={equity} />
+        <details className="settings__fold">
+          <summary>
+            <span>Help &amp; diagnostics</span>
+            <span>Guide</span>
+          </summary>
+          <HelpPanel profile={profile} feedHealth={feedHealth} equity={equity} />
+        </details>
 
         <section className="panel">
           <header className="panel__head">
@@ -626,9 +647,9 @@ export default function SettingsView({
             <span className="panel__meta">v0.1.0</span>
           </header>
           <p className="hint">
-            Kestrel is a paper desk: prices are simulated, fills are simulated, and the ten-strategy
-            bot trades the same cash balance you do. Orders only leave the browser when you route
-            them to a broker you connected yourself.
+            RAHADESK is a paper desk: prices are simulated, fills are simulated, and the
+            ten-strategy bot trades the same cash balance you do. Orders only leave the browser when
+            you route them to a broker you connected yourself.
           </p>
         </section>
       </div>

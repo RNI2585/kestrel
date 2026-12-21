@@ -264,7 +264,7 @@ export function planFromChart(
       : []
 
   const code = [
-    `// Kestrel chart plan — ${instrument.symbol} read from the visible chart`,
+    `// RAHADESK chart plan — ${instrument.symbol} read from the visible chart`,
     `// bias ${bias} · RSI ${rsiValue.toFixed(1)} · ${atrPct.toFixed(2)}% bars · ${rangePct.toFixed(0)}% of range`,
     ...steps.map(stepCode),
   ].join('\n')
@@ -350,7 +350,7 @@ export function applyPlanExits(
     ` The exits and risk come from the selected sweep combo.`
 
   const code = [
-    `// Kestrel chart plan — ${plan.read.symbol} read from the visible chart`,
+    `// RAHADESK chart plan — ${plan.read.symbol} read from the visible chart`,
     `// exits from the selected sweep combo: ${stopLossPct}% stop · ${takeProfitPct}% target · ${riskPct}% risk`,
     ...steps.map(stepCode),
   ].join('\n')

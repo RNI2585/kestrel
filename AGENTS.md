@@ -27,6 +27,13 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 
 ## Conventions
 
+- The public brand is **RAHADESK**. Keep the Android/package id `com.kestrel.terminal`
+  and internal `kestrel.*` storage keys so existing installs and saves keep working.
+- Keep the next action visible. Secondary chart actions live in the chart **Tools**
+  disclosure, the order route and model read fold in the ticket, and Plans,
+  Billing and Help fold in Setup. On phones the topbar search moves into
+  **More → Search or jump**; keep the full brand name visible and hide the auto
+  label below 360px rather than clipping it.
 - Keep the ledger pure. `src/trade.ts` owns cash, long/short/option holdings, fees
   and the paper margin caps; UI calls it rather than doing arithmetic inline.
 - The desk saves through `saveDesk` in `src/storage.ts`. Parse every persisted
@@ -131,7 +138,7 @@ node bridge/smoke.mjs  # bridge contract tests (no network)
 - `src/verifiedHistoryStore.ts` — IndexedDB-backed, 12-hour persistence for verified daily series. localStorage keeps a synchronous 80-series mirror for first paint, while IndexedDB keeps up to 500 series and is restored asynchronously. Both paths validate bars before applying them.
 - `src/chartDrawings.ts` — per-symbol drawing documents in local storage.
 - `src/chartViewportStore.ts` — per-symbol/range visible time window in local storage.
-- `src/components/VelaPriceChart.tsx` — Vela chart, studies, zoom, PNG, click-to-price, alerts at the picked level, drawing groups, toolbar state, viewport restore and the live position entry/stop/target levels plus P&L badge.
+- `src/components/VelaPriceChart.tsx` — Vela chart, studies, zoom, PNG, click-to-price, alerts at the picked level, drawing groups, toolbar state (the Tools menu closes after an action), viewport restore and the live position entry/stop/target levels plus P&L badge.
 - `src/chartStudies.ts` / `src/chartViewport.ts` — SMA/EMA overlays and chart zoom/pan math for the fallback chart.
 - `src/backtest.ts` — synthetic replay plus optional real close-series replay and 70/30 walk-forward split.
 - `src/pynecore.ts` — client for the optional local PyneCore sidecar (health, strategy list, run with timeout/abort).

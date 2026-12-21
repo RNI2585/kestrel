@@ -26,7 +26,7 @@ function copyText(text: string): Promise<void> {
 export default function HelpPanel({ profile, feedHealth, equity }: Props) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const diagnostics = [
-    'Kestrel diagnostics',
+    'RAHADESK diagnostics',
     `Version: 0.1.0`,
     `Profile: ${profile.name} (${profile.role})`,
     `Browser: ${navigator.userAgent}`,
@@ -58,7 +58,7 @@ export default function HelpPanel({ profile, feedHealth, equity }: Props) {
         <div>
           <h3>What this desk is</h3>
           <p className="hint">
-            Kestrel is a paper terminal. Fills are simulated, no KYC or withdrawal is required, and
+            RAHADESK is a paper terminal. Fills are simulated, no KYC or withdrawal is required, and
             orders only leave the browser when you connect a broker yourself.
           </p>
         </div>

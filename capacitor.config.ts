@@ -5,7 +5,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 // fully offline.
 const config: CapacitorConfig = {
   appId: 'com.kestrel.terminal',
-  appName: 'Kestrel',
+  appName: 'RAHADESK',
   webDir: 'dist',
   android: {
     backgroundColor: '#141415',

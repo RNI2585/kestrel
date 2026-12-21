@@ -19,7 +19,7 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     this.setState({ componentStack: info.componentStack ?? '' })
-    console.error('Kestrel render failed', error)
+    console.error('RAHADESK render failed', error)
   }
 
   render() {
@@ -30,7 +30,7 @@ export default class ErrorBoundary extends Component<Props, State> {
       <div className="crash" role="alert">
         <section className="panel crash__panel">
           <header className="panel__head">
-            <h1>Kestrel hit an unexpected error</h1>
+            <h1>RAHADESK hit an unexpected error</h1>
             <span className="panel__meta">Paper desk preserved</span>
           </header>
           <p>
@@ -40,7 +40,7 @@ export default class ErrorBoundary extends Component<Props, State> {
           <pre className="crash__message">{error.message || 'Unknown render error'}</pre>
           <div className="crash__actions">
             <button className="mini-btn" type="button" onClick={() => window.location.reload()}>
-              Reload Kestrel
+              Reload RAHADESK
             </button>
             <button
               className="mini-btn mini-btn--quiet"

@@ -32,9 +32,9 @@ describe('ErrorBoundary', () => {
       </ErrorBoundary>,
     )
     window.removeEventListener('error', silence)
-    expect(screen.getByRole('heading', { name: 'Kestrel hit an unexpected error' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'RAHADESK hit an unexpected error' })).toBeTruthy()
     expect(screen.getByText('render exploded')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Reload Kestrel' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reload RAHADESK' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Try this view again' })).toBeTruthy()
     expect(screen.getByText('Technical details')).toBeTruthy()
   })

@@ -1,4 +1,4 @@
-# Kestrel — paper trading terminal
+# RAHADESK — paper trading terminal
 
 A browser-based terminal for paper trading stocks, metals, FX, energy and crypto. The account is
 a simulated ledger stored locally; crypto, metals and FX can use public quote feeds, and optional
@@ -102,7 +102,7 @@ also works without `keystore.properties`; it simply builds an unsigned release. 
 and the properties file out of the repo (`.gitignore` already excludes `*.jks`, `*.keystore` and
 `android/keystore.properties`, but a committed key is still a leaked key).
 
-The launcher icon, round icon, adaptive icon layers and splash screens are Kestrel's own branding
+The launcher icon, round icon, adaptive icon layers and splash screens are RAHADESK's own branding
 (`android/app/src/main/res/mipmap-*` and `drawable-port-*` / `drawable-land-*`), drawn from the
 same three-bar mark as the web icons, so the installed app does not look like a Capacitor demo.
 

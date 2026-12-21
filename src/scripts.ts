@@ -15,7 +15,7 @@ export interface ParsedScript {
   code: string
 }
 
-/** The small API an in-browser Kestrel script can call. */
+/** The small API an in-browser RAHADESK script can call. */
 export interface KestrelApi {
   order: (symbol: string, side: 'buy' | 'sell', qty: number) => Promise<void>
   limit: (symbol: string, side: 'buy' | 'sell', qty: number, price: number) => Promise<void>
@@ -308,7 +308,7 @@ export function parseScript(description: string, symbols: string[]): ParsedScrip
     merged.length === 0
       ? ''
       : [
-          '// Kestrel script — generated from your description',
+          '// RAHADESK script — generated from your description',
           '// Each line runs with the paper account in this browser.',
           ...merged.map(stepCode),
         ].join('\n')

@@ -165,13 +165,14 @@ export async function testDeskSync(config: DeskSyncConfig): Promise<SyncResult> 
     const response = await request(config, 'GET')
     if (response.status === 200) {
       if (!acknowledged(response.payload))
-        return { ok: false, error: 'The sync endpoint did not return a Kestrel response.' }
+        return { ok: false, error: 'The sync endpoint did not return a RAHADESK response.' }
       return { ok: true, message: 'Sync endpoint reached; a snapshot exists.' }
     }
     if (response.status === 404) {
       const json =
         response.payload && typeof response.payload === 'object' && 'error' in response.payload
-      if (!json) return { ok: false, error: 'The sync endpoint did not return a Kestrel response.' }
+      if (!json)
+        return { ok: false, error: 'The sync endpoint did not return a RAHADESK response.' }
       return { ok: true, message: 'Sync endpoint reached; no snapshot is stored yet.' }
     }
     return { ok: false, error: errorFrom(response.payload, response.status) }

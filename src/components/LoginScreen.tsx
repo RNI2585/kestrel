@@ -78,11 +78,11 @@ function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className={`brand login__brand${compact ? ' login__brand--compact' : ''}`}>
       <span className="brand__mark" aria-hidden="true">
-        K.
+        R.
       </span>
       <div>
-        <div className="brand__name">Kestrel</div>
-        <div className="brand__sub">Trading desk · Personal terminal</div>
+        <div className="brand__name">RAHADESK</div>
+        <div className="brand__sub">Paper desk</div>
       </div>
     </div>
   )
@@ -432,7 +432,7 @@ export default function LoginScreen({ onSubmit }: Props) {
           </div>
 
           <p className="login__aside-note">
-            Kestrel is a paper-trading terminal. Prices may be delayed or simulated; no order
+            RAHADESK is a paper-trading terminal. Prices may be delayed or simulated; no order
             reaches a live venue without an explicitly connected broker.
           </p>
         </aside>
@@ -862,7 +862,7 @@ export default function LoginScreen({ onSubmit }: Props) {
               </div>
               <p className="login__fine">
                 PBKDF2 hashes of the password and recovery code stay in this browser. Neither secret
-                is sent to a Kestrel server.
+                is sent to a RAHADESK server.
               </p>
             </div>
           )}

@@ -630,11 +630,14 @@ export default function TradeTicket({
         </button>
       </div>
 
-      <div className="venue" role="group" aria-label="Route orders to">
-        <div className="venue__head">
-          <span>Route to</span>
-          <span>{activeConn.kind === 'paper' ? 'simulated fills' : activeDef.name}</span>
-        </div>
+      <details className="venue" open={activeConn.kind !== 'paper'}>
+        <summary className="venue__head">
+          <span>Route</span>
+          <span>
+            {activeConn.label}
+            {activeConn.kind === 'paper' ? ' · simulated' : ' · live'}
+          </span>
+        </summary>
         <div className="venue__row">
           {connections.map((conn) => {
             const pair =
@@ -670,7 +673,7 @@ export default function TradeTicket({
             {activeConn.label} automatically.
           </p>
         )}
-      </div>
+      </details>
 
       {isOption && (
         <div className="option-fields">
@@ -951,50 +954,48 @@ export default function TradeTicket({
         {isOption
           ? `Model-priced paper ${optionType} · ${optionContractLabel(contract)} · model mark from ${instrument.symbol} at ${price(instrument.price, instrument.dp)} · 2 bps commission`
           : isSpotShort
-            ? `Short ${side === 'sell' ? 'sale' : 'cover'} at ${price(instrument.price, instrument.dp)} · 2 bps commission · paper ledger`
+            ? `Paper short ${side === 'sell' ? 'sale' : 'cover'} at ${price(instrument.price, instrument.dp)} · 2 bps`
             : type === 'limit'
-              ? `Rests until ${instrument.symbol} trades ${side === 'buy' ? 'at or below' : 'at or above'} ${
+              ? `${activeConn.kind === 'paper' ? 'Paper limit' : 'Paper-only limit'} rests until ${instrument.symbol} trades ${side === 'buy' ? 'at or below' : 'at or above'} ${
                   validLimit ? price(validLimit, instrument.dp) : '—'
-                } · 2 bps commission`
-              : `Fill at ${price(instrument.price, instrument.dp)} · 2 basis points commission · ${
+                } · 2 bps`
+              : `${activeConn.kind === 'paper' ? 'Paper fill' : 'Market fill'} at ${price(instrument.price, instrument.dp)} · 2 bps · ${
                   quoteCurrent
-                    ? `Live · ${instrument.source ?? 'provider'}`
+                    ? 'live quote'
                     : instrument.quoteKind === 'snapshot'
-                      ? `Snapshot · ${instrument.source ?? 'provider'} (not streaming)`
+                      ? 'snapshot'
                       : instrument.live
-                        ? `Stale · ${instrument.source ?? 'provider'}`
-                        : 'Simulated quote'
+                        ? 'stale quote'
+                        : 'simulated quote'
                 }`}
       </p>
 
-      <p className="ticket__route">
-        {isOption || isSpotShort
-          ? type === 'limit'
-            ? 'Paper-ledger limit order. It rests locally until the premium or spot price trades through it.'
-            : 'Paper-ledger order. Short and option fills are simulated locally and are not sent to a broker.'
-          : type === 'limit'
-            ? activeConn.kind === 'paper'
-              ? 'Limit orders rest in the terminal ledger until they fill.'
-              : 'Limit orders are paper-only. Switch to the paper ledger to place one.'
-            : activeConn.kind === 'paper'
-              ? 'Market fills are simulated locally by the paper ledger.'
-              : quoteCurrent
-                ? `Market orders are sent to ${activeConn.label}${
-                    activePair && activePair !== instrument.symbol ? ` as ${activePair}` : ''
-                  }.`
-                : 'External orders are disabled until this instrument has a fresh live quote.'}
-      </p>
+      {!isOption && !isSpotShort && activeConn.kind !== 'paper' && (
+        <p className="ticket__route">
+          {type === 'limit'
+            ? 'Limit orders are paper-only. Switch to the paper ledger to place one.'
+            : quoteCurrent
+              ? `Market orders are sent to ${activeConn.label}${
+                  activePair && activePair !== instrument.symbol ? ` as ${activePair}` : ''
+                }.`
+              : 'External orders are disabled until this instrument has a fresh live quote.'}
+        </p>
+      )}
 
       {!isOption && !isSpotShort && (
-        <p className="ticket__setup">
-          {recommendation.strategy
-            ? `Ticket model: ${recommendation.strategy} · ${recommendation.regime} · ${
-                recommendation.verifiedHistory
-                  ? 'verified bars'
-                  : 'simulated history, paper research only'
-              }. ${recommendation.reason}`
-            : recommendation.reason}
-        </p>
+        <details className="ticket__setup">
+          <summary>
+            Model read
+            <span>
+              {recommendation.strategy ?? 'No setup'} · {recommendation.regime}
+            </span>
+          </summary>
+          <p>
+            {recommendation.reason}
+            {' · '}
+            {recommendation.verifiedHistory ? 'verified bars' : 'simulated history'}
+          </p>
+        </details>
       )}
 
       {blocked && (

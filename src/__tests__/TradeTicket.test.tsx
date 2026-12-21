@@ -84,14 +84,14 @@ describe('broker order quote safeguards', () => {
   it('disables external market orders for stale live prices', () => {
     const { container } = renderTicket(instrument(Date.now() - 181_000))
 
-    expect(screen.getByText(/Stale · Test feed/)).toBeTruthy()
+    expect(screen.getByText(/Market fill.*stale quote/)).toBeTruthy()
     expect((container.querySelector('.submit') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('disables external market orders for simulated prices', () => {
     const { container } = renderTicket(instrument(0, false))
 
-    expect(screen.getByText(/Simulated quote/)).toBeTruthy()
+    expect(screen.getByText(/Market fill.*simulated quote/)).toBeTruthy()
     expect((container.querySelector('.submit') as HTMLButtonElement).disabled).toBe(true)
   })
 
@@ -106,8 +106,8 @@ describe('broker order quote safeguards', () => {
       indicators: [],
     })
 
-    expect(screen.getByText(/Snapshot · Test feed/)).toBeTruthy()
-    expect(screen.queryByText(/Live · Test feed/)).toBeNull()
+    expect(screen.getByText(/Market fill.*snapshot/)).toBeTruthy()
+    expect(screen.queryByText(/Market fill.*live quote/)).toBeNull()
   })
 
   it('blocks a written option without verified provider data', () => {

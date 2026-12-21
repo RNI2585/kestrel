@@ -164,8 +164,15 @@ try {
   }
   console.log('4/11 stocks, energy, FX, metals and crypto feeds verified')
 
+  const chartTools = page.locator('.chart__more')
+  if ((await chartTools.getAttribute('open')) === null) {
+    await chartTools.locator('summary').click()
+  }
   const drawToggle = page.getByRole('button', { name: /Show drawing tools|Hide drawing tools/ })
   if ((await drawToggle.getAttribute('aria-pressed')) !== 'true') await drawToggle.click()
+  if ((await chartTools.getAttribute('open')) === null) {
+    await chartTools.locator('summary').click()
+  }
   await page.getByRole('button', { name: 'Clear user drawings' }).waitFor()
   assert(
     (await page
@@ -174,6 +181,9 @@ try {
     'drawing toolbar did not arm',
   )
   await page.getByRole('button', { name: 'Clear user drawings' }).click()
+  if ((await chartTools.getAttribute('open')) === null) {
+    await chartTools.locator('summary').click()
+  }
   console.log('5/11 drawing toolbar toggled')
 
   const chart = page.locator('.chart__vela').first()

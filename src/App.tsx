@@ -257,7 +257,7 @@ const BROKER_EXIT_RETRY_MS = 60_000
 function notifyPriceAlert(alert: PriceAlert): void {
   try {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
-    new Notification(`Kestrel · ${alert.symbol}`, {
+    new Notification(`RAHADESK · ${alert.symbol}`, {
       body: `Price crossed ${alert.direction === 'above' ? 'above' : 'below'} ${alert.price}.`,
     })
   } catch {
@@ -2970,12 +2970,12 @@ export default function App() {
     quoteFeed.live > 0 || streamStatus.state === 'live' || equityStatus.state === 'live'
   const feedBadge =
     activeBrokerConn.kind !== 'paper'
-      ? `${activeBrokerConn.label} linked`
-      : quoteFeed.live > 0
-        ? `${quoteFeed.live} quotes${feedFailed > 0 ? ` · ${feedFailed} feed errors` : ''}`
-        : feedFailed > 0
-          ? `${feedFailed} feed errors`
-          : 'Simulated feed'
+      ? 'Broker'
+      : feedFailed > 0
+        ? `${feedFailed} feed ${feedFailed === 1 ? 'issue' : 'issues'}`
+        : feedLive
+          ? 'Live'
+          : 'Simulated'
   const sessionOpen = marketState(instrument.cls) === 'open'
   const sessionBadge =
     instrument.cls === 'Crypto'
@@ -5074,7 +5074,7 @@ export default function App() {
       next = null
     }
     if (!next) {
-      window.alert('That file is not a Kestrel backup.')
+      window.alert('That file is not a RAHADESK backup.')
       return
     }
     if (!window.confirm('Replace the current paper account with this backup?')) return
@@ -5332,6 +5332,38 @@ export default function App() {
       : []),
   ]
 
+  const hasTradingActivity =
+    positionRows.length > 0 ||
+    tradeHistory.length > 0 ||
+    orders.some((order) => order.status === 'working') ||
+    proposals.length > 0 ||
+    auditLog.length > 0
+  const riskPanel = (
+    <RiskPanel
+      rows={riskRows}
+      equity={equity}
+      quotes={quotePrices}
+      limits={settings.limits}
+      startEquity={dayAnchor.startEquity}
+      tradesToday={tradesToday}
+      losingStreak={losingStreak}
+      onResetDay={resetDayAnchor}
+    />
+  )
+  const accountPanel = (
+    <AccountPanel
+      portfolio={portfolio}
+      equity={equity}
+      unrealized={unrealized}
+      realized={netRealized}
+      maintenanceMargin={maintenance}
+      marginExcess={marginExcess}
+      flows={flows}
+      onOpenSettings={() => setView('settings')}
+      onAdjust={adjustAccount}
+    />
+  )
+
   if (!profile) return <LoginScreen onSubmit={signIn} />
 
   return (
@@ -5535,11 +5567,9 @@ export default function App() {
                             }
                           >
                             {instrument.live
-                              ? `${instrument.quoteKind === 'snapshot' ? 'Snapshot' : 'Live'} · ${
-                                  instrument.source
-                                } · ${quoteAgeLabel(quoteTimestamp(instrument), now)}`
+                              ? `${instrument.quoteKind === 'snapshot' ? 'Snapshot' : 'Live'} · ${quoteAgeLabel(quoteTimestamp(instrument), now)}`
                               : chartAnchored
-                                ? 'Simulated tape · real close'
+                                ? 'Simulated tape'
                                 : 'Simulated'}
                           </span>
                           <span
@@ -5845,76 +5875,104 @@ export default function App() {
                     <span className="view__meta">{money(equity)}</span>
                   </div>
 
+                  {!hasTradingActivity && (
+                    <section className="panel trades-empty">
+                      <div>
+                        <span className="kicker">Paper desk ready</span>
+                        <h2>No trades yet</h2>
+                        <p>
+                          Open the desk chart to place your first paper order, or browse markets to
+                          pick a symbol. Risk limits and the paper balance stay visible below.
+                        </p>
+                      </div>
+                      <div className="trades-empty__actions">
+                        <button className="mini-btn" type="button" onClick={() => setView('trade')}>
+                          Open desk chart
+                        </button>
+                        <button
+                          className="mini-btn"
+                          type="button"
+                          onClick={() => setView('markets')}
+                        >
+                          Browse markets
+                        </button>
+                        <button
+                          className="mini-btn mini-btn--quiet"
+                          type="button"
+                          onClick={() => setView('bot')}
+                        >
+                          Open test lab
+                        </button>
+                      </div>
+                    </section>
+                  )}
+
                   <div className="trades-grid">
                     <div className="stack">
-                      {holdingRows.length > 0 && (
-                        <TradeCharts rows={holdingRows} onSelect={openSymbol} />
+                      {hasTradingActivity && (
+                        <>
+                          {holdingRows.length > 0 && (
+                            <TradeCharts rows={holdingRows} onSelect={openSymbol} />
+                          )}
+                          <section className="panel">
+                            <header className="panel__head">
+                              <h2>Trade performance</h2>
+                              <span className="panel__meta">
+                                session from {clockTime(sessionStart)} · {equitySeries.length}{' '}
+                                samples
+                              </span>
+                            </header>
+                            <PerformanceChart
+                              points={equitySeries}
+                              fills={tradeHistory}
+                              startTs={sessionStart}
+                              deposited={portfolio.deposited}
+                              flows={flows}
+                              symbol={instrument.symbol}
+                            />
+                          </section>
+                          <AnalyticsPanel fills={tradeHistory} points={equitySeries} />
+                          <DeskLog events={auditLog} dayChangePct={dayChangePct} />
+                        </>
                       )}
-                      <section className="panel">
-                        <header className="panel__head">
-                          <h2>Trade performance</h2>
-                          <span className="panel__meta">
-                            session from {clockTime(sessionStart)} · {equitySeries.length} samples
-                          </span>
-                        </header>
-                        <PerformanceChart
-                          points={equitySeries}
-                          fills={tradeHistory}
-                          startTs={sessionStart}
-                          deposited={portfolio.deposited}
-                          flows={flows}
-                          symbol={instrument.symbol}
-                        />
-                      </section>
-                      <AnalyticsPanel fills={tradeHistory} points={equitySeries} />
-                      <DeskLog events={auditLog} dayChangePct={dayChangePct} />
-                      <RiskPanel
-                        rows={riskRows}
-                        equity={equity}
-                        quotes={quotePrices}
-                        limits={settings.limits}
-                        startEquity={dayAnchor.startEquity}
-                        tradesToday={tradesToday}
-                        losingStreak={losingStreak}
-                        onResetDay={resetDayAnchor}
-                      />
-                      <AccountPanel
-                        portfolio={portfolio}
-                        equity={equity}
-                        unrealized={unrealized}
-                        realized={netRealized}
-                        maintenanceMargin={maintenance}
-                        marginExcess={marginExcess}
-                        flows={flows}
-                        onOpenSettings={() => setView('settings')}
-                        onAdjust={adjustAccount}
-                      />
-                      <Positions
-                        rows={positionRows}
-                        onSelect={openSymbol}
-                        onClose={closePositionRow}
-                        onCloseAll={closeAllPositions}
-                      />
-                      <TradeLog
-                        fills={tradeHistory}
-                        priceOf={(symbol) => engine.get(symbol)?.price}
-                        optionMarkOf={markOptionContract}
-                        onSelect={openSymbol}
-                      />
+                      {riskPanel}
+                      {hasTradingActivity && accountPanel}
+                      {hasTradingActivity && (
+                        <>
+                          <Positions
+                            rows={positionRows}
+                            onSelect={openSymbol}
+                            onClose={closePositionRow}
+                            onCloseAll={closeAllPositions}
+                          />
+                          <TradeLog
+                            fills={tradeHistory}
+                            priceOf={(symbol) => engine.get(symbol)?.price}
+                            optionMarkOf={markOptionContract}
+                            onSelect={openSymbol}
+                          />
+                        </>
+                      )}
                     </div>
                     <div className="stack">
-                      <Proposals
-                        proposals={proposals}
-                        onApprove={(id) => void approveProposal(id)}
-                        onSkip={skipProposal}
-                      />
-                      <WorkingOrders
-                        orders={orders}
-                        onCancel={cancelOrder}
-                        onSelect={openSymbol}
-                        onCancelAll={cancelAllOrders}
-                      />
-                      <Activity fills={fills} onSelect={openSymbol} />
+                      {hasTradingActivity ? (
+                        <>
+                          <Proposals
+                            proposals={proposals}
+                            onApprove={(id) => void approveProposal(id)}
+                            onSkip={skipProposal}
+                          />
+                          <WorkingOrders
+                            orders={orders}
+                            onCancel={cancelOrder}
+                            onSelect={openSymbol}
+                            onCancelAll={cancelAllOrders}
+                          />
+                          <Activity fills={fills} onSelect={openSymbol} />
+                        </>
+                      ) : (
+                        accountPanel
+                      )}
                     </div>
                   </div>
                 </div>
@@ -6168,6 +6226,29 @@ export default function App() {
                         ×
                       </button>
                     </header>
+                    <button
+                      type="button"
+                      className="dock-more__search"
+                      onClick={() => {
+                        setDockMoreOpen(false)
+                        setPaletteOpen(true)
+                      }}
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="16"
+                        height="16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="10.5" cy="10.5" r="6.2" />
+                        <path d="m15.2 15.2 4.1 4.1" />
+                      </svg>
+                      <span>Search or jump</span>
+                    </button>
                     <div className="dock-more__grid">
                       {mobileMoreViews.map((item) => {
                         const badge = badgeFor(item.id)

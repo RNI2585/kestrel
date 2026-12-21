@@ -33,7 +33,7 @@ describe('HelpPanel', () => {
   it('explains paper mode, data labels and shortcuts', () => {
     render(<HelpPanel profile={profile} feedHealth={health} equity={101_000} />)
     expect(screen.getByRole('heading', { name: 'Help & diagnostics' })).toBeTruthy()
-    expect(screen.getByText(/Kestrel is a paper terminal/)).toBeTruthy()
+    expect(screen.getByText(/RAHADESK is a paper terminal/)).toBeTruthy()
     expect(screen.getByText(/Live/)).toBeTruthy()
     expect(screen.getByText(/Ctrl\/Cmd K/)).toBeTruthy()
   })

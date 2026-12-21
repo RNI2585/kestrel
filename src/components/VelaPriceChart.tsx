@@ -490,9 +490,9 @@ export default function VelaPriceChart({
       <div className="chart__toolbar">
         <div className="chart__legend" aria-live="polite">
           <ChartTradeBadge trade={trade} dp={dp} />
-          {source && <span className="chart__legend-hint">{source}</span>}
+          {source && <span className="chart__legend-hint chart__legend-source">{source}</span>}
           {studyKey.length === 0 && (
-            <span className="chart__legend-hint">
+            <span className="chart__legend-hint chart__legend-help">
               Wheel to zoom · drag to pan · click to set a price
             </span>
           )}
@@ -507,85 +507,97 @@ export default function VelaPriceChart({
           <button type="button" onClick={reset} aria-label="Reset zoom">
             Reset
           </button>
-          <button
-            type="button"
-            onClick={() => setTableOpen((open) => !open)}
-            aria-expanded={tableOpen}
-            aria-controls="vela-chart-table"
-            aria-label={tableOpen ? 'Hide price table' : 'Show price table'}
-          >
-            {tableOpen ? 'Hide table' : 'Table'}
-          </button>
-          <button
-            type="button"
-            onClick={savePng}
-            title="Download the chart as a PNG"
-            aria-label="Download chart as PNG"
-          >
-            PNG
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !drawingTools
-              setDrawingTools(next)
-              onShowDrawingToolsChange?.(next)
-            }}
-            aria-pressed={drawingTools}
-            aria-label={drawingTools ? 'Hide drawing tools' : 'Show drawing tools'}
-            title={drawingTools ? 'Hide drawing tools' : 'Show drawing tools'}
-          >
-            Draw
-          </button>
-          {drawingTools && (
-            <button
-              type="button"
-              onClick={() => {
-                const chart = chartRef.current
-                if (!chart) return
-                chart.drawings.clear()
-                levelIdsRef.current = []
-                syncLevels(chart)
+          <details className="chart__more">
+            <summary aria-label="Chart tools">Tools</summary>
+            <div
+              className="chart__more-menu"
+              onClick={(event) => {
+                if ((event.target as HTMLElement).closest('button')) {
+                  event.currentTarget.closest('details')?.removeAttribute('open')
+                }
               }}
-              aria-label="Clear user drawings"
-              title="Clear user drawings; plan levels stay on the chart"
             >
-              Clear
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setExpanded((value) => !value)}
-            aria-pressed={expanded}
-            aria-label={expanded ? 'Leave expanded chart' : 'Expand chart'}
-            title={expanded ? 'Leave expanded chart' : 'Expand chart'}
-          >
-            {expanded ? 'Exit' : 'Expand'}
-          </button>
-          {onCreateAlert && (
-            <button
-              type="button"
-              onClick={() =>
-                onCreateAlert(
-                  pickedPriceRef.current ?? last,
-                  (pickedPriceRef.current ?? last) < last ? 'below' : 'above',
-                )
-              }
-              disabled={last <= 0}
-              aria-label={
-                pickedPriceRef.current === null
-                  ? 'Create an alert at the latest price'
-                  : `Create an alert at ${fmtPrice(pickedPriceRef.current, dp)}`
-              }
-              title={
-                pickedPriceRef.current === null
-                  ? 'Create an alert at the latest price'
-                  : `Create an alert at ${fmtPrice(pickedPriceRef.current, dp)}`
-              }
-            >
-              Alert
-            </button>
-          )}
+              <button
+                type="button"
+                onClick={() => setTableOpen((open) => !open)}
+                aria-expanded={tableOpen}
+                aria-controls="vela-chart-table"
+                aria-label={tableOpen ? 'Hide price table' : 'Show price table'}
+              >
+                {tableOpen ? 'Hide table' : 'Table'}
+              </button>
+              <button
+                type="button"
+                onClick={savePng}
+                title="Download the chart as a PNG"
+                aria-label="Download chart as PNG"
+              >
+                PNG
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !drawingTools
+                  setDrawingTools(next)
+                  onShowDrawingToolsChange?.(next)
+                }}
+                aria-pressed={drawingTools}
+                aria-label={drawingTools ? 'Hide drawing tools' : 'Show drawing tools'}
+                title={drawingTools ? 'Hide drawing tools' : 'Show drawing tools'}
+              >
+                Draw
+              </button>
+              {drawingTools && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chart = chartRef.current
+                    if (!chart) return
+                    chart.drawings.clear()
+                    levelIdsRef.current = []
+                    syncLevels(chart)
+                  }}
+                  aria-label="Clear user drawings"
+                  title="Clear user drawings; plan levels stay on the chart"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setExpanded((value) => !value)}
+                aria-pressed={expanded}
+                aria-label={expanded ? 'Leave expanded chart' : 'Expand chart'}
+                title={expanded ? 'Leave expanded chart' : 'Expand chart'}
+              >
+                {expanded ? 'Exit' : 'Expand'}
+              </button>
+              {onCreateAlert && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCreateAlert(
+                      pickedPriceRef.current ?? last,
+                      (pickedPriceRef.current ?? last) < last ? 'below' : 'above',
+                    )
+                  }
+                  disabled={last <= 0}
+                  aria-label={
+                    pickedPriceRef.current === null
+                      ? 'Create an alert at the latest price'
+                      : `Create an alert at ${fmtPrice(pickedPriceRef.current, dp)}`
+                  }
+                  title={
+                    pickedPriceRef.current === null
+                      ? 'Create an alert at the latest price'
+                      : `Create an alert at ${fmtPrice(pickedPriceRef.current, dp)}`
+                  }
+                >
+                  Alert
+                </button>
+              )}
+            </div>
+          </details>
         </div>
       </div>
 

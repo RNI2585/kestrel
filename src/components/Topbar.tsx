@@ -51,14 +51,14 @@ export default function Topbar({
     <header className="topbar">
       <div className="brand">
         <span className="brand__mark" aria-hidden="true">
-          K.
+          R.
         </span>
         <div>
           <div className="brand__name">
-            Kestrel
+            RAHADESK
             {BETA_ACCESS.active && <span className="brand__beta">{BETA_ACCESS.label}</span>}
           </div>
-          <div className="brand__sub">Trading desk · Personal terminal</div>
+          <div className="brand__sub">Paper desk</div>
         </div>
       </div>
       <div className="topbar__right">
@@ -83,25 +83,22 @@ export default function Topbar({
           <kbd>⌘K</kbd>
         </button>
         <button
-          className={`autoexec ${autoOn ? 'is-on' : ''}`}
+          className={`autoexec ${autoOn ? 'is-on' : ''} ${botRunning ? 'is-scanning' : ''}`}
           onClick={onToggleAuto}
           aria-pressed={autoOn}
+          aria-label={`Auto execute: ${autoOn ? 'auto' : 'manual'}, ${
+            botRunning ? 'scanning' : 'paused'
+          }`}
           title={
             autoOn
-              ? 'Stop auto execution and go back to approving proposals'
-              : 'Run the bot and book every signal without asking'
+              ? 'Auto execution is armed. Click to go back to approving proposals.'
+              : 'Run the bot and book every signal without asking.'
           }
         >
           <i aria-hidden="true" />
-          <span className="autoexec__label">Auto execute</span>
-          <span className="autoexec__short" aria-hidden="true">
-            Auto
-          </span>
+          <span className="autoexec__label">{autoOn ? 'Auto' : 'Manual'}</span>
+          <span className="autoexec__state">{botRunning ? 'scanning' : 'paused'}</span>
         </button>
-        <span className={`topbar__bot ${botRunning ? 'is-on' : ''}`}>
-          <i aria-hidden="true" />
-          {botRunning ? 'Bot scanning' : 'Bot paused'}
-        </span>
         <span
           className={`topbar__session${sessionOpen ? ' is-open' : ' is-closed'}`}
           title={sessionTitle}
