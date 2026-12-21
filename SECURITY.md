@@ -2,7 +2,7 @@
 
 ## Supported version
 
-The latest commit on `main` is the supported version. Kestrel is a static web
+The latest commit on `main` is the supported version. RAHADESK is a static web
 app plus optional Cloudflare billing and hosting Workers; security
 fixes ship by redeploying the current `main` build.
 

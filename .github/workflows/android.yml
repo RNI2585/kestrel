@@ -92,14 +92,14 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kestrel-debug-apk
+          name: rahadesk-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         if: env.ANDROID_KEYSTORE_BASE64 != ''
         with:
-          name: kestrel-release-apk
+          name: rahadesk-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
@@ -109,7 +109,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
-          name: Kestrel APK
+          name: RAHADESK APK
           body: Built from ${{ github.sha }} by the Android APK workflow. The signed release APK is included when repository signing secrets are configured.
           files: |
             android/app/build/outputs/apk/debug/app-debug.apk

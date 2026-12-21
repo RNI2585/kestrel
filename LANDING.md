@@ -1,4 +1,4 @@
-# Kestrel landing site
+# RAHADESK landing site
 
 `public/landing/` is served as a static site at `/landing/` when the app is built
 and deployed. It is self-contained: `index.html`, three legal pages, `styles.css`
